@@ -11,6 +11,7 @@ param(
     [switch]$RetryTimeout,
     [switch]$ContinueAdmission,
     [switch]$BatchPilot,
+    [string]$ResumeEditorialBatch,
     [switch]$ProbeDiscovery,
     [ValidateNotNullOrEmpty()][string]$Topics = 'kinh nghi'+[char]0x1EC7+'m '+[char]0x0111+'i l'+[char]0x00E0+'m',
     [ValidateRange(1,3)][int]$VideoTarget = 3,
@@ -23,6 +24,10 @@ param(
     [string]$ItemId = '5ffe9fd3-06e0-44a7-bea2-4a9ceebc164f'
 )
 $ErrorActionPreference = 'Stop'
+if ($ResumeEditorialBatch -and (!$BatchPilot -or $ProbeDiscovery -or $Action -eq 'Check' -or
+    !($PSBoundParameters.ContainsKey('DataRoot')) -or $ResumeEditorialBatch -notmatch '^[a-f0-9-]{36}$')) {
+    throw 'ResumeEditorialBatch requires BatchPilot and an explicit existing DataRoot.'
+}
 if ($ProbeDiscovery -and (!$BatchPilot -or $Action -ne 'Check')) { throw 'ProbeDiscovery requires BatchPilot Check.' }
 if ($ContinueAdmission -and $RetryTimeout) { throw 'Select one recovery operation.' }
 if ($ContinueAdmission -and !$PSBoundParameters.ContainsKey('ItemId')) { $ItemId = '18ff2031-b1c4-4b4d-a72e-3605179b4c99' }
@@ -34,6 +39,9 @@ if ($BatchPilot) {
     $failedRoot = Join-Path $env:TEMP 'production-auto-v123-live-pilot'
     if ($Action -in @('Start','Check') -and [string]::Equals($DataRoot.TrimEnd([IO.Path]::DirectorySeparatorChar), $failedRoot, 'OrdinalIgnoreCase')) {
         throw 'Use the new UTF-8 pilot root. The failed pilot is preserved as evidence.'
+    }
+    if ($ResumeEditorialBatch -and !(Test-Path -LiteralPath (Join-Path $DataRoot "product-jobs/autonomous/$ResumeEditorialBatch.json") -PathType Leaf)) {
+        throw 'Saved editorial batch is missing from the requested data root.'
     }
     $marker = Join-Path $DataRoot '.standalone-batch-pilot-v1'
     if ($Action -in @('Start','Check') -and !(Test-Path -LiteralPath $DataRoot)) {
@@ -191,7 +199,9 @@ function Get-PilotArtifacts($Batches,$Inventory) {
     foreach($batch in $Batches) {
         foreach($row in @($batch.results | Where-Object { $_.status -eq 'COMPLETED' })) {
             $source=$row.selectedSourceIds[0]
-            if ($source -ceq $SourceId -or $discovered -cnotcontains $source) { continue }
+            if ($ResumeEditorialBatch) {
+                if ($batch.id -ne $ResumeEditorialBatch -or $row.editorialRecovery.outcome -ne 'RENDER_CHECKED') { continue }
+            } elseif ($source -ceq $SourceId -or $discovered -cnotcontains $source) { continue }
             try {
                 $video=Get-ValidatedVideo @{row=$row} $row.sessionId $source $Inventory
                 if ($video -and !$roots.Contains($source) -and $hashes.Add($video.sha256)) {
@@ -261,16 +271,17 @@ try {
     $reattach = $BatchPilot -and $policy.mode -in @('ENABLED','DRAINING')
     if ($BatchPilot) {
         if ($reattach) {
-            if ($Action -ne 'Start' -or !$policy.pilotWindow -or $pilotPolicy.dailyVideoLimit -ne $policy.dailyVideoLimit -or
+            if (!$ResumeEditorialBatch -and ($Action -ne 'Start' -or !$policy.pilotWindow -or $pilotPolicy.dailyVideoLimit -ne $policy.dailyVideoLimit -or
                 $pilotPolicy.dailyAttemptLimit -ne $policy.dailyAttemptLimit -or $pilotPolicy.dailyAiRequestLimit -ne $policy.dailyAiRequestLimit -or
                 $pilotPolicy.schedule.enabled -ne $policy.schedule.enabled -or $ScheduleStart -ne $policy.schedule.start -or
-                $ScheduleEnd -ne $policy.schedule.end) {
+                $ScheduleEnd -ne $policy.schedule.end)) {
                 throw 'An interrupted pilot must be resumed with its original configuration.'
             }
-            Assert-OrdinalTopics $pilotPolicy.topics $policy.topics 'existing pilot configuration'
+            if (!$ResumeEditorialBatch) { Assert-OrdinalTopics $pilotPolicy.topics $policy.topics 'existing pilot configuration' }
         }
         $final.mode='BATCH_PILOT'
-        $final.configuration=$pilotPolicy
+        if ($ResumeEditorialBatch) { $final.savedEditorialBatch=$ResumeEditorialBatch; $final.configuration=$policy }
+        else { $final.configuration=$pilotPolicy }
         $final.Remove('batchId'); $final.Remove('sessionId'); $final.Remove('sourceId')
         $final.artifactFailures=@()
     } elseif ($Action -eq 'Start' -and $ContinueAdmission) {
@@ -304,13 +315,14 @@ try {
     }
     if (!$settings.STUDIO_PYTHON -or !(Test-Path -LiteralPath $settings.STUDIO_PYTHON -PathType Leaf)) { throw 'The configured Python executable is missing.' }
     $token = [guid]::NewGuid().ToString('N') + [guid]::NewGuid().ToString('N')
-    $liveEnabled = if ($ContinueAdmission -or ($BatchPilot -and $Action -eq 'Check')) {'0'} else {'1'}
+    $liveEnabled = if ($ResumeEditorialBatch -or $ContinueAdmission -or ($BatchPilot -and $Action -eq 'Check')) {'0'} else {'1'}
     # Saved recovery masks the credential across Windows child-process inheritance.
     if (!$BatchPilot) { $settings.HUGGINGFACE_API_KEY=' ' }
     $settings += @{
         PORT="$Port"; STUDIO_DATA_ROOT=$root; STUDIO_OPERATOR_ONLY='0'; STUDIO_AUTOMATION_ENABLED='1'
         STUDIO_AUTOMATION_TOKEN=$token; STUDIO_AUTOMATION_DISCORD_ENABLED='0'
-        STUDIO_AUTOMATION_BATCH_PILOT=$(if($BatchPilot){'1'}else{'0'})
+        STUDIO_AUTOMATION_EDITORIAL_RESUME_BATCH=$ResumeEditorialBatch
+        STUDIO_AUTOMATION_BATCH_PILOT=$(if($BatchPilot -and !$ResumeEditorialBatch){'1'}else{'0'})
         STUDIO_AUTOMATION_PILOT_EXCLUDED_ROOTS=$(if($BatchPilot){$SourceId}else{''})
         HUGGINGFACE_LEDGER_PATH=(Join-Path $root 'ai-inference-ledger.jsonl')
         STUDIO_AUTOMATION_SAVED_BATCH_ID=$(if($ContinueAdmission){$BatchId}else{''})
@@ -353,9 +365,10 @@ try {
         $providerStatus=Invoke-JsonApi "http://127.0.0.1:$Port/api/studio/data/ai/status" 'GET' $null 10
         $final.provider=$providerStatus.config
         if (!$final.provider) { throw 'Could not read the configured Hugging Face provider.' }
-        if ($Action -eq 'Start' -and $final.provider.credential -ne 'present') { throw 'Hugging Face credentials are missing from the local backend configuration.' }
+        if ($Action -eq 'Start' -and !$ResumeEditorialBatch -and $final.provider.credential -ne 'present') { throw 'Hugging Face credentials are missing from the local backend configuration.' }
     }
     $initialReport = Call-Api report
+    if ($ResumeEditorialBatch) { $final.aiUsageBefore=$initialReport.inference }
     if (!$BatchPilot -and -not @($initialReport.batches | Where-Object { $_.id -eq $BatchId }).Count) { throw 'The saved batch has no visible reservation.' }
     $measure = & $config.STUDIO_PYTHON -B (Join-Path $PSScriptRoot 'kokoro_memory.py') --series
     if ($LASTEXITCODE -ne 0) { throw 'Native headroom probe failed.' }
@@ -397,8 +410,12 @@ try {
         if (!$reattach) {
             $current=Call-Api status
             if ($current.policy.mode -eq 'BLOCKED') { $current=Request-Drain }
-            $final.unicodeRoundtrip=Set-VerifiedPilotPolicy $pilotPolicy $current.policy.revision
-            $null=Call-Api start POST @{requestId=[guid]::NewGuid().ToString();revision=$final.unicodeRoundtrip.revision}
+            $revision=$current.policy.revision
+            if (!$ResumeEditorialBatch) {
+                $final.unicodeRoundtrip=Set-VerifiedPilotPolicy $pilotPolicy $revision
+                $revision=$final.unicodeRoundtrip.revision
+            }
+            $null=Call-Api start POST @{requestId=[guid]::NewGuid().ToString();revision=$revision}
         }
         $final.startedProductionAt=(Get-Date).ToString('o')
         $deadline=(Get-Date).AddMinutes($MaxRunMinutes)
@@ -532,13 +549,21 @@ try {
                         $final.reviews=@(Get-ChildItem -LiteralPath (Join-Path $root 'automation/reviews') -Filter '*.json' -File -ErrorAction SilentlyContinue |
                             ForEach-Object { Read-Json $_.FullName })
                     }
-                    if ($final.startedProductionAt) {
+                    if ($ResumeEditorialBatch) {
+                        $batches=@($batches | Where-Object { $_.id -eq $ResumeEditorialBatch })
+                    } elseif ($final.startedProductionAt) {
                         $budgetDay=(Read-Json $policyPath).pilotWindow.dayKey
                         $batches=@($batches | Where-Object { $_.dispatch.dayKey -eq $budgetDay })
                     } else { $batches=@() }
                     $final.batches=$batches
                     $final.videos=@(Get-PilotArtifacts $batches $final.inventory)
                     $final.inference=$final.applicationReport.inference
+                    if ($ResumeEditorialBatch -and $null -ne $final.aiUsageBefore.requests -and $null -ne $final.inference.requests) {
+                        $final.newAiRequests=$final.inference.requests-$final.aiUsageBefore.requests
+                        $final.cachedAssessmentIds=@($batches | ForEach-Object { $_.results } |
+                            Where-Object { $_.editorialRecovery -and $_.assessmentId } |
+                            ForEach-Object { $_.assessmentId } | Sort-Object -Unique)
+                    }
                     $final.freshDiscoveries=@($batches | Where-Object { $_.discoveryRunId -and $_.collected.execution -eq 'LIVE' } |
                         ForEach-Object { $_.collected.discoveredSourceIds } | Where-Object { $_ -and $_ -cne $SourceId } | Sort-Object -CaseSensitive -Unique).Count
                     $final.collectedRoots=[int](($batches | ForEach-Object { [int]$_.collected.collectedRoots } | Measure-Object -Sum).Sum)
@@ -547,7 +572,8 @@ try {
                         Where-Object { $_ -and $_.status -notin @('COMPLETED','WAITING_HUMAN') })
                     $batchIds=@($batches | ForEach-Object { $_.id })
                     $final.waitingForReview=@($final.reviews | Where-Object { $_.batchId -in $batchIds -and $_.status -eq 'OPEN' -and $_.type -ne 'VIDEO_REVIEW' })
-                    if ($final.videos.Count -ge 3) { $final.result='PASS' }
+                    if ($ResumeEditorialBatch -and $final.videos.Count) { $final.result='SAVED_DRAFTS_VALIDATED' }
+                    elseif ($final.videos.Count -ge 3) { $final.result='PASS' }
                     elseif ($final.videos.Count) { $final.result='PARTIAL' }
                     elseif (!$final.error) { $final.result='NO_VALIDATED_VIDEO' }
                 } elseif (!$BatchPilot) { $final.savedOutcome=Read-Outcome }

@@ -18,6 +18,7 @@ import type {
 } from './product-pipeline';
 import { StudioService } from './studio.service';
 import { prepareTtsInput } from './speech-normalizer';
+import { draftPronunciation } from './draft-pronunciation';
 import { offlineNormalize } from './offline-normalization';
 
 export function automationRequestId(value: unknown): string {
@@ -113,7 +114,8 @@ export class AutomationReviewService {
         !r.videoId &&
         r.candidateUrl === result.sourceUrl &&
         r.reason === result.warnings[0]?.split(':')[0].slice(0, 90) &&
-        (r.status === 'OPEN' ||
+        ((r.status === 'OPEN' && (r.type!=='PRONUNCIATION'||
+          JSON.stringify(r.ambiguousTerms??[])===JSON.stringify(result.warnings.slice(1)))) ||
           (r.resolution?.decision === 'PRONUNCIATION' &&
             r.sourceRevision === session?.revision - 1 &&
             JSON.stringify(r.ambiguousTerms??[])===JSON.stringify(result.warnings.slice(1))) ||
@@ -170,8 +172,8 @@ export class AutomationReviewService {
     return session.revision===row.sourceRevision&&!!selected.length&&selected.every(item=>{
       const proposed=offlineNormalize(item).proposedSpokenText;
       if(!proposed)return false;
-      const input=prepareTtsInput(proposed,item.pronunciationOverrides);
-      return input.valid&&!input.warnings.length&&!input.ambiguousTerms.length;
+      const {input,material}=draftPronunciation(proposed,item.pronunciationOverrides);
+      return input.valid&&!input.warnings.length&&!material.length;
     });
   }
   async parkVersion(video: ProducedVideo, batchId: string | null = null) {
@@ -311,17 +313,17 @@ export class AutomationReviewService {
       )
         throw new BadRequestException('INVALID_PRONUNCIATION');
       const selected=session.items.filter(item=>item.selected).map(item=>({
-        item,input:prepareTtsInput(item.spokenText,item.pronunciationOverrides),
+        item,...draftPronunciation(item.spokenText,item.pronunciationOverrides),
       }));
       const overridesByItem=new Map<string,Record<string,string>>();
       pronunciationEvidence=[];
       const seen=new Set<string>();
       for(const reading of body.readings){
-        const eligible=selected.filter(({item,input})=>(!reading.itemId||item.id===reading.itemId)&&
-          input.ambiguousTerms.some(term=>fold(term.term)===fold(reading.term)));
+        const eligible=selected.filter(({item,material,advisory})=>(!reading.itemId||item.id===reading.itemId)&&
+          [...material,...advisory].some(term=>fold(term.term)===fold(reading.term)));
         if(eligible.length!==1)throw new BadRequestException('PRONUNCIATION_REQUIRES_EXACT_ITEM');
-        const [{item,input}]=eligible;
-        const targetTerms=input.ambiguousTerms.filter(term=>fold(term.term)===fold(reading.term));
+        const [{item,input,material,advisory}]=eligible;
+        const targetTerms=[...material,...advisory].filter(term=>fold(term.term)===fold(reading.term));
         const identity=item.id+':'+fold(reading.term);
         if(seen.has(identity))throw new BadRequestException('INVALID_PRONUNCIATION');
         seen.add(identity);

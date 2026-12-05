@@ -19,6 +19,7 @@ import { ProductPipelineService } from './product-pipeline';
 let root: string;
 const keys = [
   'STUDIO_AUTOMATION_BATCH_PILOT',
+  'STUDIO_AUTOMATION_EDITORIAL_RESUME_BATCH',
   'STUDIO_AUTOMATION_SAVED_BATCH_ID',
   'STUDIO_AUTOMATION_ENABLED',
   'STUDIO_AUTOMATION_TOKEN',
@@ -34,6 +35,7 @@ beforeEach(async () => {
   for (const key of keys) process.env[key] = '1';
   delete process.env.STUDIO_AUTOMATION_SAVED_BATCH_ID;
   delete process.env.STUDIO_AUTOMATION_BATCH_PILOT;
+  delete process.env.STUDIO_AUTOMATION_EDITORIAL_RESUME_BATCH;
   process.env.STUDIO_AUTOMATION_TOKEN = 'x'.repeat(32);
   process.env.STUDIO_OPERATOR_ONLY = '0';
 });
@@ -807,4 +809,29 @@ it('rechecks an old pronunciation exception only for its original revision and c
   expect(await review.recheckPronunciation(row)).toBe(false);
   snapshot=make('Mở VS Code.',5);
   expect(await review.recheckPronunciation(row)).toBe(false);
+});
+
+it('admits saved pronunciation review in its historical window without a new discovery reservation', async()=>{
+  const db=store(), oldDay='2026-11-28', batchId='old-batch', now=new Date('2026-12-05T04:00:00Z');
+  process.env.STUDIO_AUTOMATION_EDITORIAL_RESUME_BATCH=batchId;
+  const row={sourceUrl:'https://www.threads.com/@author/post/TEST',sessionId:'draft',collectionId:'collection',assessmentId:'ai',
+    status:'WAITING_HUMAN',warnings:['PRONUNCIATION_REVIEW_REQUIRED','vs'],aiLedgerIds:['paid-old']};
+  const batch={id:batchId,status:'PARTIAL',dispatch:{dayKey:oldDay,aiRequestLimit:15},results:[row]};
+  const reservations=[{id:'slot',batchId,status:'COMPLETED',kind:'NEW_VIDEO',
+    dispatch:{aiLimit:15},requestId:'old-request',finishedAt:'2026-11-28T04:00:00Z'},
+    {id:'other',batchId:'different',kind:'NEW_VIDEO',status:'FAILED',aiLedgerIds:['old-other']}];
+  await db.put('days',oldDay,{schemaVersion:'production-day/1',dayKey:oldDay,reservations});
+  let active=false;
+  const startAuto=jest.fn(),resume=jest.fn(async(_id:string,_url:string,_approved:boolean,_choice:unknown,_auth:unknown)=>{active=true;});
+  const studio={hasHeavyWorker:()=>false,load:async()=>({revision:4,items:[]})};
+  const pipeline={listAuto:async()=>[batch],productionLiveAuthorized:()=>false,hasActiveAuto:()=>active,startAuto,resumeReviewed:resume};
+  const service=new AutomationService(db,new AutomationReviewService(db,studio as any),pipeline as any,studio as any);
+  Object.assign(service,{owned:true});
+  await service.configure({requestId:'start-saved-review',revision:0},'START');
+  await service.tick(now);
+  expect(resume).toHaveBeenCalledTimes(1);
+  expect(resume.mock.calls[0]).toEqual([batchId,row.sourceUrl,false,undefined,
+    expect.objectContaining({aiBatchLimit:15,reviewId:expect.any(String)})]);
+  expect(startAuto).not.toHaveBeenCalled();
+  expect((await db.list<ProductionDay>('days')).map(day=>day.dayKey)).toEqual([oldDay]);
 });

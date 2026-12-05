@@ -1,3 +1,4 @@
+import { promotionalIntent } from './content-selection';
 /** SYNTHETIC TEST DATA ONLY. No live Threads, browser, API, inference or render. */
 import {describe,test,expect} from '@jest/globals';
 import {mkdtemp} from 'fs/promises';
@@ -204,4 +205,13 @@ test('a later batch skips known root IDs before enrichment and counts new attemp
   expect((await e.get(run.id)).attemptedRootIds).toEqual([fresh.root.id]);
   await e.start(request);
   expect(calls).toHaveLength(1);
+});
+
+test('promotional evidence distinguishes advertiser intent from describing a recruitment experience',()=>{
+  expect(promotionalIntent('Tuyển nhân viên ca làm tối, lương từ mười triệu. Gửi CV cho mình để ứng tuyển.'))
+    .toBe('RECRUITMENT_SOLICITATION');
+  expect(promotionalIntent('Ai cần link khóa học thì inbox cho mình để nhận tài liệu.'))
+    .toBe('CONTACT_SOLICITATION');
+  expect(promotionalIntent('Tôi đã từng đi tuyển dụng và hỏi mức lương. Họ bảo mình gửi CV cho họ.'))
+    .toBeNull();
 });

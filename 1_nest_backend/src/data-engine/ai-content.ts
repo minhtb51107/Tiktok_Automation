@@ -81,6 +81,7 @@ const validateCompletion = <T>(
       category,
       completion.content,
     );
+    if(error instanceof SyntaxError)throw Error('AI_SCHEMA_VALIDATION_FAILED');
     throw error;
   }
 };

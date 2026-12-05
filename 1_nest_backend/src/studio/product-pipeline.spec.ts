@@ -582,3 +582,24 @@ it('uses exactly one discovery variant while preserving the Unicode editorial to
     topic:original,keywords:[variant],
   });
 });
+
+it('checkpoints a single grouped pronunciation request per candidate even after a validation failure',async()=>{
+  const calls=jest.fn(async(request:any)=>{
+    await request.beforeInvocation('pronunciation-ledger');
+    return {content:'invalid JSON',ledgerId:'pronunciation-ledger',model:'configured-model'};
+  });
+  const validated=jest.fn();
+  const service=new ProductPipelineService({} as any,null,{provider:{config:()=>({credential:'present',model:'configured-model'}),
+    completeJson:calls,recordValidationOutcome:validated}} as any,null);
+  Object.assign(service,{saveAuto:async()=>undefined,checkAuto:async()=>undefined});
+  const row:any={};
+  const batch:any={results:[row],dispatch:{aiRequestLimit:3}};
+  const current:any={items:[{selected:true,id:'item',sourceReference:{entityId:'s'},
+    originalText:'Cần vs thêm.',spokenText:'Cần vs thêm.'}]};
+  await (service as any).resolveDraftPronunciation(batch,row,current);
+  await (service as any).resolveDraftPronunciation(batch,row,current);
+  expect(calls).toHaveBeenCalledTimes(1);
+  expect(row.aiLedgerIds).toEqual(['pronunciation-ledger']);
+  expect(row.pronunciation.fallback).toMatchObject({status:'FAILED',error:'AI_PRONUNCIATION_SCHEMA_INVALID'});
+  expect(validated).toHaveBeenCalledWith('pronunciation-ledger','VALIDATION_FAILED','AI_PRONUNCIATION_SCHEMA_INVALID');
+});

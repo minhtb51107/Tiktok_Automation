@@ -267,6 +267,7 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
       const timeout = action==='START'?body?.retryTtsTimeout:undefined;
       const continuation=action==='START'?body?.continueTtsAdmission:undefined;
       const savedOnly=process.env.STUDIO_AUTOMATION_SAVED_BATCH_ID;
+      const editorialBatch=process.env.STUDIO_AUTOMATION_EDITORIAL_RESUME_BATCH;
       const recovery=continuation??timeout;
       if((timeout!==undefined||continuation!==undefined)&&(!recovery||typeof recovery!=='object'||body.retryTtsAdmission===true||
          (timeout!==undefined&&continuation!==undefined)||Object.keys(recovery).length!==4||
@@ -308,9 +309,20 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
         throw new ConflictException('AUTOMATION_MUST_BE_DISABLED');
       if (
         action === 'START' &&
-        (savedOnly ? continuation?.batchId!==savedOnly : !!continuation||!this.pipeline.productionLiveAuthorized() || !policy.topics.length)
+        (editorialBatch ? !!recovery||body.retryTtsAdmission===true : savedOnly ? continuation?.batchId!==savedOnly :
+          !!continuation||!this.pipeline.productionLiveAuthorized() || !policy.topics.length)
       )
         throw new ForbiddenException('AUTHORIZATION_REQUIRED');
+      if(action==='START'&&editorialBatch){
+        const saved=(await this.pipeline.listAuto()).find(batch=>batch.id===editorialBatch);
+        const days=await this.store.list<ProductionDay>('days');
+        const reviews=await this.reviews();
+        if(!saved||!days.some(day=>day.dayKey===saved.dispatch?.dayKey&&day.reservations.some(slot=>slot.batchId===editorialBatch&&slot.dispatch))||
+          !saved.results.some(row=>row.editorialRecovery?.outcome==='QUEUED'||
+            (row.status==='WAITING_HUMAN'&&row.warnings[0]==='PRONUNCIATION_REVIEW_REQUIRED'&&
+              (!row.editorialRecovery||reviews.some(review=>this.savedHumanReading(review,editorialBatch,row))))))
+          throw new ConflictException('SAVED_EDITORIAL_RECOVERY_INELIGIBLE');
+      }
       if (action === 'START' && policy.mode === 'DRAINING')
         throw new ConflictException('AUTOMATION_DRAINING');
       const mode =
@@ -351,7 +363,9 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
   async status() {
     const policy = await this.policy(),
       window = productionWindow(new Date(), policy.schedule);
-    const day = await this.store.day(policy.pilotWindow?.dayKey??window.dayKey, new Date().toISOString());
+    const scoped=process.env.STUDIO_AUTOMATION_EDITORIAL_RESUME_BATCH;
+    const saved=scoped?(await this.pipeline.listAuto()).find(batch=>batch.id===scoped):null;
+    const day = await this.store.day(saved?.dispatch?.dayKey??policy.pilotWindow?.dayKey??window.dayKey, new Date().toISOString());
     const { newVideos, waiting, attempts, discoveryAttempts, rerenders, aiRequests } =
       productionUsage(day);
     return {
@@ -381,7 +395,8 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
       batchIds.has(batch.id),
     );
     const status=await this.status();
-    const pilotDay=status.policy.pilotWindow?.dayKey;
+    const scoped=process.env.STUDIO_AUTOMATION_EDITORIAL_RESUME_BATCH;
+    const pilotDay=batches.find(batch=>batch.id===scoped)?.dispatch?.dayKey??status.policy.pilotWindow?.dayKey;
     const usageBatches=pilotDay?batches.filter(batch=>batch.dispatch?.dayKey===pilotDay):batches;
     return {
       ...status,
@@ -497,18 +512,25 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
     return video;
   }
 
+  private savedHumanReading(review:ReviewRequest,batchId:string,row:AutonomousVideoResult) {
+    return row.editorialRecovery?.outcome==='REVIEW_REQUIRED'&&review.batchId===batchId&&review.sessionId===row.sessionId&&
+      review.type==='PRONUNCIATION'&&review.status==='RESOLVED'&&review.resolution?.decision==='PRONUNCIATION'&&
+      review.resolution.requestId!==row.editorialRecovery.humanRequestId;
+  }
+
   private async reconcile(
     day: ProductionDay,
     batches: AutonomousProductBatch[],
     now: Date,
     canRun: boolean,
+    editorialBatch?: string,
   ) {
     if (!Array.isArray(day.reservations))
       throw Error('AUTOMATION_CORRUPT_STATE');
     const notices: { id: string; text: string }[] = [];
     const policy = await this.policy();
     let dirty = false;
-    for (const slot of day.reservations.filter((row) => row.dispatch)) {
+    for (const slot of day.reservations.filter((row) => row.dispatch&&(!editorialBatch||row.batchId===editorialBatch))) {
       const batch = batches.find(
         (b) => b.id === slot.batchId || b.dispatchRequestId === slot.requestId,
       );
@@ -575,6 +597,14 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
       }
       if (slot.batchId !== batch.id) throw Error('AUTOMATION_BATCH_MISMATCH');
       for (const row of batch.results) {
+        if(editorialBatch&&row.editorialRecovery&&['RENDER_CHECKED','REJECTED'].includes(row.editorialRecovery.outcome)){
+          const previous=await this.store.get<ReviewRequest>('reviews',row.editorialRecovery.reviewId);
+          if(previous?.status==='OPEN'){
+            const requestId=automationKey('machine-editorial-review',previous.id,row.editorialRecovery.version);
+            await this.store.put('reviews',previous.id,{...previous,status:'RESOLVED',revision:previous.revision+1,
+              resolution:{requestId,digest:requestId,decision:'AUTO_EDITORIAL_RECHECK'}});
+          }
+        }
         const candidate = canonicalPost(row.sourceUrl)?.id;
         if (!candidate) continue;
         const id = automationKey('candidate', slot.id, candidate);
@@ -591,9 +621,23 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
           review = await this.review.park(batch, row, video);
         } else if (status === 'WAITING_HUMAN') {
           review = await this.review.park(batch, row);
-          const canResume=canRun && productionUsage(day).newVideos < policy.dailyVideoLimit &&
+          const canResume=canRun && productionUsage(day).newVideos < (editorialBatch?Math.min(3,policy.dailyVideoLimit):policy.dailyVideoLimit) &&
             !this.pipeline.hasActiveAuto() && !this.studio.hasHeavyWorker();
-          if(canResume&&review.status==='OPEN'&&await this.review.recheckPronunciation(review)){
+          const newReading=editorialBatch&&this.savedHumanReading(review,batch.id,row);
+          if(editorialBatch&&canResume&&review.type==='PRONUNCIATION'&&
+            (review.status==='OPEN'&&!row.editorialRecovery ||
+              newReading&&(await this.studio.load(row.sessionId)).revision===review.sourceRevision+1)){
+            // Original ledger limits remain authoritative. Account for other
+            // batches and any request reserved before an interrupted commit.
+            const other=new Set([
+              ...day.reservations.filter(slot=>!slot.dispatch&&slot.batchId!==batch.id).flatMap(slot=>slot.aiLedgerIds??[]),
+              ...batches.filter(other=>other.id!==batch.id&&other.dispatch?.dayKey===day.dayKey)
+                .flatMap(other=>other.results.flatMap(result=>result.aiLedgerIds??[])),
+            ]).size;
+            const aiBatchLimit=Math.min(batch.dispatch.aiRequestLimit,Math.max(0,policy.dailyAiRequestLimit-other));
+            await this.pipeline.resumeReviewed(batch.id,row.sourceUrl,false,undefined,{
+              aiBatchLimit,reviewId:review.id,...(newReading?{humanRequestId:review.resolution.requestId}:{})});
+          } else if(!editorialBatch&&canResume&&review.status==='OPEN'&&await this.review.recheckPronunciation(review)){
             await this.pipeline.resumeReviewed(batch.id,row.sourceUrl,false);
             review.status='RESOLVED';
             review.revision++;
@@ -601,7 +645,7 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
             review.resolution={requestId,digest:requestId,decision:'AUTO_POLICY_RECHECK'};
             await this.store.put('reviews',review.id,review);
           } else if (
-            canResume && review.status === 'RESOLVED' &&
+            !editorialBatch && canResume && review.status === 'RESOLVED' &&
             ['APPROVE','SELECT','PRONUNCIATION'].includes(review.resolution?.decision)
           ) {
             const approved = review.resolution?.decision === 'APPROVE';
@@ -844,14 +888,15 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
       const days = await this.store.list<ProductionDay>('days');
       const batches = await this.pipeline.listAuto();
       const savedOnly=process.env.STUDIO_AUTOMATION_SAVED_BATCH_ID;
+      const editorialBatch=process.env.STUDIO_AUTOMATION_EDITORIAL_RESUME_BATCH;
       const savedBatch=savedOnly?batches.find(batch=>batch.id===savedOnly):undefined;
       const continuation=savedBatch?.ttsAdmissionContinuation;
       const pilotEnded=!!policy.pilotWindow && now.getTime()>=Date.parse(policy.pilotWindow.endsAt);
       const pilotCanDispatch=!policy.pilotWindow||(!pilotEnded&&policy.pilotWindow.dayKey===window.dayKey);
-      const canRecover = policy.mode==='ENABLED' && (savedOnly ?
+      const canRecover = policy.mode==='ENABLED' && (editorialBatch ? true : savedOnly ?
         !!continuation && continuation.requestId===policy.requestId :
         this.pipeline.productionLiveAuthorized() && window.open && pilotCanDispatch);
-      const infrastructure = savedOnly?null:await this.monitorRecovery(
+      const infrastructure = savedOnly||editorialBatch?null:await this.monitorRecovery(
         days,
         batches,
         now,
@@ -860,9 +905,9 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
       const infrastructureReady =
         !infrastructure ||
         ['CLEARED', 'RETRY_ADMITTED'].includes(infrastructure.status);
-      const ttsRecoveries=batches.filter(batch=>(!savedOnly||batch.id===savedOnly&&!!continuation)&&days.some(day=>day.reservations.some(slot=>slot.batchId===batch.id&&slot.dispatch)));
+      const ttsRecoveries=editorialBatch?[]:batches.filter(batch=>(!savedOnly||batch.id===savedOnly&&!!continuation)&&days.some(day=>day.reservations.some(slot=>slot.batchId===batch.id&&slot.dispatch)));
       let ttsWait=ttsRecoveries.find(batch=>{const wait=activeTtsRecovery(batch);return wait&&wait.status!=='RESOLVED';});
-      if(!savedOnly&&!ttsWait&&canRecover&&infrastructureReady&&!this.pipeline.hasActiveAuto()&&!this.studio.hasHeavyWorker()){
+      if(!savedOnly&&!editorialBatch&&!ttsWait&&canRecover&&infrastructureReady&&!this.pipeline.hasActiveAuto()&&!this.studio.hasHeavyWorker()){
         for(const batch of ttsRecoveries){
           if(!batch.dispatch?.recovery?.cacheOnly||batch.status!=='FAILED'||batch.ttsWait)continue;
           const adopted=await this.pipeline.adoptTtsResourceWait(batch.id);
@@ -882,7 +927,8 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
           day,
           batches,
           now,
-          !savedOnly && canRecover && infrastructureReady && !ttsWait && day.dayKey === window.dayKey,
+          !savedOnly && canRecover && infrastructureReady && !ttsWait && (!!editorialBatch||day.dayKey===window.dayKey),
+          editorialBatch,
         );
       if (
         policy.mode === 'DRAINING' &&
@@ -894,6 +940,13 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
           mode: 'DISABLED',
           revision: policy.revision + 1,
         });
+        return;
+      }
+      if(editorialBatch){
+        if(policy.mode==='ENABLED'&&!this.pipeline.hasActiveAuto()&&!this.studio.hasHeavyWorker()){
+          this.blocker='SAVED_EDITORIAL_RECOVERY_SETTLED';
+          await this.store.savePolicy({...policy,mode:'DISABLED',revision:policy.revision+1});
+        }
         return;
       }
       if(pilotEnded&&policy.mode==='ENABLED'){
