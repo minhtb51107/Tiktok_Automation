@@ -10,7 +10,7 @@ import { isOperatorRenderPreset, type OperatorRenderPreset, type RenderManifest 
 import { StudioService } from './studio.service';
 import { ConversationStudioService } from '../data-engine/conversation.controller';
 import { AiAssessmentBudgetBlocked, type AiAssessmentProgress } from '../data-engine/ai-content';
-import { corroboratedRootTopic, durationPlans, EVALUATION_VERSION, routeEvaluation, type DurationSource,
+import { assessedReplyDecision, corroboratedRootTopic, durationPlans, EVALUATION_VERSION, routeEvaluation, type DurationSource,
   type EvaluationEvidence, type RoutingDecision } from '../data-engine/evaluation-router';
 import type { AiCandidateAssessment, AiContentAssessment } from '../data-engine/ai-contracts';
 import { isBrowserInfrastructureFailure } from '../data-engine/browser-resource-policy';
@@ -1078,9 +1078,7 @@ export class ProductPipelineService {
       const prepare=async()=>{
         current=await this.studio.normalizeAutomaticDraft(id,current.revision);
         const ambiguous=current.items.filter(item=>item.selected).flatMap(item=>
-          [...spokenAmbiguities(item.spokenText,item.pronunciationOverrides),
-            ...(item.automaticNormalization?.ambiguousTerms??[])].filter(term=>
-              !Object.keys(item.pronunciationOverrides??{}).some(key=>key.toLowerCase()===term.toLowerCase())));
+          spokenAmbiguities(item.spokenText,item.pronunciationOverrides));
         if(ambiguous.length){
           result.status='WAITING_HUMAN';result.warnings=['PRONUNCIATION_REVIEW_REQUIRED',...new Set(ambiguous)];return false;
         }
@@ -1278,8 +1276,7 @@ export class ProductPipelineService {
       const eligibleIds=new Set(cascade.pool.map(row=>row.id));
       const cachedRows=old?.candidates??await evaluator.cachedCandidateAssessments(input,eligibleIds);
       const byId=new Map(cachedRows.map(row=>[row.sourceId,row]));
-      const verdict=(row:AiCandidateAssessment)=>row.disposition==='SELECT'&&!row.requiresHumanReview&&
-        row.relationshipEvidence==='PARENT_VERIFIED'?'ACCEPT':row.disposition==='EXCLUDE'?'REJECT':'WAITING_HUMAN';
+      const verdict=assessedReplyDecision;
       const viablePlans=plans.filter(plan=>plan.ids.every(id=>!byId.has(id)||verdict(byId.get(id))==='ACCEPT'));
       const shortlist=new Set(viablePlans.slice(0,3).flatMap(plan=>plan.ids));
       // Complete coverage applies to this explicit scope only. Deferred rows
@@ -1301,6 +1298,8 @@ export class ProductPipelineService {
       result.editorial.completedReplyCoverage=true;
       for(const id of scope){
         const route=routeEvaluation(evidence.get(id),{validated:verdict(validated.get(id)),cached:byId.has(id)});
+        const evaluated=validated.get(id);
+        route.reasons.push('MACHINE_DISCUSSION_ROLE:'+evaluated.contentRole,'MACHINE_CONTEXT_RELATION:'+evaluated.contextRelation);
         if(!byId.has(id))route.reasons.unshift('LLM_FALLBACK');
         remember(route);
       }
@@ -1369,8 +1368,7 @@ export class ProductPipelineService {
       const cachedTopic=await this.ai.evaluator.rootTopic(root.id,root.originalText,batch.request.topic,false);
       if(!exact||exact.id!==result.assessmentId||
         !(cachedTopic?cachedTopic.assessment.verdict==='RELEVANT':corroboratedRootTopic(root.originalText,batch.request.topic,root.topic))||
-        !durationPlans(cascade.root,cascade.pool.filter(reply=>exact.candidates.some(row=>row.sourceId===reply.id&&
-          row.disposition==='SELECT'&&!row.requiresHumanReview&&row.relationshipEvidence==='PARENT_VERIFIED')),batch.request.speed).length)return null;
+        !durationPlans(cascade.root,cascade.pool.filter(reply=>exact.candidates.some(row=>row.sourceId===reply.id&&assessedReplyDecision(row)==='ACCEPT')),batch.request.speed).length)return null;
     }
     return {batchId:batch.id,collectionId:result.collectionId,sourceUrl:identity.url,...(cacheOnly?{cacheOnly:true}:{})};
   }

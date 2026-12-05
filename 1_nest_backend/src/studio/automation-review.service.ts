@@ -17,7 +17,8 @@ import type {
   AutonomousVideoResult,
 } from './product-pipeline';
 import { StudioService } from './studio.service';
-import { spokenAmbiguities } from './voice-settings';
+import { prepareTtsInput } from './speech-normalizer';
+import { offlineNormalize } from './offline-normalization';
 
 export function automationRequestId(value: unknown): string {
   if (typeof value !== 'string' || !/^[\w-]{1,100}$/.test(value))
@@ -114,7 +115,8 @@ export class AutomationReviewService {
         r.reason === result.warnings[0]?.split(':')[0].slice(0, 90) &&
         (r.status === 'OPEN' ||
           (r.resolution?.decision === 'PRONUNCIATION' &&
-            r.sourceRevision === session?.revision - 1) ||
+            r.sourceRevision === session?.revision - 1 &&
+            JSON.stringify(r.ambiguousTerms??[])===JSON.stringify(result.warnings.slice(1))) ||
           r.resolution?.decision === 'REJECT' ||
           r.resolution?.decision === 'APPROVE'),
     );
@@ -159,6 +161,18 @@ export class AutomationReviewService {
     };
     await this.store.put('reviews', key, review);
     return review;
+  }
+  async recheckPronunciation(row:ReviewRequest) {
+    if(row.type!=='PRONUNCIATION'||row.status!=='OPEN'||!row.sessionId||
+      (row.expiresAt&&Date.parse(row.expiresAt)<=Date.now()))return false;
+    const session=await this.studio.load(row.sessionId);
+    const selected=session.items.filter(item=>item.selected);
+    return session.revision===row.sourceRevision&&!!selected.length&&selected.every(item=>{
+      const proposed=offlineNormalize(item).proposedSpokenText;
+      if(!proposed)return false;
+      const input=prepareTtsInput(proposed,item.pronunciationOverrides);
+      return input.valid&&!input.warnings.length&&!input.ambiguousTerms.length;
+    });
   }
   async parkVersion(video: ProducedVideo, batchId: string | null = null) {
     const key = automationKey('video-review', video.id, video.currentVersion);
@@ -256,6 +270,7 @@ export class AutomationReviewService {
       return this.review(key);
     }
     let selectedSourceIds: string[] | undefined;
+    let pronunciationEvidence: NonNullable<ReviewRequest['resolution']>['pronunciationEvidence'];
     if (decision === 'SELECT') {
       if (
         !['SELECT_ROOT', 'SELECT_REPLIES'].includes(row.type) ||
@@ -273,15 +288,7 @@ export class AutomationReviewService {
         .map((o) => o.sourceId);
     }
     if (decision === 'PRONUNCIATION') {
-      const hasTerm = (
-        item: NonNullable<typeof session>['items'][number],
-        term: string,
-      ) =>
-        item.selected &&
-        [
-          ...(item.automaticNormalization?.ambiguousTerms ?? []),
-          ...spokenAmbiguities(item.spokenText, item.pronunciationOverrides),
-        ].some((t) => t.toLowerCase() === term.toLowerCase());
+      const fold=(term:string)=>term.normalize('NFC').toLocaleLowerCase('vi');
       if (
         !session ||
         row.type !== 'PRONUNCIATION' ||
@@ -299,10 +306,38 @@ export class AutomationReviewService {
               row.ambiguousTerms.some(
                 (t) => t.toLowerCase() === r.term.toLowerCase(),
               )) &&
-            session.items.some((i) => hasTerm(i, r.term)),
+            (r.itemId===undefined||typeof r.itemId==='string'),
         )
       )
         throw new BadRequestException('INVALID_PRONUNCIATION');
+      const selected=session.items.filter(item=>item.selected).map(item=>({
+        item,input:prepareTtsInput(item.spokenText,item.pronunciationOverrides),
+      }));
+      const overridesByItem=new Map<string,Record<string,string>>();
+      pronunciationEvidence=[];
+      const seen=new Set<string>();
+      for(const reading of body.readings){
+        const eligible=selected.filter(({item,input})=>(!reading.itemId||item.id===reading.itemId)&&
+          input.ambiguousTerms.some(term=>fold(term.term)===fold(reading.term)));
+        if(eligible.length!==1)throw new BadRequestException('PRONUNCIATION_REQUIRES_EXACT_ITEM');
+        const [{item,input}]=eligible;
+        const targetTerms=input.ambiguousTerms.filter(term=>fold(term.term)===fold(reading.term));
+        const identity=item.id+':'+fold(reading.term);
+        if(seen.has(identity))throw new BadRequestException('INVALID_PRONUNCIATION');
+        seen.add(identity);
+        const next=overridesByItem.get(item.id)??{};
+        for(const match of targetTerms)next[match.term]=reading.reading;
+        const checked=prepareTtsInput(item.spokenText,{...item.pronunciationOverrides,...next});
+        const edits=checked.changes.filter(change=>change.ruleId==='OVERRIDE-USER'&&fold(change.before)===fold(reading.term));
+        if(!checked.valid||edits.length!==targetTerms.length||edits.some(edit=>
+          !targetTerms.some(term=>term.start===edit.start&&term.end===edit.end)))
+          throw new BadRequestException('PRONUNCIATION_REQUIRES_NARROWER_CONTEXT');
+        overridesByItem.set(item.id,next);
+        pronunciationEvidence.push({schemaVersion:'pronunciation-review/1',provenance:'AUTHORIZED_REVIEW',
+          sourceId:sourceId(item),itemId:item.id,sourceRevision:session.revision,
+          normalizationVersion:input.normalizationVersion,contextHash:automationKey(input.inputText),
+          term:reading.term,reading:reading.reading,spans:targetTerms.map(({start,end})=>({start,end}))});
+      }
       await this.studio.mutate(session.id, {
         revision: session.revision,
         title: session.title,
@@ -313,11 +348,7 @@ export class AutomationReviewService {
           spokenText: i.spokenText,
           pronunciationOverrides: {
             ...i.pronunciationOverrides,
-            ...Object.fromEntries(
-              body.readings
-                .filter((r) => hasTerm(i, r.term))
-                .map((r) => [r.term, r.reading]),
-            ),
+            ...overridesByItem.get(i.id),
           },
         })),
       });
@@ -350,7 +381,8 @@ export class AutomationReviewService {
     }
     row.status = 'RESOLVED';
     row.revision++;
-    row.resolution = { requestId, digest, decision, selectedSourceIds };
+    row.resolution = { requestId, digest, decision, selectedSourceIds,
+      ...(pronunciationEvidence?{pronunciationEvidence}:{}) };
     await this.store.put('reviews', row.id, row);
     return row;
   }

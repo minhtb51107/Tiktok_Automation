@@ -1,7 +1,9 @@
 import { estimatedDuration } from './editorial-feasibility';
 import { normalize, similarity, tokens } from './rules';
 
-export const EVALUATION_VERSION = 'cascade/1';
+import type { AiCandidateAssessment } from './ai-contracts';
+
+export const EVALUATION_VERSION = 'cascade/2';
 export type EvaluationDecision =
   | 'ACCEPT'
   | 'REJECT'
@@ -72,6 +74,17 @@ export function routeEvaluation(
         : ['HEURISTIC_POSITIVE_SHADOW_ONLY']),
     ],
   );
+}
+
+/** A topical reply can still contribute no usable discussion. Provider labels
+ * remain machine evidence, including when an exact assessment is reused. */
+export function assessedReplyDecision(row: AiCandidateAssessment) {
+  if(row.disposition==='EXCLUDE'||row.contentRole==='SPAM'||row.contentRole==='LOW_INFORMATION'||
+     row.contextRelation==='INDEPENDENT') return 'REJECT' as const;
+  if(row.disposition!=='SELECT'||row.requiresHumanReview||row.relationshipEvidence!=='PARENT_VERIFIED'||
+     !['SAME_CONTEXT','LIKELY_RELATED'].includes(row.contextRelation)||
+     !['SUBSTANTIVE','COUNTERPOINT','EXPERIENCE'].includes(row.contentRole)) return 'WAITING_HUMAN' as const;
+  return 'ACCEPT' as const;
 }
 
 export interface RootTopicAssessment {

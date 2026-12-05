@@ -109,8 +109,7 @@ export function assertRenderable(session: StudioSession, props: VideoPreviewProp
     const norm = item.automaticNormalization;
     if (!norm || norm.ttsInputHash !== prepareTtsInput(item.spokenText, item.pronunciationOverrides).ttsInputHash)
       failures.push('NORMALIZATION_REQUIRED:' + item.id);
-    if (spokenAmbiguities(item.spokenText, item.pronunciationOverrides).length ||
-        norm?.ambiguousTerms.some(term => !Object.keys(item.pronunciationOverrides || {}).some(key => key.toLowerCase() === term.toLowerCase())))
+    if (spokenAmbiguities(item.spokenText, item.pronunciationOverrides).length)
       failures.push('PRONUNCIATION_REVIEW_REQUIRED:' + item.id);
   }
   if (failures.length) throw new BadRequestException(failures.join('; '));

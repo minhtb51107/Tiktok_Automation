@@ -1,5 +1,6 @@
 import { describe, expect, test } from '@jest/globals';
 import {
+  assessedReplyDecision,
   corroboratedRootTopic,
   durationPlans,
   EVALUATION_VERSION,
@@ -129,4 +130,13 @@ describe('cascaded editorial decisions', () => {
     expect(plans.some((plan) => plan.ids.includes('extra'))).toBe(false);
     expect(replies[0].id).toBe('child');
   });
+});
+
+test('a topically relevant, verified reply still needs a discussion contribution',()=>{
+  const assessed={disposition:'SELECT',requiresHumanReview:false,relationshipEvidence:'PARENT_VERIFIED',
+    contentRole:'EXPERIENCE',contextRelation:'SAME_CONTEXT',relevance:100} as Parameters<typeof assessedReplyDecision>[0];
+  expect(assessedReplyDecision(assessed)).toBe('ACCEPT');
+  expect(assessedReplyDecision({...assessed,contentRole:'LOW_INFORMATION'})).toBe('REJECT');
+  expect(assessedReplyDecision({...assessed,contextRelation:'UNCERTAIN'})).toBe('WAITING_HUMAN');
+  expect(assessedReplyDecision({...assessed,relationshipEvidence:'UNKNOWN'})).toBe('WAITING_HUMAN');
 });

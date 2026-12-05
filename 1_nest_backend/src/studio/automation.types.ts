@@ -134,6 +134,18 @@ export interface ReviewRequest {
     digest: string;
     decision: string;
     selectedSourceIds?: string[];
+    pronunciationEvidence?: Array<{
+      schemaVersion: 'pronunciation-review/1';
+      provenance: 'AUTHORIZED_REVIEW';
+      sourceId: string;
+      itemId: string;
+      sourceRevision: number;
+      normalizationVersion: string;
+      contextHash: string;
+      term: string;
+      reading: string;
+      spans: Array<{start:number;end:number}>;
+    }>;
   };
 }
 export interface ProducedVideoVersion {

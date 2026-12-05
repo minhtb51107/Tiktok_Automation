@@ -591,13 +591,18 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
           review = await this.review.park(batch, row, video);
         } else if (status === 'WAITING_HUMAN') {
           review = await this.review.park(batch, row);
-          if (
-            review.status === 'RESOLVED' &&
-            review.resolution?.decision !== 'REJECT' &&
-            canRun &&
-            productionUsage(day).newVideos < policy.dailyVideoLimit &&
-            !this.pipeline.hasActiveAuto() &&
-            !this.studio.hasHeavyWorker()
+          const canResume=canRun && productionUsage(day).newVideos < policy.dailyVideoLimit &&
+            !this.pipeline.hasActiveAuto() && !this.studio.hasHeavyWorker();
+          if(canResume&&review.status==='OPEN'&&await this.review.recheckPronunciation(review)){
+            await this.pipeline.resumeReviewed(batch.id,row.sourceUrl,false);
+            review.status='RESOLVED';
+            review.revision++;
+            const requestId=automationKey('pronunciation-policy-recheck',review.id,review.sourceRevision);
+            review.resolution={requestId,digest:requestId,decision:'AUTO_POLICY_RECHECK'};
+            await this.store.put('reviews',review.id,review);
+          } else if (
+            canResume && review.status === 'RESOLVED' &&
+            ['APPROVE','SELECT','PRONUNCIATION'].includes(review.resolution?.decision)
           ) {
             const approved = review.resolution?.decision === 'APPROVE';
             if (

@@ -2892,7 +2892,7 @@ export class StudioService {
           changed,
           normalizationChanges: run.normalization?.changes || [],
           ambiguousTerms: [
-            ...new Set(run.ambiguousTerms.map((term) => term.term)),
+            ...new Set(finalTts.ambiguousTerms.map((term) => term.term)),
           ],
         };
       }

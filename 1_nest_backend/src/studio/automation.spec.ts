@@ -772,3 +772,39 @@ it.each(['EMPTY','UNKNOWN'] as const)('bounds %s discovery independently of cand
   expect(state.reservations[0].discoveryErrors).toEqual(errors);
   expect((await service.status()).blocker).toBe(outcome==='EMPTY'?'DISCOVERY_EXHAUSTED':'DISCOVERY_FAILED');
 });
+
+it('requires exact item scope before saving a reviewed reading shared by two contexts', async()=>{
+  const db=store(), id='review-pronunciation';
+  const session={id:'draft',revision:4,title:'Draft',items:[
+    {id:'one',selected:true,spokenText:'Cần vs thêm.',displayText:'Cần vs thêm.',sourceReference:{entityId:'one'}},
+    {id:'two',selected:true,spokenText:'Cần vs tiếp.',displayText:'Cần vs tiếp.',sourceReference:{entityId:'two'}},
+  ]};
+  const mutate=jest.fn(async(_session:string,_patch:any)=>session);
+  const review=new AutomationReviewService(db,{load:async()=>session,mutate} as any);
+  await db.put('reviews',id,{schemaVersion:'automation-review/1',id,shortId:id,revision:1,type:'PRONUNCIATION',
+    sessionId:session.id,sourceRevision:session.revision,status:'OPEN',options:[],ambiguousTerms:['vs']});
+  const body={requestId:'context-reading',revision:1,decision:'PRONUNCIATION'};
+  await expect(review.resolve(id,{...body,readings:[{term:'vs',reading:'với'}]})).rejects.toThrow('PRONUNCIATION_REQUIRES_EXACT_ITEM');
+  expect(mutate).not.toHaveBeenCalled();
+  const resolved=await review.resolve(id,{...body,readings:[{term:'vs',reading:'với',itemId:'two'}]});
+  expect(mutate.mock.calls[0][1].items.map(item=>item.pronunciationOverrides)).toEqual([{}, {vs:'với'}]);
+  expect(resolved.resolution.pronunciationEvidence).toEqual([expect.objectContaining({
+    schemaVersion:'pronunciation-review/1',provenance:'AUTHORIZED_REVIEW',itemId:'two',sourceRevision:4,
+    normalizationVersion:expect.any(String),contextHash:expect.stringMatching(/^[a-f0-9]{64}$/),term:'vs',reading:'với',
+  })]);
+});
+
+it('rechecks an old pronunciation exception only for its original revision and current context', async()=>{
+  const db=store();
+  const make=(spokenText:string,revision:number)=>({revision,items:[{
+    id:'one',selected:true,originalText:spokenText,spokenText,revision,
+  }]});
+  let snapshot=make('Mở VS Code.',4);
+  const review=new AutomationReviewService(db,{load:async()=>snapshot} as any);
+  const row={sourceRevision:4,sessionId:'draft',type:'PRONUNCIATION',status:'OPEN'} as ReviewRequest;
+  expect(await review.recheckPronunciation(row)).toBe(true);
+  snapshot=make('Cần vs thêm.',4);
+  expect(await review.recheckPronunciation(row)).toBe(false);
+  snapshot=make('Mở VS Code.',5);
+  expect(await review.recheckPronunciation(row)).toBe(false);
+});

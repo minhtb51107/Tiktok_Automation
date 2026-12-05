@@ -7,7 +7,7 @@
  * kept verbatim and recorded as an ambiguous term.
  */
 export const SPEECH_DICTIONARY_VERSION = 'vi-social-speech/3.1';
-export const SPEECH_POLICY_VERSION = 'vi-speech-policy/3';
+export const SPEECH_POLICY_VERSION = 'vi-speech-policy/3.1';
 export const SPEECH_NORMALIZER_VERSION = 'vi-speech-norm/3';
 
 export interface RuleToken {

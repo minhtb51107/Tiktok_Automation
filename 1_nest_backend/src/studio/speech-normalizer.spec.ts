@@ -512,3 +512,22 @@ it('keeps identifiers, comparison names and unresolved slang out of automatic su
   expect(r.spokenText).toBe(text);
   expect(r.ambiguousTerms.map(term=>term.term)).toEqual(['mtr','gth','vs']);
 });
+
+it('resolves a previously unknown initialism only after its explicit in-source definition',()=>{
+  const text='KHTC có nhiều nghĩa. Phòng kế hoạch tài chính (KHTC) đã họp. KHTC gửi báo cáo. @KHTC';
+  const r=prepareTtsInput(text);
+  expect(r.valid).toBe(true);
+  expect(r.spokenText).toBe('KHTC có nhiều nghĩa. Phòng kế hoạch tài chính đã họp. kế hoạch tài chính gửi báo cáo. @KHTC');
+  expect(r.changes).toHaveLength(2);
+  expect(r.changes[1].evidence).toMatchObject({provenance:'SOURCE_EXPLICIT_DEFINITION',phrase:'kế hoạch tài chính'});
+  expect(r.originalText).toBe(text);
+  expect(prepareTtsInput(r.spokenText).ttsInputHash).toBe(r.ttsInputHash);
+  expect(prepareTtsInput('KHTC gửi hồ sơ.').spokenText).toBe('KHTC gửi hồ sơ.');
+});
+
+it('parks conflicting local definitions without reusing a reading from another context',()=>{
+  const text='Kế hoạch tài chính (KHTC) và kết hợp tổ chức (KHTC) là hai cách hiểu khác nhau.';
+  const r=prepareTtsInput(text);
+  expect(r.spokenText).toBe(text);
+  expect(r.ambiguousTerms.map(row=>row.term)).toEqual(['KHTC','KHTC']);
+});

@@ -37,7 +37,15 @@ export type SpeechStage =
   | 'CONTEXT'
   | 'DICTIONARY'
   | 'SYMBOL';
+interface ContextualDefinitionEvidence {
+  schemaVersion: 'speech-definition/1';
+  provenance: 'SOURCE_EXPLICIT_DEFINITION';
+  phrase: string;
+  definitionStart: number;
+  definitionEnd: number;
+}
 export interface SpeechChange {
+  evidence?: ContextualDefinitionEvidence;
   start: number;
   end: number;
   before: string;
@@ -100,6 +108,7 @@ const PRONOUN_PREV = new Set([
 ]);
 
 interface Edit {
+  evidence?: ContextualDefinitionEvidence;
   start: number;
   end: number;
   after: string;
@@ -304,6 +313,51 @@ function symbolEdits(
   }
   return edits;
 }
+/** Resolve an unfamiliar initialism only from a matching explicit definition in the same source. */
+function contextualDefinitions(src:string, spans:[number,number][], tokens:RuleToken[]) {
+  const definitions = new Map<string, Array<ContextualDefinitionEvidence & {open:number}>>();
+  for (const match of src.matchAll(/\(([A-Z]{2,8})\)/g)) {
+    const term=match[1], open=match.index, end=open+match[0].length;
+    if (rulesByTerm.has(term.toLocaleLowerCase('vi')) || rulesByTerm.has(term) || inside(spans,open,end)) continue;
+    // Bound the lookbehind and require consecutive word initials, not a match
+    // assembled across punctuation or paragraphs.
+    const prefix=src.slice(Math.max(0,open-240),open);
+    const phrase=prefix.match(new RegExp('(?<![\\p{L}\\p{N}])([\\p{L}]+(?:[ \\t]+[\\p{L}]+){'+(term.length-1)+'})[ \\t]*$','u'))?.[1];
+    if (!phrase) continue;
+    const initials=phrase.split(/\s+/u).map(word=>word.normalize('NFD')
+      .replace(/\p{M}/gu,'').replace(/[đĐ]/g,'d')[0]).join('').toUpperCase();
+    if(initials!==term) continue;
+    const start=open-prefix.match(/[ \t]*$/u)[0].length-phrase.length;
+    if(inside(spans,start,end)) continue;
+    const row: ContextualDefinitionEvidence & {open:number}={
+      schemaVersion:'speech-definition/1',provenance:'SOURCE_EXPLICIT_DEFINITION',
+      phrase,definitionStart:start,definitionEnd:end,open,
+    };
+    definitions.set(term,[...(definitions.get(term)??[]),row]);
+  }
+  const edits:Edit[]=[], conflicts=new Set<string>();
+  for(const [term,rows] of definitions){
+    if(new Set(rows.map(row=>row.phrase.toLocaleLowerCase('vi').replace(/\s+/gu,' '))).size>1){
+      conflicts.add(term);
+      continue;
+    }
+    for(const row of rows){
+      const {open,...evidence}=row;
+      const start=open-src.slice(0,open).match(/[ \t]*$/u)[0].length;
+      edits.push({start,end:row.definitionEnd,after:'',ruleId:'CTX-EXPLICIT-DEFINITION',
+        stage:'CONTEXT',category:'ABBREVIATION',evidence});
+    }
+    for(const token of tokens){
+      if(token.text!==term||inside(spans,token.start,token.end)||token.start<rows[0].definitionEnd||
+         rows.some(row=>token.start>=row.open&&token.end<=row.definitionEnd)) continue;
+      const {open,...evidence}=rows[0];
+      edits.push({start:token.start,end:token.end,after:evidence.phrase.toLocaleLowerCase('vi'),
+        ruleId:'CTX-EXPLICIT-DEFINITION',stage:'CONTEXT',category:'ABBREVIATION',evidence});
+    }
+  }
+  return {edits,conflicts};
+}
+
 function core(
   src: string,
   mode: SpeechMode,
@@ -318,7 +372,9 @@ function core(
   const warnings: string[] = [];
   const spans = protectedSpans(src);
   const st = analyse(src);
-  const candidates: Edit[] = [];
+  const contextual=contextualDefinitions(src,spans,st.tokens);
+  const candidates: Edit[] = contextual.edits.filter(edit=>!Object.keys(overrides).some(term=>
+    src.slice(edit.start,edit.end).includes(term)));
   // 1. User pronunciation overrides (highest priority, exact whole-term match).
   for (const [term, replacement] of Object.entries(overrides)) {
     const re = new RegExp(
@@ -435,6 +491,7 @@ function core(
       ruleId: e.ruleId,
       stage: e.stage,
       category: e.category,
+      ...(e.evidence?{evidence:e.evidence}:{}),
     }));
   const spoken = applyEdits(
     src,
@@ -454,7 +511,9 @@ function core(
     )
       return;
     const key = token.lower;
-    const reason = AMBIGUOUS_REASONS[key];
+    const reason = contextual.conflicts.has(token.text)
+      ? 'Conflicting explicit definitions in this source'
+      : AMBIGUOUS_REASONS[key];
     if (!reason) return;
     const ctx = contextFor(src, st, i);
     if (key === 'vs' && (token.text === 'VS' || ctx.nextSameClause?.lower === 'code' ||
