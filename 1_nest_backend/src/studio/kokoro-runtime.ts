@@ -244,7 +244,7 @@ export class KokoroRuntime {
     const {m,dir,reference}=matches[0];
     if(!Array.isArray(m.chunks)||m.chunks.length<1||m.chunks.length>512)throw Error('TTS_CHECKPOINT_PLAN_INVALID');
     const {schemaVersion,synthesisKey,chunks,...identity}=m;
-    const plan=chunks.map(row=>({index:row.index,textHash:row.textHash}));
+    const plan=chunks.map((row:any)=>({index:row.index,textHash:row.textHash}));
     // Python canonical JSON persists the synthesis speed as the float 1.0.
     const key=textHash(canonical({identity,plan}).replace('"synthesisSpeed":1,','"synthesisSpeed":1.0,'));
     if(key!==synthesisKey)throw Error('TTS_CHECKPOINT_PLAN_INTEGRITY');
@@ -333,13 +333,14 @@ export class KokoroRuntime {
         });
       }
       const worker = this.worker;
-      if(ttsRemainingSynthesis(this.deadline,Date.now())<=0)
+      const activeDeadline = this.deadline ?? ttsDeadlines(Date.now());
+      if(ttsRemainingSynthesis(activeDeadline,Date.now())<=0)
         throw new TtsExecutionError('TIMEOUT','Scene audio deadline exceeded');
       return await new Promise<SynthesisMetrics|undefined>((resolve, reject) => {
         let buffer = '';
         let settled=false;
         let resourceTimer:ReturnType<typeof setInterval>|undefined;
-        const duration=ttsRemainingSynthesis(this.deadline,Date.now());
+        const duration=ttsRemainingSynthesis(activeDeadline,Date.now());
         const timer = setTimeout(() => finish(new TtsExecutionError('TIMEOUT','Kokoro inference deadline exceeded')),Math.max(1,duration));
         const finish = (err?: Error,metrics?:SynthesisMetrics) => {
           if(settled)return;settled=true;this.phases.finished=Date.now();

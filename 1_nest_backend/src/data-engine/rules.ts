@@ -3,8 +3,6 @@ import type {
   Bronze,
   Gold,
   Silver,
-  SourceInput,
-  DuplicateReference,
 } from './contracts';
 import { DATA_SCHEMA } from './contracts';
 import { DATA_CONFIG, type DataConfig } from './config';
@@ -12,12 +10,13 @@ export function canonical(value: unknown): string {
   if (value === null || typeof value !== 'object')
     return JSON.stringify(value) ?? 'undefined';
   if (Array.isArray(value)) return '[' + value.map(canonical).join(',') + ']';
+  const record = value as Record<string, unknown>;
   return (
     '{' +
-    Object.keys(value)
-      .filter((k) => value[k] !== undefined)
+    Object.keys(record)
+      .filter((k) => record[k] !== undefined)
       .sort()
-      .map((k) => JSON.stringify(k) + ':' + canonical(value[k]))
+      .map((k) => JSON.stringify(k) + ':' + canonical(record[k]))
       .join(',') +
     '}'
   );
@@ -115,7 +114,7 @@ export function validate(b: Bronze, cfg: DataConfig = DATA_CONFIG): Silver {
   else if (url.id !== b.sourcePostId) errors.push('SOURCE_ID_MISMATCH');
   if (
     !b.author ||
-    !['name', 'handle'].some(
+    !(['name', 'handle'] as const).some(
       (k) => typeof b.author[k] === 'string' && b.author[k].trim(),
     )
   )
@@ -141,7 +140,7 @@ export function validate(b: Bronze, cfg: DataConfig = DATA_CONFIG): Silver {
     Date.parse(b.publishedAt!) > Date.parse(b.fetchedAt!) + 86400000
   )
     errors.push('PUBLISHED_AFTER_FETCH');
-  for (const k of ['likes', 'replies', 'reposts', 'shares']) {
+  for (const k of ['likes', 'replies', 'reposts', 'shares'] as const) {
     const v = b.engagement?.[k];
     if (v !== null && (!Number.isSafeInteger(v) || v < 0))
       errors.push('INVALID_ENGAGEMENT_' + k.toUpperCase());
@@ -286,7 +285,12 @@ export function evaluate(
   const age = b.publishedAt
     ? Math.max(0, (Date.parse(asOf) - Date.parse(b.publishedAt)) / 86400000)
     : null;
-  const known = Object.entries(b.engagement).filter(([, v]) => v !== null),
+  const known = (
+      Object.entries(b.engagement) as [
+        keyof DataConfig['engagementMultipliers'],
+        number | null,
+      ][]
+    ).filter(([, v]) => v !== null),
     engagement = known.reduce(
       (n, [k, v]) => n + v! * cfg.engagementMultipliers[k],
       0,
@@ -335,7 +339,12 @@ export function evaluate(
     },
   };
   const breakdown = Object.fromEntries(
-    Object.entries(values).map(([k, v]) => [
+    (
+      Object.entries(values) as [
+        keyof DataConfig['weights'],
+        { value: number; reason: string },
+      ][]
+    ).map(([k, v]) => [
       k,
       {
         ...v,

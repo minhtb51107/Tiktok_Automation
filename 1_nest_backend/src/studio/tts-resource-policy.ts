@@ -84,15 +84,17 @@ export function ttsAdmission(samples: Array<TtsHeadroomSample | null>, phase: 'C
   const advisory = automaticProduction && phase!=='RENDER' ? physical : null;
   const requiredPhysical = advisory===null ? physical : TTS_RESOURCE_POLICY.stopMiB;
   const commit = phase==='COLD'?TTS_ADMISSION.coldCommitMiB:phase==='WARM'?TTS_ADMISSION.warmCommitMiB:TTS_RESOURCE_POLICY.commitStopMiB;
-  const valid = samples.length===5 && samples.every((row,i)=>row &&
+  const nonNull = samples.filter((row): row is TtsHeadroomSample => !!row);
+  const valid = samples.length===5 && nonNull.length===5 && nonNull.every((row,i)=>
     [row.atMs,row.availableMiB,row.systemCommitAvailableMiB].every(n=>Number.isFinite(n)&&n>=0) &&
-    (!i||row.atMs>samples[i-1].atMs)) && samples[4].atMs-samples[0].atMs>=1900 &&
-    samples[4].atMs-samples[0].atMs<=5000;
-  const minimumAvailableMiB=valid?Math.min(...samples.map(row=>row.availableMiB)):null;
-  const minimumCommitReserveMiB=valid?Math.min(...samples.map(row=>row.systemCommitAvailableMiB)):null;
-  const denialReason = !valid ? 'INVALID_MEASUREMENT' : minimumAvailableMiB<requiredPhysical ? 'PHYSICAL_FLOOR' :
+    (!i||row.atMs>nonNull[i-1].atMs)) && nonNull[4].atMs-nonNull[0].atMs>=1900 &&
+    nonNull[4].atMs-nonNull[0].atMs<=5000;
+  const minimumAvailableMiB=valid?Math.min(...nonNull.map(row=>row.availableMiB)):null;
+  const minimumCommitReserveMiB=valid?Math.min(...nonNull.map(row=>row.systemCommitAvailableMiB)):null;
+  const denialReason = !valid || minimumAvailableMiB===null || minimumCommitReserveMiB===null ? 'INVALID_MEASUREMENT' :
+    minimumAvailableMiB<requiredPhysical ? 'PHYSICAL_FLOOR' :
     minimumCommitReserveMiB<commit ? 'COMMIT_RESERVE' : null;
-  const warnings = valid && advisory!==null && minimumAvailableMiB<advisory ? ['LOW_MEMORY_WARNING'] : [];
+  const warnings = valid && advisory!==null && minimumAvailableMiB!==null && minimumAvailableMiB<advisory ? ['LOW_MEMORY_WARNING'] : [];
   return { phase, allowed:denialReason===null, denialReason, warnings, advisoryAvailableMiB:advisory,
     minimumAvailableMiB, minimumCommitReserveMiB, requiredAvailableMiB:requiredPhysical,requiredCommitReserveMiB:commit,
     samples };
