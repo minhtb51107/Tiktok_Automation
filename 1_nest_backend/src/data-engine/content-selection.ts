@@ -15,6 +15,22 @@ export const CONTENT_SELECTION = {
   profiles:{SERIOUS:{root:15,discussion:35,coherence:25,hook:10,popularity:5,topic:10},FUNNY:{root:10,discussion:35,coherence:20,hook:20,popularity:5,topic:10}},
 };
 const spam=(s:string)=>/(inbox|zalo|liên hệ|đặt hàng)/iu.test(s)&&/(giá chỉ|sale|ship|đơn hàng|https?:\/\/|\b0(?:[ .-]?\d){8,10}\b)/iu.test(s);
+export function promotionalIntent(source:string) {
+  const body=source.normalize('NFC').toLocaleLowerCase('vi');
+  const hiring=/(?:tuyển dụng|tuyển (?:gấp|nhân viên|cộng tác viên|thực tập sinh)|\bhiring\b)/u.test(body);
+  const offer=/(?:mức lương|lương từ|lương cứng|thu nhập|quyền lợi|phúc lợi|ca làm|địa chỉ làm việc|ứng tuyển)/u.test(body);
+  const sales=/(?:giá chỉ|giảm giá|ưu đãi|đặt hàng|mở bán|nhận đơn|đăng ký ngay)/u.test(body);
+  const solicitation=body.split(/[.!?;\n]+/u).some(clause=>{
+    // A quoted instruction or warning is not a solicitation by the author.
+    if(/(?:đừng|không nên|cảnh báo|lừa đảo|bảo mình|họ yêu cầu|họ bảo|đã từng)/u.test(clause))return false;
+    return /(?:^|[\s,:])(?:inbox|ib|dm|nhắn tin|liên hệ|gửi cv|nộp hồ sơ|comment số|để lại số|ứng tuyển ngay)(?![\p{L}\p{N}_])/u.test(clause)&&
+      /(?:ngay|cho mình|cho em|cho tôi|mình nhé|tư vấn|để nhận|để biết|qua zalo|ứng tuyển|tuyển|số điện thoại|\b0(?:[ .-]?\d){8,10}\b)/u.test(clause);
+  });
+  return hiring&&offer&&solicitation?'RECRUITMENT_SOLICITATION':
+    sales&&solicitation?'PROMOTIONAL_SOLICITATION':
+    solicitation&&/(?:ai (?:cần|muốn|quan tâm)|anh chị (?:cần|quan tâm)|để nhận (?:link|tài liệu|báo giá))/u.test(body)
+      ?'CONTACT_SOLICITATION':null;
+}
 const repetitive=(s:string)=>{const clauses=s.split(/[.!?;\n]+/u).map(normalize).filter(x=>tokens(x).length>=4);return clauses.length>=4&&new Set(clauses).size/clauses.length<0.7};
 export function diversityAwareOrder<T extends {id:string;displayText:string;author:string;score:number}>(rows:T[]) {
   const remaining=[...rows],ordered:T[]=[];
@@ -86,7 +102,7 @@ export function selectConversation(c:ThreadCollection,style:ContentStyle,asOf:st
     if(own&&c.replies.some(r=>r.id===own.id)){try{const r=selectedReplies(c,[own.id])[0];verified=true;parentId=r.parentId}catch{reasons.push('INVALID_PARENT_EVIDENCE')}}
     const duplicate=!!key&&(seen.has(key)||key===normalize(rootText))||q[n].duplicateOf!==null||q[n].nearDuplicateOf!==null;seen.add(key);
     const hasMedia=!!raw.media?.length,words=tokens(text),shortArgument=words.length>=4&&q[n].lexicalOverlap>0&&/(không|nhưng|vì|nên)/iu.test(text);
-    const low=(!words.length||words.length<5)&&!hasMedia&&!shortArgument,advertisement=spam(text);
+    const low=(!words.length||words.length<5)&&!hasMedia&&!shortArgument,advertisement=spam(text)||(style==='SERIOUS'&&!!promotionalIntent(text));
     const membership=own?membershipBySubject.get(own.id):undefined;
     const domContext=verified?null:classifyContext(raw,identity.url);
     const recommendedContamination=membership?.status==='RECOMMENDED_POST'||domContext?.classification==='RELATED_OR_RECOMMENDED';
@@ -144,12 +160,13 @@ export function selectConversation(c:ThreadCollection,style:ContentStyle,asOf:st
   if(imageNarration.length!==(c.root.imageNarration?.length??0))reasons.push('IMAGE_TRANSCRIPTION_HASH_OR_REVIEW_MISMATCH');
   if(!selected.length)reasons.push('NO_USEFUL_DISCUSSION');if(estimate.minimumSeconds<60)reasons.push('INSUFFICIENT_NARRATION_FOR_60_SECONDS');
   if(estimate.maximumSeconds>90)reasons.push('OVER_TARGET_REQUIRES_CONCISE_EDIT');
-  if(spam(rootText))reasons.push('ROOT_COMMERCIAL_SIGNAL_REQUIRES_REVIEW');
+  const commercialRoot=spam(rootText)||(style==='SERIOUS'&&!!promotionalIntent(rootText));
+  if(commercialRoot)reasons.push('ROOT_COMMERCIAL_SIGNAL_REQUIRES_REVIEW');
   if(repetitive(rootText))reasons.push('ROOT_REPETITION_REQUIRES_EDIT');
   if(selected.some(x=>x.relationship!=='PARENT_VERIFIED'))reasons.push('HUMAN_REVIEW_OBSERVED_CONTEXT_REQUIRED');
   const rootType=rootRecord.type,typed=rootType==='POST'&&selected.every(x=>x.relationship==='PARENT_VERIFIED'||x.raw.type==='COMMENT');
   if(!typed)reasons.push('SOURCE_TYPE_CONFIRMATION_REQUIRED_FOR_PROJECT_CONTRACT');
-  const status=!rootText||!selected.length&&!suggestions.length?'INSUFFICIENT_CONTENT':!selected.length||estimate.minimumSeconds<60||spam(rootText)||repetitive(rootText)?'NEEDS_EDITORIAL_ENRICHMENT':'READY_FOR_EDITORIAL_REVIEW';
+  const status=!rootText||!selected.length&&!suggestions.length?'INSUFFICIENT_CONTENT':!selected.length||estimate.minimumSeconds<60||commercialRoot||repetitive(rootText)?'NEEDS_EDITORIAL_ENRICHMENT':'READY_FOR_EDITORIAL_REVIEW';
   const candidate:ContentCandidate={id:hash({source:identity.url,selected:selected.map(x=>x.id),style,mode}),style,status:'PENDING',selectedBy:'RULE',selectionReason:reasons.join('; '),sourceReferences:typed?[{entityType:'POST',entityId:identity.id},...selected.map(x=>({entityType:'COMMENT' as const,entityId:x.id}))]:[]};
   const quotes=[{id:identity.id,url:identity.url,text:rootText,narrationText:rootNarration,originalText:rootRecord.text,kind:'POST' as const},...selected.map(x=>({id:x.id,url:x.url!,text:x.displayText,narrationText:x.displayText,originalText:x.originalText,kind:'COMMENT' as const}))];
   const storyboard:StoryboardScene[]=quotes.map((q,order)=>({id:q.id,order,sourceReferences:typed?[{entityType:q.kind,entityId:q.id}]:[],displayText:q.text,narrationText:q.narrationText,...(order===0&&imageNarration.length?{imageNarration:structuredClone(imageNarration)}:{}),voice:{provider:'KOKORO',voiceId:'my_yen',language:'vi-VN'},mediaAssetIds:[],sfxAssetIds:[],subtitles:[],timing:{paddingBeforeMs:200,paddingAfterMs:300},styleProperties:style==='SERIOUS'?{style:'SERIOUS',template:'STORY_CARD',cardMode:order?'COMMENT':'POST',tone:'ANALYTICAL'}:{style:'FUNNY',template:'THREADS_CARD',emphasis:order?'COMMENT':'POST'},manualOverride:{lockedFields:[],revision:0}}));
@@ -169,4 +186,42 @@ export function rankConversations(collections:ThreadCollection[],style:ContentSt
   rows.forEach((r,index)=>{const prior=rows.slice(0,index).find(x=>x.sourceUrl===r.sourceUrl||normalize(x.quotes[0].text)===normalize(r.quotes[0].text)||similarity(x.quotes[0].text,r.quotes[0].text)>=CONTENT_SELECTION.nearDuplicate);if(prior){r.reasons.push('DUPLICATE_ROOT_OF '+prior.sourceUrl);r.score=0}});
   const ranked=rows.sort((a,b)=>b.score-a.score||a.sourceUrl.localeCompare(b.sourceUrl));
   return {version:CONTENT_SELECTION.version,ranked,topCandidates:ranked.filter(x=>x.status==='READY_FOR_EDITORIAL_REVIEW'&&!x.reasons.some(r=>r.startsWith('DUPLICATE_ROOT_OF'))).slice(0,5),precisionAt5:'NOT_MEASURED_NO_HUMAN_LABELS',productionApproved:false};
+}
+
+// The cascade reuses the existing source-quality pass. It records structural
+// disqualifiers separately from the existing editorial usefulness gate.
+export function cascadeConversation(c:ThreadCollection, asOf:string, topicTerms:string[]) {
+  const prior=selectConversation(c,'SERIOUS',asOf,topicTerms);
+  const verified=new Map(c.replies.map(row=>[row.id,row]));
+  const ordered=prior.comments.filter(row=>verified.has(row.id)&&row.useful&&row.relationship==='PARENT_VERIFIED')
+    .sort((a,b)=>b.score-a.score||a.id.localeCompare(b.id));
+  const rows=prior.comments.map(row=>{
+    const reply=verified.get(row.id);
+    const blockers=[
+      ...(!reply || row.relationship!=='PARENT_VERIFIED' ? ['PARENT_EVIDENCE_REQUIRED']:[]),
+      ...(reply?.provenance.synthetic ? ['SYNTHETIC_SOURCE']:[]),
+      ...(!row.displayText.trim() ? ['EMPTY_SOURCE']:[]),
+      ...row.reasons.filter(reason=>['DUPLICATE','COMMERCIAL_CALL_TO_ACTION','SOURCE_AUTHOR_IDENTITY_MISMATCH'].includes(reason)),
+    ];
+    if(reply && cleanSourceProjection({...row.raw,text:reply.originalText,bodyText:reply.originalText}).text!==row.displayText)
+      blockers.push('SOURCE_PROJECTION_MISMATCH');
+    return {row, blockers, parentId:reply?.parentId};
+  });
+  const eligible=new Map(rows.filter(entry=>!entry.blockers.length && entry.row.useful).map(entry=>[entry.row.id,entry]));
+  const pool: Array<{id:string; parentId?:string; text:string; score:number}>=[];
+  for(const row of ordered){
+    const chain:typeof pool=[];
+    let entry=eligible.get(row.id);
+    while(entry&&!pool.some(item=>item.id===entry.row.id)){
+      if(chain.some(item=>item.id===entry.row.id))break;
+      chain.unshift({id:entry.row.id,parentId:entry.parentId,text:entry.row.displayText,score:entry.row.score});
+      if(entry.parentId===c.root.id||pool.some(item=>item.id===entry.parentId)){
+        if(pool.length+chain.length<=CONTENT_SELECTION.maxSelectedComments)pool.push(...chain);
+        break;
+      }
+      entry=eligible.get(entry.parentId!);
+    }
+  }
+  return {prior,rows,pool,legacyIds:ordered.slice(0,CONTENT_SELECTION.maxSelectedComments).map(row=>row.id),
+    root:{id:c.root.id,text:prior.quotes[0].narrationText,score:0}};
 }

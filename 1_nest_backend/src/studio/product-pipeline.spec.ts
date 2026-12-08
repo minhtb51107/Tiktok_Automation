@@ -1,3 +1,4 @@
+import { prepareTtsInput } from './speech-normalizer';
 import { autonomousDiscoveryErrors, autonomousProductRequest, measuredMp4Duration, partitionAutomaticResumeResults, ProductPipelineService, productStageSnapshot, resumableAutomaticVoiceResult, seriousDraftDurationStatus } from './product-pipeline';
 import { describe, expect, it, jest } from '@jest/globals';
 import { mkdtemp, writeFile, rm } from 'fs/promises';
@@ -113,13 +114,23 @@ describe('product pipeline snapshot', () => {
     try {
       const text = 'Nguồn thật đã chọn';
       const crypto = require('crypto');
+      const url = 'https://www.threads.com/@root/post/ROOT';
+      const ref = {entityId:'ROOT',entityType:'POST'};
+      const ttsInputHash=prepareTtsInput(text).ttsInputHash;
+      const audioFile=path.join(dir,'audio.wav');
+      await writeFile(audioFile,Buffer.alloc(100));
       const active = session({
         id: '00000000-0000-4000-8000-000000000003',
         items: [
           {
             id: 'root',
             selected: true,
-            spokenText: text,
+            spokenText: text, originalText:text, displayText:text,
+            sourceReference:ref, sourceUrl:url, author:{handle:'root'},
+            rawExtraction:{url,text,handle:'root'},
+            voiceSettings:{voice:'my_yen',speed:1.3},
+            automaticNormalization:{ttsInputHash,ambiguousTerms:[]},
+
             order: 0,
           },
         ],
@@ -129,7 +140,7 @@ describe('product pipeline snapshot', () => {
             itemId: 'root',
             status: 'GENERATED',
             textHash: crypto.createHash('sha256').update(text).digest('hex'),
-            durationMs: 59000,
+            durationMs: 59000, durationEvidence:'FFPROBE',ttsInputHash,voice:'my_yen',speed:1.3,
           },
         ],
         project: {
@@ -137,12 +148,17 @@ describe('product pipeline snapshot', () => {
           timeline: {
             totalFrames: 1799,
             fps: 30,
-            scenes: [{ scene: { id: 'root' }, subtitles: [] }],
+            scenes: [{ scene: { id:'root',displayText:text,narrationText:text,subtitles:[],
+              sourceReferences:[ref],styleProperties:{style:'SERIOUS'},audioAssetId:'audio' },
+              subtitles:[],audioDurationMs:59000 }],
           },
         },
       });
       const studio: any = {
-        runtime: jest.fn(async () => ({})),
+        jobs:{findRequest:async()=>null},
+        audioFile:async()=>audioFile,
+        restoreOperatorAvatars:async()=>active,
+        preview:async()=>({request:{inputProps:{timeline:active.project.timeline,audioAssets:[],mediaAssets:[]}}}),
         load: jest.fn(async () => active),
         normalizeAutomaticDraft: jest.fn(async () => active),
         applyAutomaticSeriousAssets: jest.fn(async () => active),
@@ -185,11 +201,9 @@ describe('product pipeline snapshot', () => {
         timelineSeconds: null,
         warnings: ['prior runtime failure'],
       };
-      const resumed = await (service as any).continueAutomaticDraft(
-        batch,
-        result,
-        0,
-      );
+      batch.results.push(result);
+      await (service as any).saveAuto(batch);
+      await (service as any).continueAutomaticDraft(batch,result);
       expect(studio.normalizeAutomaticDraft).toHaveBeenCalledWith(
         active.id,
         active.revision,
@@ -199,10 +213,10 @@ describe('product pipeline snapshot', () => {
         active.revision,
       );
       expect(studio.voiceAction).not.toHaveBeenCalled();
-      expect(resumed).toMatchObject({
+      expect(result).toMatchObject({
         status: 'NOT_ENOUGH_CONTENT',
         measuredSeconds: 59,
-        timelineSeconds: 59.967,
+        timelineSeconds: 1799/30,
       });
     } finally {
       await rm(dir, { recursive: true, force: true });
@@ -375,4 +389,217 @@ describe('product pipeline snapshot', () => {
       await rm(dir, { recursive: true, force: true });
     }
   });
+});
+
+it.each([
+  ['ADMISSION_DENIED','ADMISSION_DENIED: COMMIT_RESERVE'],
+  ['RESOURCE_GUARD_STOP','RESOURCE_GUARD_STOP'],
+  ['TIMEOUT','Kokoro inference deadline exceeded'],
+  ['ALLOCATION_FAILURE','Allocator failed'],
+  ['CLEANUP_UNVERIFIED','RESOURCE_CLEANUP_UNVERIFIED'],
+  ['AUDIO_VALIDATION_FAILED','Invalid measured PCM audio format'],
+])('stops on %s and preserves the persisted voice error',async(failureCategory,error)=>{
+  const contract=await import('./production-contract');
+  const source=jest.spyOn(contract,'sourceBlockers').mockReturnValue([]);
+  try{
+    const items=[{id:'one',selected:true,order:0,spokenText:'Câu chuyện.'},
+      {id:'two',selected:true,order:1,spokenText:'Câu trả lời.'}];
+    const state={id:'draft',revision:1,items};
+    const voiceAction=jest.fn(async()=>({...state,voiceJobs:[{itemId:'one',status:'ERROR',error,failureCategory,elapsedMs:123,
+      checkpointReference:'chunks/test/manifest.json',resourceDiagnostics:{chunkProgress:[{index:9,total:11}]}}]}));
+    const studio={load:async()=>state,jobs:{findRequest:async()=>null},restoreOperatorAvatars:async()=>state,
+      applyAutomaticSeriousAssets:async()=>state,normalizeAutomaticDraft:async()=>state,voiceAction};
+    const pipeline=new ProductPipelineService(studio as any,null,null,null);
+    Object.assign(pipeline,{checkAuto:async()=>undefined,saveAuto:async()=>undefined});
+    const row:any={sessionId:'draft',sourceUrl:'https://www.threads.com/@tester/post/ROOT'};
+    await expect((pipeline as any).continueAutomaticDraft({id:'batch',request:{voice:'my_yen',speed:1.3}},row)).rejects.toThrow(error);
+    expect(row.voiceFailure).toMatchObject({failureCategory,error,itemId:'one',elapsedMs:123,completedChunks:9,totalChunks:11,
+      checkpointReference:'chunks/test/manifest.json'});
+    expect(voiceAction).toHaveBeenCalledTimes(1);
+  }finally{source.mockRestore();}
+});
+
+it('resumes the same saved TTS batch only after a sustained probe and does not reissue it', async()=>{
+  const job:any={id:'existing-batch',status:'BLOCKED',completedAt:'2026-11-27T00:00:00.000Z',
+    ttsWait:{status:'WAITING',sessionId:'existing-draft',sourceUrl:'source',inputHash:'exact',
+      nextProbeAt:60_000,retries:0,probes:0,previousFailure:'RESOURCE_GUARD_STOP'},
+    results:[{sessionId:'existing-draft',sourceUrl:'source',assessmentId:'existing-assessment',aiLedgerIds:['old']}]};
+  let running=false, allowed=false;
+  const measure=jest.fn(async()=>({allowed}));
+  const studio={hasHeavyWorker:()=>false,productionTtsAdmission:measure,withProductionWorker:async (work)=>work()};
+  const pipeline=new ProductPipelineService(studio as any,null,null,null);
+  const send=jest.fn((_id: string)=>{running=true;});
+  Object.assign(pipeline,{getAuto:async()=>job,saveAuto:async()=>undefined,exactTtsSession:async()=>({inputHash:'exact'}),
+    hasActiveAuto:()=>running,scheduleAuto:send});
+  await pipeline.probeTtsResourceWait(job.id,59_000);
+  expect(measure).not.toHaveBeenCalled();
+  await pipeline.probeTtsResourceWait(job.id,60_000);
+  expect(send).not.toHaveBeenCalled();
+  allowed=true;
+  expect((await pipeline.probeTtsResourceWait(job.id,75_000))?.retries).toBe(0);
+  await pipeline.probeTtsResourceWait(job.id,90_000);
+  expect(send).toHaveBeenCalledTimes(1);
+  expect(send).toHaveBeenCalledWith('existing-batch');
+  expect(job.results[0].aiLedgerIds).toEqual(['old']);
+  expect(job.results[0].assessmentId).toBe('existing-assessment');
+  running=false;
+  expect((await pipeline.probeTtsResourceWait(job.id,100_000))?.blockReason).toBe('RETRY_EXHAUSTED');
+  expect(send).toHaveBeenCalledTimes(1);
+});
+
+it('exhausts three denied TTS probes without launching any worker',async()=>{
+  const wait:any={status:'WAITING',sessionId:'draft',sourceUrl:'source',inputHash:'exact',
+    nextProbeAt:0,retries:0,probes:0,previousFailure:'RESOURCE_GUARD_STOP'};
+  const job:any={id:'job',ttsWait:wait,results:[{sessionId:'draft',sourceUrl:'source'}]};
+  const measure=jest.fn(async()=>({allowed:false}));
+  const pipeline=new ProductPipelineService({hasHeavyWorker:()=>false,productionTtsAdmission:measure,
+    withProductionWorker:async (work)=>work()} as any,null,null,null);
+  const send=jest.fn();
+  Object.assign(pipeline,{getAuto:async()=>job,saveAuto:async()=>undefined,exactTtsSession:async()=>({inputHash:'exact'}),
+    scheduleAuto:send});
+  for(const now of [0,15000,30000,45000])await pipeline.probeTtsResourceWait(job.id,now);
+  expect(measure).toHaveBeenCalledTimes(3);
+  expect(send).not.toHaveBeenCalled();
+  expect(wait).toMatchObject({status:'BLOCKED',blockReason:'ADMISSION_DENIED',retries:0});
+});
+
+it('authorizes only the latest exact timeout and preserves the consumed resource recovery',async()=>{
+  const at='2026-11-28T04:06:00.000Z', text='Câu chuyện.';
+  const normalized=prepareTtsInput(text);
+  const job:any={id:'batch',status:'FAILED',dispatch:{recovery:{cacheOnly:true}},startedAt:at,request:{voice:'my_yen',speed:1.3},
+    ttsWait:{status:'RESOLVED',retries:1,sessionId:'draft',sourceUrl:'source',inputHash:'exact'},
+    results:[{sessionId:'draft',sourceUrl:'source',checkpoint:'DRAFT',collectionId:'collection',assessmentId:'assessment',status:'TTS_FAILED',
+       aiLedgerIds:['previous']}]};
+  const failure={itemId:'item',status:'ERROR',error:'Kokoro inference deadline exceeded',failureCategory:'TIMEOUT',
+    completedAt:at,elapsedMs:122381,ttsInputHash:normalized.ttsInputHash,
+    resourceDiagnostics:{ownedWorkerPid:42,chunkProgress:[{index:9,total:11}]}};
+  const session={id:'draft',items:[{id:'item',selected:true,spokenText:text}],voiceJobs:[failure]};
+  const checkpoint={checkpointReference:'chunks/exact/manifest.json',completedChunks:9,totalChunks:11};
+  const verify=jest.fn(async()=>checkpoint);
+  const studio={hasHeavyWorker:()=>false,withProductionWorker:async(work)=>work(),verifyTtsTimeoutRecovery:verify,
+    productionTtsAdmission:async()=>({allowed:true})};
+  const pipeline=new ProductPipelineService(studio as any,
+    {engine:{collection:async()=>({collection:{root:{id:'root',url:'source'}}})}} as any,
+    {evaluator:{get:async()=>({collectionId:'collection',rootSourceId:'root'})}} as any,null);
+  const send=jest.fn((_id:string)=>undefined);
+  Object.assign(pipeline,{getAuto:async()=>job,listAuto:async()=>[job],saveAuto:async()=>undefined,exactTtsSession:async()=>({session,inputHash:'exact'}),
+    scheduleAuto:send});
+  const request={batchId:'batch',sessionId:'draft',itemId:'item',failedAt:at};
+  await expect(pipeline.authorizeTtsTimeoutRecovery({...request,failedAt:'stale'},'first')).rejects.toThrow('STALE_TTS_TIMEOUT_FAILURE');
+  await pipeline.authorizeTtsTimeoutRecovery(request,'first');
+  await pipeline.authorizeTtsTimeoutRecovery(request,'first');
+  await expect(pipeline.authorizeTtsTimeoutRecovery(request,'second')).rejects.toThrow('TTS_TIMEOUT_RETRY_ALREADY_AUTHORIZED');
+  expect(verify).toHaveBeenCalledTimes(1);
+  expect(job.results[0].voiceFailure).toMatchObject({...checkpoint,itemId:'item',failureCategory:'TIMEOUT',elapsedMs:122381,error:failure.error});
+  expect(job.ttsWait.retries).toBe(1);
+  expect(job.results[0].aiLedgerIds).toEqual(['previous']);
+  expect(send).not.toHaveBeenCalled();
+  await pipeline.probeTtsResourceWait(job.id,Date.now()+1000);
+  expect(send).toHaveBeenCalledTimes(1);
+  expect(job.ttsTimeoutRecovery.retries).toBe(0);
+  expect(job.ttsWait.retries).toBe(1);
+  await expect(pipeline.authorizeTtsTimeoutRecovery(request,'first')).rejects.toThrow('TTS_TIMEOUT_RETRY_ALREADY_AUTHORIZED');
+});
+
+it('authorizes one continuation for the exact legacy warm denial and validates both reusable WAVs',async()=>{
+  const at='2026-11-28T05:06:23.221Z', text='Câu chuyện.';
+  const items=['first','second','remaining'].map((id,order)=>({id,order,selected:true,spokenText:text,voiceSettings:{voice:'my_yen',speed:1.3}}));
+  const oldWait={status:'RESOLVED',retries:1,inputHash:'exact'};
+  const timeout={...oldWait,status:'BLOCKED',blockReason:'RETRY_EXHAUSTED',sessionId:'draft',sourceUrl:'source'};
+  const job:any={id:'batch',status:'BLOCKED',request:{voice:'my_yen',speed:1.3},dispatch:{recovery:{cacheOnly:true}},
+    ttsWait:oldWait,ttsTimeoutRecovery:timeout,results:[{sessionId:'draft',sourceUrl:'source',checkpoint:'DRAFT',
+      collectionId:'collection',assessmentId:'assessment',status:'RESOURCE_STOPPED',aiLedgerIds:['old'],
+      voiceFailure:{itemId:'remaining'}}]};
+  const failure={itemId:'remaining',status:'ERROR',error:'RESOURCE_GUARD_STOP: sustained WARM headroom admission denied',
+    failureCategory:'RESOURCE_GUARD_STOP',completedAt:at,elapsedMs:2456,ttsInputHash:prepareTtsInput(text).ttsInputHash,
+    resourceDiagnostics:{ownedWorkerPid:42,workerStarts:0,chunkProgress:[],phaseMs:{synthesis:null},
+      admission:{phase:'WARM',allowed:false,samples:Array.from({length:5},(_,i)=>({
+        atMs:i*500,availableMiB:483.88,systemCommitAvailableMiB:6713.83,
+      }))}}};
+  const session={id:'draft',items,voiceJobs:[failure]};
+  const verifyWorker=jest.fn(async()=>undefined),verifyAudio=jest.fn(async(_session:string,_asset:{id:string})=>undefined);
+  const studio={hasHeavyWorker:()=>false,withProductionWorker:async(work)=>work(),
+    verifyPreviousTtsWorker:verifyWorker,verifyProductionAudio:verifyAudio,
+    productionTtsAdmission:async()=>({allowed:true,warnings:['LOW_MEMORY_WARNING']})};
+  const contract=await import('./production-contract');
+  const narration=jest.spyOn(contract,'currentNarration').mockImplementation((_session,item)=>
+    item.id==='remaining'?undefined:{id:item.id+'-wav',durationMs:24000} as any);
+  try{
+    const pipeline=new ProductPipelineService(studio as any,
+      {engine:{collection:async()=>({collection:{root:{id:'root',url:'source'}}})}} as any,
+      {evaluator:{get:async()=>({collectionId:'collection',rootSourceId:'root'})}} as any,null);
+    const send=jest.fn();
+    Object.assign(pipeline,{getAuto:async()=>job,listAuto:async()=>[job],saveAuto:async()=>undefined,
+      exactTtsSession:async()=>({session,inputHash:'exact'}),scheduleAuto:send});
+    const request={batchId:'batch',sessionId:'draft',itemId:'remaining',failedAt:at};
+    await expect(pipeline.authorizeTtsAdmissionContinuation({...request,failedAt:'stale'},'first')).rejects.toThrow('STALE_TTS_ADMISSION_FAILURE');
+    await pipeline.authorizeTtsAdmissionContinuation(request,'first');
+    await pipeline.authorizeTtsAdmissionContinuation(request,'first');
+    await expect(pipeline.authorizeTtsAdmissionContinuation(request,'second')).rejects.toThrow('TTS_ADMISSION_CONTINUATION_ALREADY_AUTHORIZED');
+    expect(verifyWorker).toHaveBeenCalledTimes(1);
+    expect(verifyAudio.mock.calls.map(call=>call[1].id)).toEqual(['first-wav','second-wav']);
+    expect(job.ttsAdmissionContinuation).toMatchObject({reusedAssetIds:['first-wav','second-wav'],
+      priorFailure:{classification:'ADMISSION_DENIED',inferenceStarted:false}});
+    await pipeline.probeTtsResourceWait('batch',Date.now()+1000);
+    expect(send).toHaveBeenCalledTimes(1);
+    await expect(pipeline.authorizeTtsAdmissionContinuation(request,'first')).rejects.toThrow('TTS_ADMISSION_CONTINUATION_ALREADY_AUTHORIZED');
+    expect(job).toMatchObject({ttsWait:oldWait,ttsTimeoutRecovery:timeout,ttsAdmissionContinuation:{retries:0}});
+    expect(job.results[0].aiLedgerIds).toEqual(['old']);
+  }finally{narration.mockRestore();}
+});
+
+it('reuses the two saved narrations and sends only the missing scene to Kokoro',async()=>{
+  const contract=await import('./production-contract');
+  const source=jest.spyOn(contract,'sourceBlockers').mockReturnValue([]);
+  const temp=await mkdtemp(path.join(os.tmpdir(),'saved-wavs-'));
+  try{
+    const items=['first','second','remaining'].map((id,order)=>({id,order,selected:true,spokenText:'Câu chuyện.'}));
+    const state:any={id:'draft',revision:1,items};
+    const narration=jest.spyOn(contract,'currentNarration').mockImplementation((_session,item)=>
+      item.id==='remaining'?undefined:{id:item.id+'-wav',durationMs:24000} as any);
+    const audio=path.join(temp,'saved.wav');
+    await writeFile(audio,Buffer.alloc(64));
+    const voiceAction=jest.fn(async(_session:string,_item:string)=>({...state,voiceJobs:[{itemId:'remaining',status:'ERROR',error:'ADMISSION_DENIED: COMMIT_RESERVE',
+      failureCategory:'ADMISSION_DENIED',resourceDiagnostics:{inferenceStarted:false},elapsedMs:2000}]}));
+    const studio={load:async()=>state,jobs:{findRequest:async()=>null},restoreOperatorAvatars:async()=>state,
+      applyAutomaticSeriousAssets:async()=>state,normalizeAutomaticDraft:async()=>state,voiceAction,audioFile:async()=>audio};
+    try{
+      const pipeline=new ProductPipelineService(studio as any,null,null,null);
+      Object.assign(pipeline,{checkAuto:async()=>undefined,saveAuto:async()=>undefined});
+      const row:any={sessionId:'draft',sourceUrl:'https://www.threads.com/@tester/post/ROOT',audioExecution:[]};
+      await expect((pipeline as any).continueAutomaticDraft({id:'batch',request:{voice:'my_yen',speed:1.3},
+        ttsAdmissionContinuation:{itemId:'remaining',reusedAssetIds:['first-wav','second-wav']}},row)).rejects.toThrow('ADMISSION_DENIED');
+      expect(voiceAction).toHaveBeenCalledTimes(1);
+      expect(voiceAction.mock.calls[0][1]).toBe('remaining');
+      expect(row.audioExecution.map(entry=>[entry.itemId,entry.outcome])).toEqual([['first','REUSED'],['second','REUSED']]);
+    }finally{narration.mockRestore();}
+  }finally{source.mockRestore();await rm(temp,{recursive:true,force:true});}
+});
+
+it('uses exactly one discovery variant while preserving the Unicode editorial topic',()=>{
+  const original='kinh nghiệm đi làm', variant='đi làm';
+  expect(autonomousProductRequest({topic:original},variant)).toMatchObject({
+    topic:original,keywords:[variant],
+  });
+});
+
+it('checkpoints a single grouped pronunciation request per candidate even after a validation failure',async()=>{
+  const calls=jest.fn(async(request:any)=>{
+    await request.beforeInvocation('pronunciation-ledger');
+    return {content:'invalid JSON',ledgerId:'pronunciation-ledger',model:'configured-model'};
+  });
+  const validated=jest.fn();
+  const service=new ProductPipelineService({} as any,null,{provider:{config:()=>({credential:'present',model:'configured-model'}),
+    completeJson:calls,recordValidationOutcome:validated}} as any,null);
+  Object.assign(service,{saveAuto:async()=>undefined,checkAuto:async()=>undefined});
+  const row:any={};
+  const batch:any={results:[row],dispatch:{aiRequestLimit:3}};
+  const current:any={items:[{selected:true,id:'item',sourceReference:{entityId:'s'},
+    originalText:'Cần vs thêm.',spokenText:'Cần vs thêm.'}]};
+  await (service as any).resolveDraftPronunciation(batch,row,current);
+  await (service as any).resolveDraftPronunciation(batch,row,current);
+  expect(calls).toHaveBeenCalledTimes(1);
+  expect(row.aiLedgerIds).toEqual(['pronunciation-ledger']);
+  expect(row.pronunciation.fallback).toMatchObject({status:'FAILED',error:'AI_PRONUNCIATION_SCHEMA_INVALID'});
+  expect(validated).toHaveBeenCalledWith('pronunciation-ledger','VALIDATION_FAILED','AI_PRONUNCIATION_SCHEMA_INVALID');
 });

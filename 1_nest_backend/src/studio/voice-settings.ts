@@ -1,4 +1,4 @@
-import {AMBIGUOUS_REASONS} from './speech-rules';
+import { prepareTtsInput } from './speech-normalizer';
 // Shared JSON settings contract used by the Studio UI and backend.
 export const VOICE_SPEED = {
   min: 0.5,
@@ -8,12 +8,7 @@ export const VOICE_SPEED = {
 } as const;
 export const VOICE_SPEED_PRESETS = [1.0, 1.1, 1.2, 1.3] as const;
 export function spokenAmbiguities(text: string,overrides:Record<string,string>={}): string[] {
-  const covered=new Set(Object.keys(overrides).map(value=>value.normalize('NFC').toLocaleLowerCase('vi'))),
-    normalized=text.normalize('NFC').toLocaleLowerCase('vi');
-  return Object.keys(AMBIGUOUS_REASONS).filter(term=>
-    !covered.has(term.toLocaleLowerCase('vi'))&&
-    new RegExp(`(^|[^\\p{L}\\p{N}_])${term.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')}($|[^\\p{L}\\p{N}_])`,'iu').test(normalized),
-  );
+  return [...new Set(prepareTtsInput(text,overrides).ambiguousTerms.map(row=>row.term))];
 }
 export function validVoiceSpeed(value: unknown): value is number {
   return (

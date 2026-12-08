@@ -403,6 +403,7 @@ describe('Vietnamese TTS Normalization Engine V3 — offline regression (115+ ca
           modelVersion: 'MOCK / MOCK',
           cacheKey: `legacy-${idx}`,
           durationMs: 10000,
+          durationEvidence: 'FFPROBE',
           filePath: `audio/${s.id}/assets/${wavName}`,
           uri: `/api/studio/sessions/${s.id}/audio/asset-v2-${idx}`,
           createdAt: '2026-11-17T00:00:00.000Z',
@@ -484,4 +485,49 @@ describe('Vietnamese TTS Normalization Engine V3 — offline regression (115+ ca
       fetchSpy.mockRestore();
     }
   });
+});
+
+it('expands the abbreviations from the accepted work-advice video in narration', () => {
+  const reply='Tui có thể trl bác ý 1+2 nè:)\n1. Tui thấy kcn mtr ổn á, ngoại trừ giờ giấc khá tricky nhg mà mn khá thân thiện, k toxic (tui làm 2 kcn òy, trvia nà zị) đặc thù sx nên là kiểu thời gian cũng như là mấy cái bảo mật cao. À vs là k đc la cà nữa 🌝\n2. Ngày đầu đi làm thì đa số sẽ đc gth về cty vs làm quen hoy, mặc đồ lịch sự, rồi để ý mấy quy định nà đc nè';
+  const narration=prepareTtsInput(reply);
+  expect(narration.valid).toBe(true);
+  expect(narration.originalText).toBe(reply);
+  for (const part of ['trả lời bác','khu công nghiệp môi trường ổn','nhưng mà mọi người','trộm vía nà zị',
+    'À với là không được','giới thiệu về công ty với làm quen hoy'])
+    expect(narration.spokenText).toContain(part);
+  expect(narration.ambiguousTerms.filter(term=>['trl','mtr','nhg','trvia','gth','vs'].includes(term.term))).toEqual([]);
+  expect(prepareTtsInput(narration.spokenText).ttsInputHash).toBe(narration.ttsInputHash);
+  expect(narration.ttsInputHash).not.toBe(createHash('sha256').update(reply).digest('hex'));
+
+  const other=prepareTtsInput('Vị trí này trong kcn xđinh môi trường vất vả, overtime suốt vì lquan trtiep đến sản xuất.');
+  expect(other.spokenText).toContain('khu công nghiệp xác định môi trường vất vả');
+  expect(other.spokenText).toContain('liên quan trực tiếp đến sản xuất');
+  expect(prepareTtsInput('onboard vị trí kế hoạch sản xuất tại kcn với 1 cái bằng đh trái ngành.').spokenText)
+    .toContain('khu công nghiệp với một cái bằng đại học trái ngành');
+});
+
+it('keeps identifiers, comparison names and unresolved slang out of automatic substitutions', () => {
+  const text='Mở VS Code. Arsenal vs Chelsea. Bạn gửi mtr, rồi chọn gth đi. Cần vs thêm. @trl #trvia.';
+  const r=prepareTtsInput(text);
+  expect(r.spokenText).toBe(text);
+  expect(r.ambiguousTerms.map(term=>term.term)).toEqual(['mtr','gth','vs']);
+});
+
+it('resolves a previously unknown initialism only after its explicit in-source definition',()=>{
+  const text='KHTC có nhiều nghĩa. Phòng kế hoạch tài chính (KHTC) đã họp. KHTC gửi báo cáo. @KHTC';
+  const r=prepareTtsInput(text);
+  expect(r.valid).toBe(true);
+  expect(r.spokenText).toBe('KHTC có nhiều nghĩa. Phòng kế hoạch tài chính đã họp. kế hoạch tài chính gửi báo cáo. @KHTC');
+  expect(r.changes).toHaveLength(2);
+  expect(r.changes[1].evidence).toMatchObject({provenance:'SOURCE_EXPLICIT_DEFINITION',phrase:'kế hoạch tài chính'});
+  expect(r.originalText).toBe(text);
+  expect(prepareTtsInput(r.spokenText).ttsInputHash).toBe(r.ttsInputHash);
+  expect(prepareTtsInput('KHTC gửi hồ sơ.').spokenText).toBe('KHTC gửi hồ sơ.');
+});
+
+it('parks conflicting local definitions without reusing a reading from another context',()=>{
+  const text='Kế hoạch tài chính (KHTC) và kết hợp tổ chức (KHTC) là hai cách hiểu khác nhau.';
+  const r=prepareTtsInput(text);
+  expect(r.spokenText).toBe(text);
+  expect(r.ambiguousTerms.map(row=>row.term)).toEqual(['KHTC','KHTC']);
 });

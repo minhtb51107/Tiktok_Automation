@@ -1,3 +1,6 @@
+import { ForbiddenException } from '@nestjs/common';
+import { assertBrowserResourceHandoff } from '../data-engine/browser-resource-guard';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { sessionReadiness } from './session-readiness';
 import { cleanSourceProjection } from './source-quality';
 import { classifyContext } from './context-classification';
@@ -504,7 +507,7 @@ export class StudioService {
             ...(input.mode === 'FINAL' ? validation.finalBlockers : []),
           ].join('; '),
         );
-      await this.voice.closeAndWait();
+      await this.productionRenderHandoff();
       const candidates = [
         process.env.STUDIO_BROWSER,
         'C:/Program Files/Google/Chrome/Application/chrome.exe',
@@ -533,6 +536,7 @@ export class StudioService {
       const manifest: RenderManifest = {
         schemaVersion: 1,
         preset: input.preset,
+        requireSparse: input.requireSparse,
         backgroundMode: input.backgroundMode || 'SAVED',
         jobId,
         sessionId: id,
@@ -585,8 +589,9 @@ export class StudioService {
     id: string, revision: number, requestId: string, tick: ProgressSink, jobId: string,
     preset: OperatorRenderPreset,
     gate: NonNullable<Parameters<StudioService['renderJob']>[4]>,
+    requireSparse = false,
   ) {
-    return this.renderJob(id, {revision, requestId, mode: 'DRAFT', preset, backgroundMode: 'SAVED'}, tick, jobId, gate);
+    return this.renderJob(id, {revision, requestId, mode: 'DRAFT', preset, backgroundMode: 'SAVED', requireSparse}, tick, jobId, gate);
   }
   readonly publicAssets = new PublicAssets();
   /**
@@ -858,6 +863,8 @@ export class StudioService {
     await this.progress?.(step, completed, total);
   }
   async startJob(id: string, body: any) {
+    if (this.productionOwner && this.productionScope.getStore() !== this.productionOwner)
+      throw new ConflictException('RESOURCE_BLOCKED');
     const snapshot = await this.load(id),
       operation = body?.operation,
       input = body?.input || {};
@@ -1289,9 +1296,57 @@ export class StudioService {
     await replaceFile(f + '.tmp', f);
     return s;
   }
+  private readonly productionScope = new AsyncLocalStorage<symbol>();
+  private productionOwner?: symbol;
+  async verifyPreviousTtsWorker(previousPid:number) {
+    assertBrowserResourceHandoff();
+    await this.voice.closeAndWait();
+    if(!Number.isSafeInteger(previousPid)||previousPid<=0)throw Error('TTS_PREVIOUS_WORKER_UNVERIFIED');
+    try { process.kill(previousPid,0); throw Error('TTS_PREVIOUS_WORKER_UNVERIFIED'); }
+    catch(error){if((error as NodeJS.ErrnoException).code!=='ESRCH')throw error;}
+  }
+  async verifyTtsTimeoutRecovery(session: StudioSession, itemId:string, voice:string,speed:number, previousPid:number) {
+    await this.verifyPreviousTtsWorker(previousPid);
+    const item=session.items.find(row=>row.id===itemId&&row.selected);
+    if(!item||item.voiceSettings?.voice!==voice||item.voiceSettings?.speed!==speed)throw Error('TTS_RECOVERY_SETTINGS_CHANGED');
+    const normalized=prepareTtsInput(item.spokenText,item.pronunciationOverrides);
+    return this.voice.verifyTimeoutCheckpoint(session.id,normalized.spokenText,voice,speed,
+      {itemId,normalizationVersion:normalized.normalizationVersion});
+  }
+  async productionTtsAdmission() {
+    assertBrowserResourceHandoff();
+    return this.voice.productionAdmission();
+  }
+  async verifyProductionAudio(sessionId:string, asset: import('./voice.types').VoiceAsset) {
+    const duration = await this.voice.validateAudio(await this.audioFile(sessionId, asset.id));
+    if (duration !== asset.durationMs) throw Error('AUDIO_VALIDATION_FAILED: saved narration duration changed');
+  }
+  async productionRenderHandoff() {
+    assertBrowserResourceHandoff();
+    await this.voice.closeAndWait().catch(()=>{throw Error('RESOURCE_CLEANUP_UNVERIFIED');});
+    if (process.platform === 'win32' && !(await this.voice.resourceAdmission('RENDER')).allowed)
+      throw Error('RESOURCE_GUARD_STOP: render handoff headroom denied');
+  }
+  async productionRuntimeReady() {
+    assertNoLocalProbe();
+    return (await this.voice.preflight()).status==='READY';
+  }
+  assertProductionAccess() {
+    if(this.productionOwner&&this.productionScope.getStore()!==this.productionOwner)
+      throw new ConflictException('RESOURCE_BLOCKED');
+  }
+  hasHeavyWorker() { return this.busy || !!this.productionOwner || this.jobs.hasActive(); }
+  async withProductionWorker<T>(work: () => Promise<T>) {
+    assertNoLocalProbe();
+    if (this.hasHeavyWorker()) throw new ConflictException('RESOURCE_BLOCKED');
+    const owner = Symbol('production');
+    this.productionOwner = owner;
+    try { return await this.productionScope.run(owner, work); }
+    finally { this.productionOwner = undefined; }
+  }
   private async exclusive<T>(fn: () => Promise<T>, leaseToken?: string) {
     assertNoLocalProbe(leaseToken);
-    if (this.busy)
+    if (this.busy || this.productionOwner && this.productionScope.getStore() !== this.productionOwner)
       throw new ConflictException(
         'Another source operation is running. Try again after it finishes.',
       );
@@ -1305,7 +1360,7 @@ export class StudioService {
   async withControlledCollection<T>(fn: () => Promise<T>) {
     return this.exclusive(async () => {
       assertNoLocalProbe();
-      this.voice.close();
+      await this.voice.closeAndWait();
       return fn();
     });
   }
@@ -2238,7 +2293,11 @@ export class StudioService {
     itemId: string,
     body: any,
     execution?: LocalTtsExecution,
+    productionDeadlineAt?: number,
   ) {
+    if(productionDeadlineAt!==undefined&&(!this.productionOwner||this.productionScope.getStore()!==this.productionOwner||body?.draft!==true))
+      throw new ForbiddenException('PRODUCTION_TTS_SCOPE_REQUIRED');
+    const deadline=productionDeadlineAt===undefined?undefined:Math.min(productionDeadlineAt,Date.now()+300000);
     return this.exclusive(async () => {
       const s = await this.load(id);
       if (s.revision !== body?.revision)
@@ -2312,8 +2371,18 @@ export class StudioService {
           );
         }
       } else if (body.action === 'GENERATE') {
+        assertBrowserResourceHandoff();
         const hasSettings = body.voice !== undefined || body.speed !== undefined;
-        const runtime = hasSettings ? await this.voice.preflight() : undefined;
+        const started=Date.now();
+        let runtime:Awaited<ReturnType<KokoroRuntime['preflight']>>;
+        try{runtime=hasSettings?await this.voice.preflight(false,deadline):undefined;}
+        catch(error){
+          if(deadline===undefined)throw error;
+          s.voiceJobs=[...(s.voiceJobs??[]),{itemId:item.id,status:'ERROR',error:(error as Error).message,
+            failureCategory:ttsFailureCategory(error),startedAt:new Date(started).toISOString(),
+            completedAt:new Date().toISOString(),elapsedMs:Date.now()-started}];
+          return this.persist(s);
+        }
         if (runtime) s.voiceRuntime = runtime;
         if (hasSettings && (runtime!.status === 'READY' ||
             (runtime!.declaredVoices.length > 0 &&
@@ -2332,6 +2401,7 @@ export class StudioService {
           runtime,
           body.draft === true,
           execution,
+          deadline,
         );
       } else throw new BadRequestException('Unknown voice operation');
       return this.persist(s);
@@ -2377,6 +2447,7 @@ export class StudioService {
     preflighted?: NonNullable<StudioSession['voiceRuntime']>,
     draft = false,
     execution?: LocalTtsExecution,
+    productionDeadlineAt?: number,
   ) {
     if (!draft && item.contentMapping?.status === 'REVIEW_REQUIRED')
       throw new ConflictException(
@@ -2460,6 +2531,7 @@ export class StudioService {
           regenerate,
           { itemId: item.id, normalizationVersion },
           execution,
+          productionDeadlineAt,
         );
         await this.tick('Saving asset');
         // Returning to cached settings reuses the existing manifest, not another ID.
@@ -2553,6 +2625,11 @@ export class StudioService {
       job.error = e instanceof Error ? e.message : 'TTS failed';
       job.failureCategory = ttsFailureCategory(e);
       job.status = 'ERROR';
+      if(job.ttsInputHash&&item.voiceSettings?.voice&&s.voiceRuntime&&this.voice.checkpointReference){
+        const normalized=prepareTtsInput(item.spokenText,item.pronunciationOverrides);
+        job.checkpointReference=await this.voice.checkpointReference(s.id,normalized.spokenText,item.voiceSettings.voice,
+          item.voiceSettings.speed,s.voiceRuntime,{itemId:item.id,normalizationVersion:normalized.normalizationVersion}).catch(()=>null);
+      }
       const diagnostic = this.voice.diagnostics?.();
       if (diagnostic && diagnostic.inputHash === job.ttsInputHash) {
         const samples = diagnostic.samples.filter((r) => r.atMs >= started);
@@ -2815,7 +2892,7 @@ export class StudioService {
           changed,
           normalizationChanges: run.normalization?.changes || [],
           ambiguousTerms: [
-            ...new Set(run.ambiguousTerms.map((term) => term.term)),
+            ...new Set(finalTts.ambiguousTerms.map((term) => term.term)),
           ],
         };
       }

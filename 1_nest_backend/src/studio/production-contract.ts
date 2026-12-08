@@ -5,7 +5,7 @@ import { offlineNormalize } from './offline-normalization';
 import { cleanSourceProjection } from './source-quality';
 import { isPlaceholderAvatarUrl } from './source-images';
 import { prepareTtsInput } from './speech-normalizer';
-import { spokenAmbiguities } from './voice-settings';
+import { draftPronunciation } from './draft-pronunciation';
 import type { StudioSession, StudioItem } from './studio.contracts';
 import type { VideoPreviewProps } from '../video-pipeline/contracts';
 
@@ -74,7 +74,7 @@ export function sourceBlockers(session: StudioSession) {
   return failures;
 }
 
-export function assertRenderable(session: StudioSession, props: VideoPreviewProps) {
+export function assertRenderable(session: StudioSession, props: VideoPreviewProps, allowDraftAdvisories=false) {
   const failures = sourceBlockers(session);
   const items = session.items.filter(item => item.selected);
   const timeline = props.timeline;
@@ -109,8 +109,8 @@ export function assertRenderable(session: StudioSession, props: VideoPreviewProp
     const norm = item.automaticNormalization;
     if (!norm || norm.ttsInputHash !== prepareTtsInput(item.spokenText, item.pronunciationOverrides).ttsInputHash)
       failures.push('NORMALIZATION_REQUIRED:' + item.id);
-    if (spokenAmbiguities(item.spokenText, item.pronunciationOverrides).length ||
-        norm?.ambiguousTerms.some(term => !Object.keys(item.pronunciationOverrides || {}).some(key => key.toLowerCase() === term.toLowerCase())))
+    const pronunciation=draftPronunciation(item.spokenText,item.pronunciationOverrides);
+    if (pronunciation.material.length||(!allowDraftAdvisories&&pronunciation.advisory.length))
       failures.push('PRONUNCIATION_REVIEW_REQUIRED:' + item.id);
   }
   if (failures.length) throw new BadRequestException(failures.join('; '));

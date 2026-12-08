@@ -16,6 +16,7 @@ const row = (id: string, text: string, action: string | null = null) => ({
   urls: [`https://www.threads.com/@author/post/${id}`],
   subjectUrl: `https://www.threads.com/@author/post/${id}`,
   authorHandle: 'author',
+  avatarUrl: null,
   controls: [],
   date: '2026-11-15T00:00:00.000Z',
   text,
