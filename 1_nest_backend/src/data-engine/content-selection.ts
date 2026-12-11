@@ -10,7 +10,7 @@ import {classifyContext,type ContextAssessment} from '../studio/context-classifi
 export interface EditorialSelection {mode?:'THREAD_DISCUSSION'|'TOPIC_COMPILATION';selectedIds?:string[]}
 
 export const CONTENT_SELECTION = {
-  version:'content-selection/2',targetSeconds:[65,90] as [number,number],minimumSeconds:60,
+  version:'content-selection/3',targetSeconds:[65,90] as [number,number],minimumSeconds:60,
   maxSelectedComments:8,nearDuplicate:0.85,readingSpeed:1.3,
   profiles:{SERIOUS:{root:15,discussion:35,coherence:25,hook:10,popularity:5,topic:10},FUNNY:{root:10,discussion:35,coherence:20,hook:20,popularity:5,topic:10}},
 };
@@ -18,6 +18,16 @@ const spam=(s:string)=>/(inbox|zalo|liên hệ|đặt hàng)/iu.test(s)&&/(giá 
 export function promotionalIntent(source:string) {
   const body=source.normalize('NFC').toLocaleLowerCase('vi');
   const hiring=/(?:tuyển dụng|tuyển (?:gấp|nhân viên|cộng tác viên|thực tập sinh)|\bhiring\b)/u.test(body);
+  const headline=body.split(/\r?\n/u,1)[0].slice(0,140);
+  const announcement=/(?:đang tuyển|cần tuyển|tuyển dụng|tuyển gấp|tuyển nhân viên|\bhiring)(?=[\s:!\p{S}]|$)/u.test(headline)&&
+    !/(?:đã từng|tôi từng|mình từng|họ bảo|đi phỏng vấn|cho .*hỏi|kể .*chuyện)/u.test(headline);
+  const jobDescription = [
+    /(?:^|\n)\s*[\p{S}\p{P}\s]*(?:vị trí|chức danh|mô tả công việc|số lượng)\s*[:：]/u,
+    /(?:^|\n)\s*[\p{S}\p{P}\s]*(?:yêu cầu|tiêu chí|điều kiện)\s*[:：]/u,
+    /(?:lương(?: cứng| cơ bản| tháng)?\s*[:：]|\b\d+(?:[,.]\d+)?\s*(?:triệu|tr\/tháng)|hoa hồng|phúc lợi|hỗ trợ nhà ở)/u,
+    /(?:ca sáng|ca tối|ca chiều|giờ làm|địa điểm làm việc|nơi làm việc|địa chỉ làm việc)/u,
+    /(?:ứng tuyển|nộp hồ sơ|gửi cv|hãy nhắn|nhắn (?:e|em|mình|tôi)\b)/u,
+  ].filter(signal=>signal.test(body)).length;
   const offer=/(?:mức lương|lương từ|lương cứng|thu nhập|quyền lợi|phúc lợi|ca làm|địa chỉ làm việc|ứng tuyển)/u.test(body);
   const sales=/(?:giá chỉ|giảm giá|ưu đãi|đặt hàng|mở bán|nhận đơn|đăng ký ngay)/u.test(body);
   const solicitation=body.split(/[.!?;\n]+/u).some(clause=>{
@@ -26,7 +36,7 @@ export function promotionalIntent(source:string) {
     return /(?:^|[\s,:])(?:inbox|ib|dm|nhắn tin|liên hệ|gửi cv|nộp hồ sơ|comment số|để lại số|ứng tuyển ngay)(?![\p{L}\p{N}_])/u.test(clause)&&
       /(?:ngay|cho mình|cho em|cho tôi|mình nhé|tư vấn|để nhận|để biết|qua zalo|ứng tuyển|tuyển|số điện thoại|\b0(?:[ .-]?\d){8,10}\b)/u.test(clause);
   });
-  return hiring&&offer&&solicitation?'RECRUITMENT_SOLICITATION':
+  return (hiring&&offer&&solicitation||announcement&&jobDescription>=3)?'RECRUITMENT_SOLICITATION':
     sales&&solicitation?'PROMOTIONAL_SOLICITATION':
     solicitation&&/(?:ai (?:cần|muốn|quan tâm)|anh chị (?:cần|quan tâm)|để nhận (?:link|tài liệu|báo giá))/u.test(body)
       ?'CONTACT_SOLICITATION':null;

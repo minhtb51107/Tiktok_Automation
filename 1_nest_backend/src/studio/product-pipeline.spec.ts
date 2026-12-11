@@ -600,6 +600,30 @@ it('checkpoints a single grouped pronunciation request per candidate even after 
   await (service as any).resolveDraftPronunciation(batch,row,current);
   expect(calls).toHaveBeenCalledTimes(1);
   expect(row.aiLedgerIds).toEqual(['pronunciation-ledger']);
-  expect(row.pronunciation.fallback).toMatchObject({status:'FAILED',error:'AI_PRONUNCIATION_SCHEMA_INVALID'});
-  expect(validated).toHaveBeenCalledWith('pronunciation-ledger','VALIDATION_FAILED','AI_PRONUNCIATION_SCHEMA_INVALID');
+  expect(row.pronunciation.protocolAttempts[0]).toMatchObject({status:'FAILED',error:'AI_PRONUNCIATION_MALFORMED_JSON'});
+  expect(validated).toHaveBeenCalledWith('pronunciation-ledger','VALIDATION_FAILED','AI_PRONUNCIATION_MALFORMED_JSON','invalid JSON');
+});
+
+it('permits one corrected protocol attempt only on authorized editorial recovery and retains the old attempt',async()=>{
+  const calls=jest.fn(async(request:any)=>{
+    await request.beforeInvocation('new-attempt');
+    return {content:'{"schemaVersion":"pronunciation-resolution/2","resolutions":[]}',ledgerId:'new-attempt',model:'configured'};
+  });
+  const service=new ProductPipelineService({} as any,null,{provider:{config:()=>({credential:'present',model:'configured'}),
+    completeJson:calls}} as any,null);
+  Object.assign(service,{saveAuto:async()=>undefined,checkAuto:async()=>undefined});
+  const historical={status:'FAILED',error:'AI_PRONUNCIATION_SCHEMA_INVALID',ledgerId:'old-attempt'};
+  const row:any={aiLedgerIds:['old-attempt'],pronunciation:{policyVersion:'draft-pronunciation/1',fallback:historical}};
+  const batch:any={results:[row],dispatch:{aiRequestLimit:2}};
+  const current:any={items:[{selected:true,id:'item',sourceReference:{entityId:'s'},
+    originalText:'Cần vs thêm.',spokenText:'Cần vs thêm.'}]};
+  await (service as any).resolveDraftPronunciation(batch,row,current);
+  expect(calls).not.toHaveBeenCalled();
+  row.editorialRecovery={aiBatchLimit:2};
+  await (service as any).resolveDraftPronunciation(batch,row,current);
+  await (service as any).resolveDraftPronunciation(batch,row,current);
+  expect(calls).toHaveBeenCalledTimes(1);
+  expect(row.pronunciation.fallback).toEqual(historical);
+  expect(row.pronunciation.protocolAttempts).toMatchObject([{status:'EMPTY',ledgerId:'new-attempt'}]);
+  expect(row.aiLedgerIds).toEqual(['old-attempt','new-attempt']);
 });

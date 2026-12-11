@@ -402,6 +402,10 @@ function contextualDefinitions(src:string, spans:[number,number][], tokens:RuleT
   return {edits,conflicts};
 }
 
+export function occurrenceOverrideKey(text:string,start:number) {
+  return '@p:'+sha(text.normalize('NFC'))+':'+start;
+}
+
 function core(
   src: string,
   mode: SpeechMode,
@@ -421,6 +425,15 @@ function core(
     src.slice(edit.start,edit.end).includes(term)));
   // 1. User pronunciation overrides (highest priority, exact whole-term match).
   for (const [term, replacement] of Object.entries(overrides)) {
+    if (term.startsWith('@p:')) {
+      const position=Number(term.slice(term.lastIndexOf(':')+1));
+      const token=st.tokens.find(row=>row.start===position);
+      if (mode==='TTS'&&token&&term===occurrenceOverrideKey(src,position)&&
+        !Object.prototype.hasOwnProperty.call(overrides,token.text)&&!inside(spans,token.start,token.end))
+        candidates.push({ start:token.start,end:token.end,after:replacement,
+          ruleId:'OVERRIDE-MACHINE-CONTEXT',stage:'OVERRIDE',category:'MACHINE_PRONUNCIATION' });
+      continue;
+    }
     const re = new RegExp(
       `(?<![\\p{L}\\p{N}_])${escapeRegex(term)}(?![\\p{L}\\p{N}_])`,
       'gu',
@@ -555,11 +568,13 @@ function core(
     )
       return;
     const key = token.lower;
+    const ctx = contextFor(src, st, i);
+    const unfamiliar = mode==='TTS'&&/^[b-df-hj-np-tv-xzđ]{2,5}$/iu.test(token.text)&&
+      [ctx.prevSameClause?.text,ctx.nextSameClause?.text].some(word=>word&&/[à-ỹ]/iu.test(word));
     const reason = contextual.conflicts.has(token.text)
       ? 'Conflicting explicit definitions in this source'
-      : AMBIGUOUS_REASONS[key];
+      : AMBIGUOUS_REASONS[key]??(unfamiliar?'Unfamiliar consonant abbreviation':null);
     if (!reason) return;
-    const ctx = contextFor(src, st, i);
     if (key === 'vs' && (token.text === 'VS' || ctx.nextSameClause?.lower === 'code' ||
       (/^\p{Lu}/u.test(ctx.prevSameClause?.text ?? '') && /^\p{Lu}/u.test(ctx.nextSameClause?.text ?? ''))))
       return; // Keep a product name or explicit comparison as written.

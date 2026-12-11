@@ -208,6 +208,10 @@ test('a later batch skips known root IDs before enrichment and counts new attemp
 });
 
 test('promotional evidence distinguishes advertiser intent from describing a recruitment experience',()=>{
+  expect(promotionalIntent('CÔNG TY ĐANG TUYỂN\nVị trí: trực quầy\nYêu cầu: tiếng Anh\nLương: 10 triệu\nCa sáng 8h–12h.'))
+    .toBe('RECRUITMENT_SOLICITATION');
+  expect(promotionalIntent('Sau buổi phỏng vấn chị kể công ty tuyển người thế nào, mức lương và ca sáng có phù hợp không.'))
+    .toBeNull();
   expect(promotionalIntent('Tuyển nhân viên ca làm tối, lương từ mười triệu. Gửi CV cho mình để ứng tuyển.'))
     .toBe('RECRUITMENT_SOLICITATION');
   expect(promotionalIntent('Ai cần link khóa học thì inbox cho mình để nhận tài liệu.'))

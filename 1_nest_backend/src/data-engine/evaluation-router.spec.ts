@@ -98,6 +98,18 @@ describe('cascaded editorial decisions', () => {
     ).toBe('RELEVANT');
   });
 
+  test('reconstructs short evidence and rejects invented segment IDs', () => {
+    const text='Lịch làm mới. 4 ngày';
+    const value={schemaVersion:'root-topic-response/2',sourceId:'root',verdict:'RELEVANT',
+      reason:'Thảo luận lịch làm.',evidenceIds:['s2']};
+    expect(validateRootTopic(value,'root',text).quotes).toEqual(['4 ngày']);
+    expect(()=>validateRootTopic({...value,evidenceIds:['s3']},'root',text)).toThrow('AI_SCHEMA_ROOT_TOPIC');
+    expect(validateRootTopic({sourceId:'root',verdict:'RELEVANT',reason:'Lịch làm',
+      quotes:['4   nga\u0300y']},'root',text).quotes).toEqual(['4 ngày']);
+    expect(()=>validateRootTopic({sourceId:'root',verdict:'RELEVANT',reason:'Lịch làm',
+      quotes:['4 ngày']},'root',text+' hoặc 4 ngày')).toThrow('AI_SCHEMA_ROOT_TOPIC');
+  });
+
   test('enumerates only feasible coherent subsets using immutable inputs', () => {
     const root = { id: 'root', text: body(145, 'root'), score: 0 };
     const replies = [

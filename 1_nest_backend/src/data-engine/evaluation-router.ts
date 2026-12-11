@@ -1,6 +1,7 @@
 import { estimatedDuration } from './editorial-feasibility';
 import { normalize, similarity, tokens } from './rules';
 
+import { evidenceSegments, uniqueSourceQuote } from './ai-evidence';
 import type { AiCandidateAssessment } from './ai-contracts';
 
 export const EVALUATION_VERSION = 'cascade/2';
@@ -92,6 +93,7 @@ export interface RootTopicAssessment {
   sourceId: string;
   verdict: 'RELEVANT' | 'IRRELEVANT' | 'UNCERTAIN';
   quotes: string[];
+  evidenceIds?: string[];
   reason: string;
 }
 export function validateRootTopic(
@@ -99,6 +101,13 @@ export function validateRootTopic(
   sourceId: string,
   text: string,
 ): RootTopicAssessment {
+  const segmented=value?.schemaVersion==='root-topic-response/2';
+  const segments=evidenceSegments(text);
+  const evidence=segmented ? value.evidenceIds : value?.quotes;
+  const resolved=Array.isArray(evidence)?evidence.map(entry=>{
+    if(typeof entry!=='string'||entry.length>200)return null;
+    return segmented ? segments.find(segment=>segment.id===entry)?.text??null : uniqueSourceQuote(text,entry);
+  }):[];
   if (
     !value ||
     value.sourceId !== sourceId ||
@@ -106,23 +115,17 @@ export function validateRootTopic(
     typeof value.reason !== 'string' ||
     !value.reason.trim() ||
     value.reason.length > 300 ||
-    !Array.isArray(value.quotes) ||
-    value.quotes.length > 3 ||
-    (value.verdict !== 'UNCERTAIN' && !value.quotes.length) ||
-    value.quotes.some(
-      (quote: unknown) =>
-        typeof quote !== 'string' ||
-        quote.trim().length < 8 ||
-        quote.length > 200 ||
-        !text.includes(quote),
-    )
+    !Array.isArray(evidence) || evidence.length>3 || new Set(evidence).size!==evidence.length ||
+    (value.verdict!=='UNCERTAIN'&&!evidence.length) || resolved.some(quote=>!quote) ||
+    (segmented&&Object.keys(value).sort().join(',')!=='evidenceIds,reason,schemaVersion,sourceId,verdict')
   )
     throw Error('AI_SCHEMA_ROOT_TOPIC');
   return {
     schemaVersion: 'root-topic/1',
     sourceId,
     verdict: value.verdict,
-    quotes: value.quotes,
+    quotes: resolved,
+    ...(segmented?{evidenceIds:evidence}:{}) ,
     reason: value.reason,
   };
 }
