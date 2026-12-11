@@ -176,6 +176,7 @@ export interface DurationSource {
   text: string;
   score: number;
   measuredSeconds?: number;
+  mixedPromotion?: boolean;
 }
 export function durationPlans(
   root: DurationSource,
@@ -205,6 +206,7 @@ export function durationPlans(
     maximumSeconds: number;
     expectedSeconds: number;
     utility: number;
+    mixedCount: number;
   }[] = [];
   const duration = (n: number, rate: number) => (n * 60) / (rate * speed);
   for (let mask = 0; mask < 1 << replies.length; mask++) {
@@ -262,10 +264,11 @@ export function durationPlans(
       maximumSeconds: Math.round(max),
       expectedSeconds,
       utility,
+      mixedCount: members.slice(1).filter(row=>row.mixedPromotion).length,
     });
   }
   return plans.sort(
     (a, b) =>
-      b.utility - a.utility || a.ids.join(',').localeCompare(b.ids.join(',')),
+      a.mixedCount - b.mixedCount || b.utility - a.utility || a.ids.join(',').localeCompare(b.ids.join(',')),
   );
 }

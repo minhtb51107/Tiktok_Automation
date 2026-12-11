@@ -1,4 +1,4 @@
-import { promotionalIntent } from './content-selection';
+import { classifyReplyPromotion, promotionalIntent } from './content-selection';
 /** SYNTHETIC TEST DATA ONLY. No live Threads, browser, API, inference or render. */
 import {describe,test,expect} from '@jest/globals';
 import {mkdtemp} from 'fs/promises';
@@ -218,4 +218,16 @@ test('promotional evidence distinguishes advertiser intent from describing a rec
     .toBe('CONTACT_SOLICITATION');
   expect(promotionalIntent('Tôi đã từng đi tuyển dụng và hỏi mức lương. Họ bảo mình gửi CV cho họ.'))
     .toBeNull();
+});
+
+test('substantive promotion remains useful but ranks below independent advice',()=>{
+  const advice='Bạn nên xin mô tả công việc bằng văn bản vì khi thử việc rất dễ bị đổi nhiệm vụ.';
+  const mixed=advice+' Mình có khóa học phỏng vấn, ai quan tâm thì nhắn tin cho mình nhé.';
+  expect(classifyReplyPromotion(advice)).toBe('NONE');
+  expect(classifyReplyPromotion(mixed)).toBe('MIXED');
+  expect(classifyReplyPromotion('Mình có khóa học phỏng vấn, ai quan tâm thì nhắn tin cho mình nhé.')).toBe('ADVERTISEMENT');
+  expect(diversityAwareOrder([
+    {id:'mixed',displayText:mixed,author:'a',score:100,mixedPromotion:true},
+    {id:'advice',displayText:advice,author:'b',score:20},
+  ]).map(row=>row.id)).toEqual(['advice','mixed']);
 });

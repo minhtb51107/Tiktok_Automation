@@ -1156,7 +1156,7 @@ export class ProductPipelineService {
       if(result.durationPool?.length)
         current=await this.applyDurationSelection(current,result.durationCorrection??result.selectedSourceIds);
       current = await this.studio.restoreOperatorAvatars(id, current.revision);
-      current = await this.studio.applyAutomaticSeriousAssets(id, current.revision);
+      current = await this.studio.applyAutomaticSeriousAssets(id, current.revision, 'DEFER');
       const prepare=async()=>{
         current=await this.studio.normalizeAutomaticDraft(id,current.revision);
         const resolved=await this.resolveDraftPronunciation(batch,result,current,deadlineAt);
@@ -1249,6 +1249,12 @@ export class ProductPipelineService {
         result.failureCode=result.timelineSeconds>90?'CONTENT_DURATION_TOO_LONG':'CONTENT_NOT_ENOUGH';
         result.warnings=['MEASURED_DURATION_OUT_OF_RANGE'];return;
       }
+      const withGameplay=await this.studio.applyAutomaticSeriousAssets(id,current.revision,'MEASURED');
+      if(withGameplay.revision!==current.revision){
+        await this.studio.preparePreview(id,withGameplay.revision,true);
+        current=await this.studio.load(id);
+        assertRenderable(current,(await this.studio.preview(id)).request.inputProps,true);
+      }
       result.checkpoint = 'PREPARED';
       if (batch.dispatch?.reviewBeforeRender) {
         result.status = 'WAITING_HUMAN';
@@ -1328,12 +1334,14 @@ export class ProductPipelineService {
       const candidate=assessment.candidates.find(row=>row.sourceId===entry.row.id);
       if(!report.originalSourceIds.includes(entry.row.id)&&(!session.items.some(item=>canonicalPost(item.sourceUrl)?.id===entry.row.id&&
         sourceMatches(item))||!candidate||assessedReplyDecision(candidate)!=='ACCEPT'))return false;
-      const reason=entry.blockers[0]??promotionalIntent(entry.row.originalText)??
+      const reason=entry.blockers[0]??
         (!entry.row.useful||!candidate||assessedReplyDecision(candidate)!=='ACCEPT'?'DISCUSSION_VALUE_OR_EVIDENCE_REQUIRED':null);
       if(reason)report.rejected.push({sourceId:entry.row.id,reason});
       return !reason;
-    }).map(entry=>({id:entry.row.id,parentId:entry.parentId,text:entry.row.displayText,score:entry.row.score}));
-    const preferable=[...retained].sort((a,b)=>Number(report.originalSourceIds.includes(b.id))-Number(report.originalSourceIds.includes(a.id))||b.score-a.score);
+    }).map(entry=>({id:entry.row.id,parentId:entry.parentId,text:entry.row.displayText,score:entry.row.score,
+      ...(entry.row.mixedPromotion?{mixedPromotion:true}:{})}));
+    const preferable=[...retained].sort((a,b)=>Number(!!a.mixedPromotion)-Number(!!b.mixedPromotion)||
+      Number(report.originalSourceIds.includes(b.id))-Number(report.originalSourceIds.includes(a.id))||b.score-a.score);
     const feasible=durationPlans(cascade.root,preferable.slice(0,8),batch.request.speed)[0];
     if(!feasible){
       row.status='NOT_ENOUGH_CONTENT';row.failureCode='CONTENT_NOT_ENOUGH';

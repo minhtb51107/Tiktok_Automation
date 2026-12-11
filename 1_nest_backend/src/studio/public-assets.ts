@@ -3,6 +3,7 @@ import * as path from 'path';
 import { createHash } from 'crypto';
 import { execFile } from 'child_process';
 import { BadRequestException } from '@nestjs/common';
+import type { BackgroundClip } from '../video-pipeline/editing';
 export interface LibraryAsset {
   id: string;
   name: string;
@@ -33,6 +34,64 @@ export function seriousDraftAssets(assets: LibraryAsset[], preferredIds: string[
   );
   return { gameplay, bgm: bgm ?? null };
 }
+
+type GameplayRange = Pick<BackgroundClip, 'assetId' | 'sourceInMs' | 'sourceOutMs'>;
+
+/** History is newest first. Prefer continuous, unused ranges before rotation. */
+export function selectGameplaySegment(assets: LibraryAsset[], totalMs: number, history: GameplayRange[]): BackgroundClip | undefined {
+  if (!Number.isInteger(totalMs) || totalMs < 34) throw Error('Measured gameplay timeline required');
+  const options = assets.flatMap(asset => {
+    const stable = Math.max(0, Math.ceil(asset.stableSourceInMs ?? 0));
+    const end = Math.floor(asset.durationMs ?? 0);
+    if (!(end - stable >= 34 && asset.width > 0 && asset.height > 0)) return [];
+    const length = Math.min(totalMs, end - stable);
+    const used = history.flatMap((clip, index) =>
+      clip.assetId === asset.id && clip.sourceOutMs > clip.sourceInMs ? [{ ...clip, index }] : []);
+    const ranges = used.map(clip => [clip.sourceInMs, clip.sourceOutMs]).sort((a, b) => a[0] - b[0]);
+    const merged: number[][] = [];
+    for (const range of ranges) {
+      const last = merged[merged.length - 1];
+      if (last && range[0] <= last[1]) last[1] = Math.max(last[1], range[1]);
+      else merged.push(range);
+    }
+    const starts = new Set([stable, end - length]);
+    for (const [from, to] of ranges) {
+      starts.add(from - length);
+      starts.add(to);
+    }
+    for (let step = 1; step < 8; step++) starts.add(stable + Math.floor((end - length - stable) * step / 8));
+    return [...starts].filter(start => start >= stable && start + length <= end).map(start => {
+      const overlap = (from: number, to: number) => Math.max(0, Math.min(start + length, to) - Math.max(start, from));
+      return {
+        asset, start, length, lastUse: used[0]?.index ?? history.length,
+        exactReuse: used.some(clip => clip.sourceInMs === start && clip.sourceOutMs === start + length),
+        overlapMs: merged.reduce((sum, [from, to]) => sum + overlap(from, to), 0),
+        recentOverlap: used.reduce((sum, clip) => sum + overlap(clip.sourceInMs, clip.sourceOutMs) / (clip.index + 1), 0),
+      };
+    });
+  });
+  const choice = options.sort((a, b) =>
+    b.length - a.length ||
+    Number(a.overlapMs > 0) - Number(b.overlapMs > 0) ||
+    Number(a.exactReuse) - Number(b.exactReuse) ||
+    b.lastUse - a.lastUse ||
+    a.recentOverlap - b.recentOverlap ||
+    a.overlapMs - b.overlapMs ||
+    a.asset.id.localeCompare(b.asset.id) || a.start - b.start,
+  )[0];
+  if (choice) return {
+    id: 'bg-threads-gameplay-segment',
+    assetId: choice.asset.id,
+    startMs: 0,
+    durationMs: totalMs,
+    sourceInMs: choice.start,
+    sourceOutMs: choice.start + choice.length,
+    loop: choice.length < totalMs,
+    enabled: true,
+    autoFitTimeline: true,
+  };
+}
+
 export class PublicAssets {
   private probes = new Map<string, Partial<LibraryAsset>>();
   constructor(private root = path.resolve('../2_Remotion_Video/public')) {}

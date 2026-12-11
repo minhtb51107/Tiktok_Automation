@@ -211,6 +211,7 @@ describe('product pipeline snapshot', () => {
       expect(studio.applyAutomaticSeriousAssets).toHaveBeenCalledWith(
         active.id,
         active.revision,
+        'DEFER',
       );
       expect(studio.voiceAction).not.toHaveBeenCalled();
       expect(result).toMatchObject({

@@ -110,6 +110,14 @@ describe('cascaded editorial decisions', () => {
       quotes:['4 ngày']},'root',text+' hoặc 4 ngày')).toThrow('AI_SCHEMA_ROOT_TOPIC');
   });
 
+  test('reserves useful mixed promotion for selections without a feasible clean alternative', () => {
+    const root={id:'root',text:'Câu hỏi về kinh nghiệm đi làm',score:0,measuredSeconds:30};
+    const clean={id:'clean',text:'Hỏi rõ trách nhiệm trước ngày nhận việc',score:15,measuredSeconds:42};
+    const mixed={id:'mixed',text:'Trao đổi quyền lợi và giới thiệu lớp học',score:100,measuredSeconds:43,mixedPromotion:true};
+    expect(durationPlans(root,[clean,mixed],1.3)[0].ids).toEqual(['clean']);
+    expect(durationPlans(root,[{...clean,measuredSeconds:19},mixed],1.3)[0].ids).toEqual(['mixed']);
+  });
+
   test('enumerates only feasible coherent subsets using immutable inputs', () => {
     const root = { id: 'root', text: body(145, 'root'), score: 0 };
     const replies = [

@@ -10,7 +10,7 @@ import {classifyContext,type ContextAssessment} from '../studio/context-classifi
 export interface EditorialSelection {mode?:'THREAD_DISCUSSION'|'TOPIC_COMPILATION';selectedIds?:string[]}
 
 export const CONTENT_SELECTION = {
-  version:'content-selection/3',targetSeconds:[65,90] as [number,number],minimumSeconds:60,
+  version:'content-selection/4',targetSeconds:[65,90] as [number,number],minimumSeconds:60,
   maxSelectedComments:8,nearDuplicate:0.85,readingSpeed:1.3,
   profiles:{SERIOUS:{root:15,discussion:35,coherence:25,hook:10,popularity:5,topic:10},FUNNY:{root:10,discussion:35,coherence:20,hook:20,popularity:5,topic:10}},
 };
@@ -41,8 +41,29 @@ export function promotionalIntent(source:string) {
     solicitation&&/(?:ai (?:cần|muốn|quan tâm)|anh chị (?:cần|quan tâm)|để nhận (?:link|tài liệu|báo giá))/u.test(body)
       ?'CONTACT_SOLICITATION':null;
 }
+export function classifyReplyPromotion(text:string) {
+  const body=text.normalize('NFC').toLocaleLowerCase('vi');
+  const clauses=body.split(
+    /[.!?;\n]+|,(?=\s*(?:ai (?:cần|muốn|quan tâm)|(?:bạn|mọi người) có thể liên hệ|hãy (?:nhắn|liên hệ)))/u,
+  );
+  const selfPromotion=/(?:^|[\s,])(?:mình|bên mình|tôi|bên tôi|shop mình)\s+(?:đang\s+)?(?:bán|nhận tư vấn|mở lớp|có (?:khóa học|dịch vụ|lớp học)|cung cấp dịch vụ)|(?:xem|ghé|theo dõi)\s+(?:link bio|trang của mình|kênh của mình)/u;
+  const directPitch=/(?:\b(?:ib|inb|inbox|dm)\s+(?:mình|tui|tôi|em)\b|(?:ủng hộ|theo dõi)\s+(?:kênh|trang|mình))/u.test(body)&&
+    /(?:mô hình kinh doanh|cơ hội này|muốn thuê|dịch vụ|đang xây kênh|đăng ký)/u.test(body);
+  const directHiring=/(?:bên mình|bên tôi|công ty mình)\s+(?:đang|có|cần)\s+tuyển/u.test(body)&&
+    /(?:liên hệ zalo|gửi cv|gửi jd|nộp hồ sơ)/u.test(body);
+  if(!spam(text)&&!promotionalIntent(text)&&!directPitch&&!directHiring&&!clauses.some(line=>selfPromotion.test(line)))return 'NONE' as const;
+  const substantive=clauses.some(line=>{
+    if(tokens(line).length<12||selfPromotion.test(line)||promotionalIntent(line)||
+      /(?:^|\s)(?:ứng tuyển|tuyển dụng|inbox|inb|ib|dm|đăng ký|đặt hàng|nhắn (?:cho|tin|e|em|mình|tôi)|gửi cv|liên hệ)(?=\s|[,.:]|$)/u.test(line)||
+      /^\s*(?:vị trí|lương|ca làm|yêu cầu|địa điểm|quyền lợi)\s*[:：]/u.test(line))return false;
+    const viewpoint=/(?:mình|tôi|em) (?:từng|đã|gặp|thử|có thử|có nhờ|học được)|(?:nên|hãy|tốt hơn|có thể|đừng)\s+\p{L}+/u.test(line);
+    const explanation=/(?:^|\s)(?:vì|bởi vì|để tránh|để biết|kết quả|bài học|sau khi|nhờ vậy|từ đó|nếu .+ thì|(?:cho )?nên)(?=\s|$)/u.test(line);
+    return viewpoint&&explanation;
+  });
+  return substantive?'MIXED' as const:'ADVERTISEMENT' as const;
+}
 const repetitive=(s:string)=>{const clauses=s.split(/[.!?;\n]+/u).map(normalize).filter(x=>tokens(x).length>=4);return clauses.length>=4&&new Set(clauses).size/clauses.length<0.7};
-export function diversityAwareOrder<T extends {id:string;displayText:string;author:string;score:number}>(rows:T[]) {
+export function diversityAwareOrder<T extends {id:string;displayText:string;author:string;score:number;mixedPromotion?:boolean}>(rows:T[]) {
   const remaining=[...rows],ordered:T[]=[];
   while(remaining.length){
     let best=0,bestUtility=-Infinity;
@@ -50,7 +71,8 @@ export function diversityAwareOrder<T extends {id:string;displayText:string;auth
       const overlap=ordered.length?Math.max(...ordered.map(selected=>similarity(row.displayText,selected.displayText))):0,
         authorPenalty=ordered.some(selected=>selected.author===row.author)?8:0,
         utility=row.score-overlap*45-authorPenalty;
-      if(utility>bestUtility){best=index;bestUtility=utility}
+      const preference=Number(!!remaining[best].mixedPromotion)-Number(!!row.mixedPromotion);
+      if(preference>0||preference===0&&utility>bestUtility){best=index;bestUtility=utility}
     });
     ordered.push(...remaining.splice(best,1));
   }
@@ -112,7 +134,8 @@ export function selectConversation(c:ThreadCollection,style:ContentStyle,asOf:st
     if(own&&c.replies.some(r=>r.id===own.id)){try{const r=selectedReplies(c,[own.id])[0];verified=true;parentId=r.parentId}catch{reasons.push('INVALID_PARENT_EVIDENCE')}}
     const duplicate=!!key&&(seen.has(key)||key===normalize(rootText))||q[n].duplicateOf!==null||q[n].nearDuplicateOf!==null;seen.add(key);
     const hasMedia=!!raw.media?.length,words=tokens(text),shortArgument=words.length>=4&&q[n].lexicalOverlap>0&&/(không|nhưng|vì|nên)/iu.test(text);
-    const low=(!words.length||words.length<5)&&!hasMedia&&!shortArgument,advertisement=spam(text)||(style==='SERIOUS'&&!!promotionalIntent(text));
+    const promotion=style==='SERIOUS'?classifyReplyPromotion(text):spam(text)?'ADVERTISEMENT':'NONE';
+    const low=(!words.length||words.length<5)&&!hasMedia&&!shortArgument,advertisement=promotion==='ADVERTISEMENT';
     const membership=own?membershipBySubject.get(own.id):undefined;
     const domContext=verified?null:classifyContext(raw,identity.url);
     const recommendedContamination=membership?.status==='RECOMMENDED_POST'||domContext?.classification==='RELATED_OR_RECOMMENDED';
@@ -132,11 +155,12 @@ export function selectConversation(c:ThreadCollection,style:ContentStyle,asOf:st
     if(!authorMatches)reasons.push('SOURCE_AUTHOR_IDENTITY_MISMATCH');
     if(repetitive(text))reasons.push('INTERNAL_REPETITION_NOT_DURATION_MATERIAL');
     if(duplicate)reasons.push('DUPLICATE');if(advertisement)reasons.push('COMMERCIAL_CALL_TO_ACTION');if(low)reasons.push('LOW_INFORMATION');
+    if(promotion==='MIXED')reasons.push('MIXED_PROMOTION_LOWER_PRIORITY');
     if(hasMedia)reasons.push('MEDIA_CONTENT_NOT_TRANSCRIBED_NOT_COUNTED_IN_DURATION');
     if(!verified)reasons.push('OBSERVED_CONTEXT_NOT_A_VERIFIED_REPLY');
     return {id:own?.id??hash({url:raw.url,text,author:raw.author}),url:own?.url??null,author:raw.author,originalText:raw.text,displayText:text,raw,
       parentId,relationship,membershipStatus,membershipEvidenceType:membership?.evidenceType??null,context,
-      score:useful?q[n].score+(shortArgument?10:0):0,useful,relevance:q[n].lexicalOverlap,reasons,
+      score:useful?q[n].score+(shortArgument?10:0):0,useful,relevance:q[n].lexicalOverlap,reasons,mixedPromotion:promotion==='MIXED',
       engagement:q[n].engagement,selected:false};
   });
   const suggestions=comments.filter(x=>x.useful&&(x.relevance>0||x.raw.media.length>0||(x.relationship==='PARENT_VERIFIED'&&tokens(x.displayText).length>=12&&(x.reasons.includes('MULTI_CLAUSE_REASONING_SIGNAL')||x.score>=15)))).sort((a,b)=>b.score-a.score||a.id.localeCompare(b.id));
@@ -204,7 +228,7 @@ export function cascadeConversation(c:ThreadCollection, asOf:string, topicTerms:
   const prior=selectConversation(c,'SERIOUS',asOf,topicTerms);
   const verified=new Map(c.replies.map(row=>[row.id,row]));
   const ordered=prior.comments.filter(row=>verified.has(row.id)&&row.useful&&row.relationship==='PARENT_VERIFIED')
-    .sort((a,b)=>b.score-a.score||a.id.localeCompare(b.id));
+    .sort((a,b)=>Number(a.mixedPromotion)-Number(b.mixedPromotion)||b.score-a.score||a.id.localeCompare(b.id));
   const rows=prior.comments.map(row=>{
     const reply=verified.get(row.id);
     const blockers=[
@@ -218,13 +242,14 @@ export function cascadeConversation(c:ThreadCollection, asOf:string, topicTerms:
     return {row, blockers, parentId:reply?.parentId};
   });
   const eligible=new Map(rows.filter(entry=>!entry.blockers.length && entry.row.useful).map(entry=>[entry.row.id,entry]));
-  const pool: Array<{id:string; parentId?:string; text:string; score:number}>=[];
+  const pool: Array<{id:string; parentId?:string; text:string; score:number; mixedPromotion?:boolean}>=[];
   for(const row of ordered){
     const chain:typeof pool=[];
     let entry=eligible.get(row.id);
     while(entry&&!pool.some(item=>item.id===entry.row.id)){
       if(chain.some(item=>item.id===entry.row.id))break;
-      chain.unshift({id:entry.row.id,parentId:entry.parentId,text:entry.row.displayText,score:entry.row.score});
+      chain.unshift({id:entry.row.id,parentId:entry.parentId,text:entry.row.displayText,score:entry.row.score,
+        ...(entry.row.mixedPromotion?{mixedPromotion:true}:{})});
       if(entry.parentId===c.root.id||pool.some(item=>item.id===entry.parentId)){
         if(pool.length+chain.length<=CONTENT_SELECTION.maxSelectedComments)pool.push(...chain);
         break;

@@ -54,7 +54,7 @@ import { KokoroRuntime, textHash, resolveStudioDataRoot } from './kokoro-runtime
 import { analyzeWavBuffer, buildSceneTtsDiagnostic } from './tts-diagnostics';
 import { voiceReport } from './voice-report';
 import { StudioJobs, ProgressSink } from './progress';
-import { PublicAssets, seriousDraftAssets } from './public-assets';
+import { PublicAssets, selectGameplaySegment, seriousDraftAssets } from './public-assets';
 import { splitTopicText } from './topic-mapping';
 import {
   editorSettings,
@@ -598,7 +598,7 @@ export class StudioService {
    * Selects only the known local SERIOUS DRAFT assets. Local availability is
    * not a publishing-rights declaration; both assets remain UNKNOWN there.
    */
-  async applyAutomaticSeriousAssets(id: string, revision: number, gameplay?: 'PRESET' | 'OFF') {
+  async applyAutomaticSeriousAssets(id: string, revision: number, gameplay?: 'PRESET' | 'OFF' | 'DEFER' | 'MEASURED') {
     return this.exclusive(async () => {
       const s = await this.load(id);
       if (s.revision !== revision)
@@ -620,34 +620,55 @@ export class StudioService {
       }
       let chosen: Awaited<ReturnType<PublicAssets['resolve']>> | undefined;
       if (
-        settings.automaticGameplay !== 'OFF' && !settings.backgroundTracks?.length &&
+        gameplay !== 'DEFER' && settings.automaticGameplay !== 'OFF' && !settings.backgroundTracks?.length &&
+        !(s.editor?.backgroundTracks === undefined && s.project.backgroundTracks?.length) &&
         !settings.backgroundId && !settings.scenes.some(scene => scene.visual?.backgroundId)
       ) {
+        const eligible: Awaited<ReturnType<PublicAssets['resolve']>>[] = [];
         for (const candidate of selected.gameplay) {
           const asset = await this.publicAssets.resolve(candidate.id).catch(() => null);
-          if (asset?.durationMs >= 34 && asset.width > 0 && asset.height > 0) {
-            chosen = asset;
-            break;
-          }
+          if (!(asset?.durationMs >= 34 && asset.width > 0 && asset.height > 0)) continue;
+          eligible.push(asset);
+          if (gameplay !== 'MEASURED') break;
         }
-        if (!chosen) throw new BadRequestException('GAMEPLAY_ASSET_UNAVAILABLE');
-        const stableInMs = chosen.stableSourceInMs ?? 0;
-        settings.backgroundTracks = [
-          {
+        if (gameplay === 'MEASURED') {
+          const timeline = s.project.timeline;
+          if (!timeline?.totalFrames || !(timeline.fps > 0))
+            throw new BadRequestException('MEASURED_GAMEPLAY_TIMELINE_REQUIRED');
+          const totalMs = Math.ceil(timeline.totalFrames * 1000 / timeline.fps);
+          const history: Parameters<typeof selectGameplaySegment>[2] = [];
+          for (const previous of (await this.list()).filter(row => row.id !== id).slice(0, 30)) {
+            const session = await this.load(previous.id);
+            const rendered = session.project.timeline;
+            const usedMs = rendered ? Math.ceil(rendered.totalFrames * 1000 / rendered.fps) : Infinity;
+            for (const clip of session.editor?.backgroundTracks ?? session.project.backgroundTracks ?? []) {
+              if (!clip.enabled || !eligible.some(asset => asset.id === clip.assetId)) continue;
+              history.push({assetId: clip.assetId, sourceInMs: clip.sourceInMs,
+                sourceOutMs: Math.min(clip.sourceOutMs, clip.sourceInMs + Math.min(clip.durationMs, usedMs))});
+            }
+          }
+          const clip = selectGameplaySegment(eligible, totalMs, history);
+          if (!clip) throw new BadRequestException('GAMEPLAY_ASSET_UNAVAILABLE');
+          chosen = eligible.find(asset => asset.id === clip.assetId);
+          settings.backgroundTracks = [clip];
+        } else {
+          chosen = eligible[0];
+          if (!chosen) throw new BadRequestException('GAMEPLAY_ASSET_UNAVAILABLE');
+          settings.backgroundTracks = [{
             id: 'bg-threads-gameplay',
             assetId: chosen.id,
             startMs: 0,
             durationMs: chosen.durationMs,
-            sourceInMs: stableInMs,
+            sourceInMs: chosen.stableSourceInMs ?? 0,
             sourceOutMs: chosen.durationMs,
             loop: true,
             enabled: true,
             autoFitTimeline: true,
-          },
-        ];
+          }];
+        }
         appliedAssetIds.add(chosen.id);
         changed = true;
-      } else if (settings.automaticGameplay !== 'OFF' && settings.backgroundTracks?.length) {
+      } else if (gameplay !== 'DEFER' && gameplay !== 'MEASURED' && settings.automaticGameplay !== 'OFF' && settings.backgroundTracks?.length) {
         for (const clip of settings.backgroundTracks) {
           if (clip.id === 'bg-threads-gameplay' && (clip.sourceInMs ?? 0) === 0 && clip.assetId.startsWith('pub-')) {
             const asset = await this.publicAssets.resolve(clip.assetId).catch(() => null);

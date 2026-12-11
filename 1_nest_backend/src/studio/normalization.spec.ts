@@ -12,7 +12,7 @@ import type { ContentAiProvider } from '../data-engine/ai-provider';
 import { offlineNormalize } from './offline-normalization';
 import { StudioService } from './studio.service';
 import { prepareEditor } from './editor-adapter';
-import { seriousDraftAssets } from './public-assets';
+import { selectGameplaySegment, seriousDraftAssets } from './public-assets';
 import { ScraperService } from '../modules/core/scraper/scraper.service';
 describe('normalization and metadata', () => {
   it('maps labelled counts, preserving rounded evidence and distinct missing states', () => {
@@ -375,5 +375,18 @@ describe('normalization and metadata', () => {
     expect(seriousDraftAssets(entries).gameplay.map(row=>row.id)).toEqual(['source_4','source_8']);
     expect(seriousDraftAssets(entries,['source_8','source_4']).gameplay.map(row=>row.id)).toEqual(['source_8','source_4']);
     expect(seriousDraftAssets(entries,['missing']).gameplay).toEqual([]);
+  });
+  it('prefers full unused gameplay ranges, then rotates retained ranges', () => {
+    const clip=(id:string,durationMs:number)=>({id,durationMs,stableSourceInMs:4000,width:720,height:1280}) as any;
+    const library=[clip('a',184000),clip('b',184000),clip('short',44000)];
+    const history=[];
+    for(let i=0;i<6;i++)history.unshift(selectGameplaySegment(library,60000,history));
+    const ordered=[...history].reverse();
+    expect(ordered.map(row=>row.assetId)).toEqual(['a','b','a','b','a','b']);
+    expect(ordered.map(row=>row.sourceInMs)).toEqual([4000,4000,64000,64000,124000,124000]);
+    const reused=selectGameplaySegment(library,60000,history);
+    expect(reused).toMatchObject({assetId:'a',durationMs:60000,loop:false});
+    expect(history.some(row=>row.assetId===reused.assetId&&row.sourceInMs===reused.sourceInMs)).toBe(false);
+    expect(selectGameplaySegment([library[2]],60000,[])).toMatchObject({sourceInMs:4000,sourceOutMs:44000,loop:true});
   });
 });
