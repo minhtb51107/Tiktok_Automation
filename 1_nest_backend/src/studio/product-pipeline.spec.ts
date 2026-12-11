@@ -627,3 +627,29 @@ it('permits one corrected protocol attempt only on authorized editorial recovery
   expect(row.pronunciation.protocolAttempts).toMatchObject([{status:'EMPTY',ledgerId:'new-attempt'}]);
   expect(row.aiLedgerIds).toEqual(['old-attempt','new-attempt']);
 });
+
+it('limits saved editorial TTS recovery to the expressly scoped session and original attempt',()=>{
+  const batchScope=process.env.STUDIO_AUTOMATION_EDITORIAL_RESUME_BATCH;
+  const sessionScope=process.env.STUDIO_AUTOMATION_EDITORIAL_TTS_SESSION;
+  try{
+    const service=new ProductPipelineService({} as any,null,null,null);
+    const row={sessionId:'s',status:'TTS_FAILED',checkpoint:'DRAFT',assessmentId:'cached',
+      collectionId:'saved',editorialRecovery:{outcome:'FAILED'},voiceFailure:{failureCategory:'RESOURCE_GUARD_STOP'}};
+    const batch:any={id:'b',status:'PARTIAL',results:[row]};
+    process.env.STUDIO_AUTOMATION_EDITORIAL_RESUME_BATCH='b';
+    process.env.STUDIO_AUTOMATION_EDITORIAL_TTS_SESSION='other';
+    expect(service.savedEditorialTtsCandidate(batch)).toBeUndefined();
+    process.env.STUDIO_AUTOMATION_EDITORIAL_TTS_SESSION='s';
+    expect(service.savedEditorialTtsCandidate(batch)).toBe(row);
+    row.voiceFailure.failureCategory='CLEANUP_UNVERIFIED';
+    expect(service.savedEditorialTtsCandidate(batch)).toBeUndefined();
+    row.voiceFailure.failureCategory='RESOURCE_GUARD_STOP';
+    batch.ttsWait={status:'BLOCKED',retries:1};
+    expect(service.savedEditorialTtsCandidate(batch)).toBeUndefined();
+  }finally{
+    if(batchScope===undefined)delete process.env.STUDIO_AUTOMATION_EDITORIAL_RESUME_BATCH;
+    else process.env.STUDIO_AUTOMATION_EDITORIAL_RESUME_BATCH=batchScope;
+    if(sessionScope===undefined)delete process.env.STUDIO_AUTOMATION_EDITORIAL_TTS_SESSION;
+    else process.env.STUDIO_AUTOMATION_EDITORIAL_TTS_SESSION=sessionScope;
+  }
+});

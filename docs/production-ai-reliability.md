@@ -23,3 +23,5 @@ powershell.exe -NoProfile -File .\1_nest_backend\scripts\production-acceptance.p
 ```
 
 Run authorized saved batches sequentially. The launcher uses the original shared daily budgets and records its report under `standalone-acceptance` in the selected data root. Discovery stays disabled in this mode. Assessments and audio with matching identities are reused. The saved review state and the run report distinguish machine decisions, unresolved human review and validated video artifacts.
+
+If an editorially cleared session reaches Kokoro and hits a resource stop, add `-RetryEditorialTts -SessionId '<saved session UUID>'` to that batch's start command on a host with sufficient headroom. The runtime checks the old worker's exit and the exact selected and normalized input before using the existing bounded TTS recovery. The explicit retry stays within that session and runs with new inference and discovery disabled.

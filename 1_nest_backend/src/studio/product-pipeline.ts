@@ -1651,8 +1651,9 @@ export class ProductPipelineService {
   async adoptTtsResourceWait(id: string) {
     return this.serializeAuto(async()=>{
       const batch=await this.getAuto(id);
-      if(batch.ttsWait || !batch.dispatch?.recovery?.cacheOnly || batch.status!=='FAILED')return batch.ttsWait;
-      const row=batch.results.find(result=>result.status==='TTS_FAILED'&&result.sessionId&&result.assessmentId&&
+      const editorial=this.savedEditorialTtsCandidate(batch);
+      if(batch.ttsWait || (!editorial&&(!batch.dispatch?.recovery?.cacheOnly||batch.status!=='FAILED')))return batch.ttsWait;
+      const row=editorial??batch.results.find(result=>result.status==='TTS_FAILED'&&result.sessionId&&result.assessmentId&&
         result.collectionId&&!result.renderJobId&&result.checkpoint==='DRAFT');
       if(!row)return undefined;
       const {session,inputHash}=await this.exactTtsSession(batch,row);
@@ -1662,11 +1663,28 @@ export class ProductPipelineService {
       const assessment=await this.ai.evaluator.get(row.assessmentId);
       if(collection.collection.root.url!==row.sourceUrl||assessment.collectionId!==row.collectionId||
          assessment.rootSourceId!==collection.collection.root.id)throw Error('TTS_RECOVERY_ASSESSMENT_CHANGED');
+      if(editorial){
+        const item=session.items.find(item=>item.selected&&item.id===failure.itemId);
+        if(!item||failure.failureCategory!==row.voiceFailure?.failureCategory||
+          failure.ttsInputHash!==prepareTtsInput(item.spokenText,item.pronunciationOverrides).ttsInputHash||
+          session.items.some(item=>item.selected&&draftPronunciation(item.spokenText,item.pronunciationOverrides).material.length))
+          throw Error('TTS_RECOVERY_INPUT_CHANGED');
+        await this.studio.withProductionWorker(()=>this.studio.verifyPreviousTtsWorker(failure.resourceDiagnostics?.ownedWorkerPid));
+      }
       batch.ttsWait={status:'WAITING',sessionId:row.sessionId,sourceUrl:row.sourceUrl,inputHash,
         previousFailure:failure.error,nextProbeAt:Date.parse(failure.completedAt)+60000,probes:0,retries:0};
       await this.saveAuto(batch);
       return batch.ttsWait;
     });
+  }
+  savedEditorialTtsCandidate(batch:AutonomousProductBatch) {
+    if(process.env.STUDIO_AUTOMATION_EDITORIAL_RESUME_BATCH!==batch.id||batch.ttsWait||batch.cancelRequested||
+      batch.status!=='PARTIAL')return undefined;
+    const session=process.env.STUDIO_AUTOMATION_EDITORIAL_TTS_SESSION;
+    if(!session)return undefined;
+    return batch.results.find(row=>row.sessionId===session&&row.status==='TTS_FAILED'&&row.checkpoint==='DRAFT'&&
+      row.assessmentId&&row.collectionId&&!row.renderJobId&&row.editorialRecovery?.outcome==='FAILED'&&
+      ['RESOURCE_GUARD_STOP','ADMISSION_DENIED'].includes(row.voiceFailure?.failureCategory??''));
   }
   async probeTtsResourceWait(id: string, now: number) {
     return this.serializeAuto(async()=>{
@@ -1746,6 +1764,7 @@ export class ProductPipelineService {
             await this.continueAutomaticDraft(job,row,deadlineAt);
             if(row.audioExecution.some(audio=>audio.outcome==='GENERATED'))wait.retries++;
             wait.status='RESOLVED';
+            if(row.editorialRecovery&&row.status==='COMPLETED')row.editorialRecovery.outcome='RENDER_CHECKED';
             job.status=row.status==='COMPLETED'?'COMPLETED':row.status==='WAITING_HUMAN'?'PARTIAL':'FAILED';
             job.stage='COMPLETED';
           } catch(error) {

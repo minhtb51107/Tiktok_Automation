@@ -317,10 +317,15 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
         const saved=(await this.pipeline.listAuto()).find(batch=>batch.id===editorialBatch);
         const days=await this.store.list<ProductionDay>('days');
         const reviews=await this.reviews();
-        if(!saved||!days.some(day=>day.dayKey===saved.dispatch?.dayKey&&day.reservations.some(slot=>slot.batchId===editorialBatch&&slot.dispatch))||
-          !saved.results.some(row=>row.editorialRecovery?.outcome==='QUEUED'||
+        const day=days.find(day=>day.dayKey===saved?.dispatch?.dayKey&&day.reservations.some(slot=>slot.batchId===editorialBatch&&slot.dispatch));
+        const retrySession=process.env.STUDIO_AUTOMATION_EDITORIAL_TTS_SESSION;
+        const allowed=saved&&day&&(retrySession?
+          productionUsage(day).newVideos<Math.min(3,policy.dailyVideoLimit)&&
+          (!!this.pipeline.savedEditorialTtsCandidate(saved)||saved.ttsWait?.sessionId===retrySession&&saved.ttsWait.status==='WAITING'):
+          saved.results.some(row=>row.editorialRecovery?.outcome==='QUEUED'||
             (row.status==='WAITING_HUMAN'&&row.warnings[0]==='PRONUNCIATION_REVIEW_REQUIRED'&&
-              (!row.editorialRecovery||reviews.some(review=>this.savedHumanReading(review,editorialBatch,row))))))
+              (!row.editorialRecovery||reviews.some(review=>this.savedHumanReading(review,editorialBatch,row))))));
+        if(!allowed)
           throw new ConflictException('SAVED_EDITORIAL_RECOVERY_INELIGIBLE');
       }
       if (action === 'START' && policy.mode === 'DRAINING')
@@ -905,8 +910,25 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
       const infrastructureReady =
         !infrastructure ||
         ['CLEARED', 'RETRY_ADMITTED'].includes(infrastructure.status);
-      const ttsRecoveries=editorialBatch?[]:batches.filter(batch=>(!savedOnly||batch.id===savedOnly&&!!continuation)&&days.some(day=>day.reservations.some(slot=>slot.batchId===batch.id&&slot.dispatch)));
+      const editorialTts=editorialBatch&&process.env.STUDIO_AUTOMATION_EDITORIAL_TTS_SESSION;
+      const ttsRecoveries=batches.filter(batch=>(editorialBatch?
+        editorialTts&&batch.id===editorialBatch:
+        !savedOnly||batch.id===savedOnly&&!!continuation)&&days.some(day=>day.reservations.some(slot=>slot.batchId===batch.id&&slot.dispatch)));
       let ttsWait=ttsRecoveries.find(batch=>{const wait=activeTtsRecovery(batch);return wait&&wait.status!=='RESOLVED';});
+      if(editorialTts&&!ttsWait&&canRecover&&!this.pipeline.hasActiveAuto()&&!this.studio.hasHeavyWorker()){
+        const batch=ttsRecoveries.find(batch=>this.pipeline.savedEditorialTtsCandidate(batch));
+        if(batch){
+          try {
+            batch.ttsWait=await this.pipeline.adoptTtsResourceWait(batch.id);
+            if(batch.ttsWait)ttsWait=batch;
+          } catch(error) {
+            const code=(error as Error).message;
+            this.blocker=/^TTS_[A-Z0-9_]+$/.test(code)?code:'TTS_RECOVERY_CHECK_FAILED';
+            await this.store.savePolicy({...policy,mode:'BLOCKED',revision:policy.revision+1});
+            return;
+          }
+        }
+      }
       if(!savedOnly&&!editorialBatch&&!ttsWait&&canRecover&&infrastructureReady&&!this.pipeline.hasActiveAuto()&&!this.studio.hasHeavyWorker()){
         for(const batch of ttsRecoveries){
           if(!batch.dispatch?.recovery?.cacheOnly||batch.status!=='FAILED'||batch.ttsWait)continue;
@@ -927,7 +949,7 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
           day,
           batches,
           now,
-          !savedOnly && canRecover && infrastructureReady && !ttsWait && (!!editorialBatch||day.dayKey===window.dayKey),
+          !savedOnly && !editorialTts && canRecover && infrastructureReady && !ttsWait && (!!editorialBatch||day.dayKey===window.dayKey),
           editorialBatch,
         );
       if (
@@ -943,7 +965,7 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
         return;
       }
       if(editorialBatch){
-        if(policy.mode==='ENABLED'&&!this.pipeline.hasActiveAuto()&&!this.studio.hasHeavyWorker()){
+        if(policy.mode==='ENABLED'&&!ttsWait&&!this.pipeline.hasActiveAuto()&&!this.studio.hasHeavyWorker()){
           this.blocker='SAVED_EDITORIAL_RECOVERY_SETTLED';
           await this.store.savePolicy({...policy,mode:'DISABLED',revision:policy.revision+1});
         }
