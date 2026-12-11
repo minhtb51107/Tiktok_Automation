@@ -654,3 +654,29 @@ it('limits saved editorial TTS recovery to the expressly scoped session and orig
     else process.env.STUDIO_AUTOMATION_EDITORIAL_TTS_SESSION=sessionScope;
   }
 });
+
+it('runs the candidate loop to its video target when exception review slots are zero',async()=>{
+  const collections=Array.from({length:5},(_,i)=>({root:{url:'https://www.threads.com/@author/post/TEST'+i},replies:[]}));
+  const run={id:'run',status:'COMPLETED',candidates:[],collections,errors:[],accessAudits:[],
+    attemptedRootIds:collections.map((_,i)=>'TEST'+i)};
+  const job:any={id:'batch',status:'QUEUED',request:{targetVideos:3,maxRunMs:10000},dispatch:{reviewSlots:0},
+    results:[],errors:[]};
+  const service=new ProductPipelineService({withProductionWorker:async(work)=>work()} as any,null,null,null,{
+    data:{studio:{withControlledCollection:async(work)=>work()}},engine:{start:async()=>run,get:async()=>run},
+  } as any);
+  const process=jest.fn(async(_job,_collection,row:any,index:number)=>{
+    row.checkpoint='DRAFT';
+    row.status=index===0?'WAITING_HUMAN':'COMPLETED';
+    if(index===0)row.warnings=['PRONUNCIATION_REVIEW_REQUIRED','vs'];
+  });
+  Object.assign(service,{getAuto:async()=>job,listAuto:async()=>[job],checkAuto:async()=>undefined,saveAuto:async()=>undefined,
+    processAutomaticCollection:process});
+  await (service as any).executeAuto(job.id);
+  expect(job.status).toBe('COMPLETED');
+  expect(job.results[0]).toMatchObject({status:'WAITING_HUMAN',checkpoint:'DRAFT',reviewDeferral:'EXCEPTION_REVIEW_CAPACITY'});
+  await expect(service.savedAssessmentCandidate(job,{...job.results[0],collectionId:'observed'})).resolves.toBeNull();
+  expect(job.results.filter(row=>row.status==='COMPLETED')).toHaveLength(3);
+  expect(process).toHaveBeenCalledTimes(4);
+  await (service as any).executeAuto(job.id);
+  expect(process).toHaveBeenCalledTimes(4);
+});

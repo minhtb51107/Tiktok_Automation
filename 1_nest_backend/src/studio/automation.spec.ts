@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, it, jest } from '@jest/globals';
 import { promises as fs } from 'fs';
 import * as path from 'path';
 import { tmpdir } from 'os';
-import { AutomationStore } from './automation.store';
+import { AutomationStore, automationKey } from './automation.store';
 import {
   AutomationService,
   productionUsage,
@@ -834,4 +834,102 @@ it('admits saved pronunciation review in its historical window without a new dis
     expect.objectContaining({aiBatchLimit:15,reviewId:expect.any(String)})]);
   expect(startAuto).not.toHaveBeenCalled();
   expect((await db.list<ProductionDay>('days')).map(day=>day.dayKey)).toEqual([oldDay]);
+});
+
+it('supersedes stale revisions even when pronunciation terms are unchanged and preserves historical decisions',async()=>{
+  const db=store();
+  const session={revision:4,items:[]};
+  const make=()=>new AutomationReviewService(db,{load:async()=>session} as any);
+  const batch={id:'batch'} as any;
+  const candidate={sessionId:'draft',sourceUrl:'https://www.threads.com/@author/post/TEST',warnings:['PRONUNCIATION_REVIEW_REQUIRED','vs']} as any;
+  const before=await make().park(batch,candidate);
+  session.revision++;
+  const after=await make().park(batch,candidate);
+  expect(after).toMatchObject({status:'OPEN',sourceRevision:5,ambiguousTerms:['vs']});
+  expect(after.id).not.toBe(before.id);
+  expect(await make().review(before.id)).toMatchObject({status:'CANCELLED',revision:2,lifecycle:{
+    source:'MACHINE_RECONCILIATION',reason:'SUPERSEDED',replacementReviewId:after.id,
+  }});
+  await expect(make().resolve(before.id,{requestId:'stale',revision:1,decision:'REJECT'})).rejects.toThrow('STALE_REVIEW');
+  expect(await make().park(batch,candidate)).toEqual(after);
+  candidate.warnings=['PRONUNCIATION_REVIEW_REQUIRED','cv'];
+  const changed=await make().park(batch,candidate);
+  expect(changed).toMatchObject({status:'OPEN',sourceRevision:5,ambiguousTerms:['cv']});
+  expect((await make().review(after.id)).lifecycle?.replacementReviewId).toBe(changed.id);
+  const decision=await make().resolve(changed.id,{requestId:'real',revision:1,decision:'REJECT'});
+  expect(await make().park(batch,candidate)).toEqual(decision);
+  expect(await db.list('reviews')).toHaveLength(3);
+});
+
+it('does not make replacement review admission depend on reconciliation order',async()=>{
+  const db=store();
+  const sessions=new Map([['first',{revision:1,items:[]}],['second',{revision:1,items:[]}]]);
+  const review=new AutomationReviewService(db,{load:async(id:string)=>sessions.get(id)} as any);
+  const batch={id:'batch'} as any;
+  const row=(id:string)=>({sessionId:id,sourceUrl:'https://www.threads.com/@author/post/'+id,
+    warnings:['PRONUNCIATION_REVIEW_REQUIRED','vs']}) as any;
+  await review.park(batch,row('first'));
+  await review.park(batch,row('second'));
+  sessions.get('first').revision++;
+  sessions.get('second').revision++;
+  const first=await review.park(batch,row('first'),undefined,1);
+  const second=await review.park(batch,row('second'),undefined,1);
+  expect(first).toMatchObject({status:'OPEN',sourceRevision:2});
+  expect(second).toBeUndefined();
+  expect((await db.list<ReviewRequest>('reviews')).filter(r=>r.status==='OPEN')).toEqual([first]);
+});
+
+it('reserves video slots at a full exception queue, then reconciles three completed versions and a deferred candidate',async()=>{
+  const db=store();
+  const moment=new Date(), stamp=moment.toISOString();
+  const dayKey=productionWindow(moment,{enabled:false,start:'23:00',end:'07:00'}).dayKey;
+  const studio={hasHeavyWorker:()=>false,load:async()=>({revision:1,items:[]})};
+  const review=new AutomationReviewService(db,studio as any);
+  const batches:any[]=[];
+  const startAuto=jest.fn(async(body:any,dispatch:any)=>{
+    const batch={id:'fresh',dispatchRequestId:body.requestId,dispatch,status:'RUNNING',results:[],errors:[]};
+    batches.push(batch);
+    return batch;
+  });
+  const pipeline={listAuto:async()=>batches,hasActiveAuto:()=>false,productionLiveAuthorized:()=>true,startAuto};
+  const service=new AutomationService(db,review,pipeline as any,studio as any);
+  Object.assign(service,{owned:true,runtimePreflight:async()=>true});
+  await db.savePolicy({...defaultAutomationPolicy(),mode:'ENABLED',schedule:{enabled:false,start:'23:00',end:'07:00'},
+    topics:['kinh nghiệm'],maxPendingReviews:10,maxPendingVideos:10});
+  for(let i=0;i<10;i++){
+    await review.park({id:'older'} as any,{sessionId:'pending-'+i,
+      sourceUrl:'https://www.threads.com/@author/post/PENDING'+i,warnings:['REVIEW_BEFORE_RENDER']} as any);
+  }
+  await service.tick(moment);
+  expect(startAuto).toHaveBeenCalledWith(expect.objectContaining({targetVideos:3}),expect.objectContaining({reviewSlots:0}));
+  const batch=batches[0];
+  batch.status='COMPLETED';batch.completedAt=stamp;
+  batch.results=[{sourceUrl:'https://www.threads.com/@author/post/WAIT',sessionId:'deferred',status:'WAITING_HUMAN',
+    warnings:['PRONUNCIATION_REVIEW_REQUIRED','vs'],reviewDeferral:'EXCEPTION_REVIEW_CAPACITY',aiLedgerIds:['paid']}];
+  for(let i=0;i<3;i++){
+    const sessionId='produced-'+i, renderJobId='render-'+i, rootId='VIDEO'+i, id=automationKey('video',rootId);
+    // Stand in for machine-validated video artifacts. Reconciliation still
+    // creates their actual version-linked review records and reservations.
+    await db.put('videos',id,{schemaVersion:'automation-video/1',id,shortId:id.slice(0,12),sessionId,rootSourceId:rootId,
+      currentVersion:1,reviewStatus:'PENDING',versions:[{version:1,sessionRevision:1,renderJobId,selectedSourceIds:[rootId]}]});
+    batch.results.push({sourceUrl:'https://www.threads.com/@author/post/'+rootId,sessionId,renderJobId,
+      status:'COMPLETED',warnings:[],artifact:{sha256:'simulated'}});
+  }
+  await service.tick(moment);
+  const restarted=new AutomationService(db,new AutomationReviewService(db,studio as any),pipeline as any,studio as any);
+  Object.assign(restarted,{owned:true,runtimePreflight:async()=>true});
+  await restarted.tick(moment);
+  const day=await db.day(dayKey,stamp);
+  expect(productionUsage(day)).toMatchObject({newVideos:3,waiting:1,aiRequests:1});
+  expect(day.reservations.find(row=>row.sessionId==='deferred')).toMatchObject({error:'EXCEPTION_REVIEW_CAPACITY',status:'WAITING_HUMAN'});
+  expect((await restarted.reviews()).filter(row=>row.status==='OPEN')).toHaveLength(13);
+  expect((await restarted.status()).capacity).toEqual({videoSlots:7,exceptionReviewSlots:0,remainingDailyVideos:0});
+  expect(startAuto).toHaveBeenCalledTimes(1);
+  for(let i=0;i<7;i++){
+    const id='historical-'+i;
+    await db.put('videos',id,{schemaVersion:'automation-video/1',id,currentVersion:1,reviewStatus:'APPROVED',versions:[{version:1}]});
+  }
+  await restarted.tick(new Date(+moment+86400000));
+  expect((await restarted.status()).blocker).toBe('INVENTORY_FULL');
+  expect(startAuto).toHaveBeenCalledTimes(1);
 });

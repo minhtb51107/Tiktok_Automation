@@ -112,6 +112,7 @@ export interface AutonomousVideoResult {
   failureCode?: 'AI_BUDGET_EXHAUSTED' | 'AI_PROVIDER_FAILED' | 'AI_SCHEMA_INVALID' |
     'CONTENT_NOT_ENOUGH' | 'CONTENT_DURATION_TOO_LONG' | 'CONTENT_QUALITY_FAILED';
   reviewChoice?: {type:'SELECT_ROOT'|'SELECT_REPLIES';options:{sourceId:string;preview:string}[]};
+  reviewDeferral?: 'EXCEPTION_REVIEW_CAPACITY';
   reviewedChoice?: {type:'SELECT_ROOT'|'SELECT_REPLIES';selectedSourceIds:string[]};
   artifact?: Awaited<ReturnType<typeof validateDraftArtifact>>;
   selectedSourceIds: string[];
@@ -1515,7 +1516,7 @@ export class ProductPipelineService {
   }
 
   async savedAssessmentCandidate(batch: AutonomousProductBatch, result: AutonomousVideoResult, now = Date.now()) {
-    if (!result.collectionId || result.sessionId) return null;
+    if (!result.collectionId || result.sessionId || result.reviewDeferral) return null;
     const budgetBlocked=['AI_BUDGET_EXHAUSTED','AI_FAILED'].includes(result.status) &&
       result.warnings.some(code=>code==='DAILY_AI_LIMIT_REACHED'||/^AI_(REQUEST|TOKEN|COST)_BUDGET_EXCEEDED$/.test(code));
     const cacheOnly=!!result.assessmentId&&!result.editorial&&
@@ -1865,8 +1866,7 @@ export class ProductPipelineService {
         for (const [index,collection] of collections.entries()) {
           await this.checkAuto(job);
           if(job.resumeCandidateUrl&&job.resumeCandidateUrl!==collection.root.url)continue;
-          if (!job.resumeCandidateUrl&&(job.results.filter(row=>row.status==='COMPLETED').length>=job.request.targetVideos ||
-              job.results.filter(row=>row.status==='COMPLETED'||row.status==='WAITING_HUMAN').length>=(job.dispatch?.reviewSlots??10))) break;
+          if (!job.resumeCandidateUrl&&job.results.filter(row=>row.status==='COMPLETED').length>=job.request.targetVideos) break;
           const key = canonicalPost(collection.root.url)?.id;
           if (!key || (!recovery && known.has(key))) continue;
           let result = job.results.find(row=>canonicalPost(row.sourceUrl)?.id===key);
@@ -1891,6 +1891,9 @@ export class ProductPipelineService {
             if(result.status==='QUALITY_FAILED')result.failureCode='CONTENT_QUALITY_FAILED';
             result.warnings=[message];
           }
+          if(result.status==='WAITING_HUMAN'&&job.dispatch?.reviewSlots!==undefined&&
+            job.results.filter(row=>row!==result&&row.status==='WAITING_HUMAN'&&!row.reviewDeferral).length>=job.dispatch.reviewSlots)
+            result.reviewDeferral='EXCEPTION_REVIEW_CAPACITY';
           await this.saveAuto(job);
         }
         delete job.resumeCandidateUrl;

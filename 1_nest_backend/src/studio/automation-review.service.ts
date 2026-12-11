@@ -33,6 +33,14 @@ export function sourceId(item: {
   return item.sourceId ?? item.sourceReference.entityId;
 }
 
+export function countOpenExceptionReviews(reviews: ReviewRequest[], videos: ProducedVideo[]) {
+  return reviews.filter(review => review.status === 'OPEN' &&
+    (!review.expiresAt || Date.parse(review.expiresAt) > Date.now()) &&
+    !videos.some(video => video.id === review.videoId && video.sessionId === review.sessionId &&
+      video.versions.some(version => version.version === review.videoVersion &&
+        version.sessionRevision === review.sourceRevision))).length;
+}
+
 @Injectable()
 export class AutomationReviewService {
   constructor(
@@ -91,75 +99,92 @@ export class AutomationReviewService {
       sentAt: null,
     });
   }
+  private matchesDraft(review: ReviewRequest, batch: AutonomousProductBatch, result: AutonomousVideoResult) {
+    return !review.videoId && (result.sessionId
+      ? review.sessionId === result.sessionId
+      : !review.sessionId && review.batchId === batch.id && review.candidateUrl === result.sourceUrl);
+  }
+
+  private async cancelOpen(reviews: ReviewRequest[], reason: 'SUPERSEDED' | 'OBLIGATION_CLOSED', replacementReviewId: string | null) {
+    for (const review of reviews) {
+      if (review.status !== 'OPEN' || review.id === replacementReviewId) continue;
+      await this.store.put('reviews', review.id, {
+        ...review, status: 'CANCELLED', revision: review.revision + 1,
+        lifecycle: { source: 'MACHINE_RECONCILIATION', reason, replacementReviewId, at: new Date().toISOString() },
+      });
+    }
+  }
+
+  async closeDraftReviews(batch: AutonomousProductBatch, result: AutonomousVideoResult) {
+    const reviews = await this.store.list<ReviewRequest>('reviews');
+    await this.cancelOpen(reviews.filter(review => this.matchesDraft(review, batch, result)), 'OBLIGATION_CLOSED', null);
+  }
+
   async park(
     batch: AutonomousProductBatch,
     result: AutonomousVideoResult,
     video?: ProducedVideo,
+    maxOpenExceptions = Infinity,
   ) {
     if (video) return this.parkVersion(video, batch.id);
-    const session = result.sessionId
-      ? await this.studio.load(result.sessionId)
-      : null;
-    const key = automationKey(
-      'review',
-      batch.id,
-      result.sourceUrl,
-      result.warnings[0],
-      session?.revision,
-    );
-    const previous = (await this.store.list<ReviewRequest>('reviews')).find(
-      (r) =>
-        r.batchId === batch.id &&
-        r.sessionId === result.sessionId &&
-        !r.videoId &&
-        r.candidateUrl === result.sourceUrl &&
-        r.reason === result.warnings[0]?.split(':')[0].slice(0, 90) &&
-        ((r.status === 'OPEN' && (r.type!=='PRONUNCIATION'||
-          JSON.stringify(r.ambiguousTerms??[])===JSON.stringify(result.warnings.slice(1)))) ||
-          (r.resolution?.decision === 'PRONUNCIATION' &&
-            r.sourceRevision === session?.revision - 1 &&
-            JSON.stringify(r.ambiguousTerms??[])===JSON.stringify(result.warnings.slice(1))) ||
-          r.resolution?.decision === 'REJECT' ||
-          r.resolution?.decision === 'APPROVE'),
-    );
-    const old =
-      previous ?? (await this.store.get<ReviewRequest>('reviews', key));
-    if (old) return old;
-    const type =
-      result.reviewChoice?.type ??
-      (result.warnings.includes('PRONUNCIATION_REVIEW_REQUIRED')
-        ? 'PRONUNCIATION'
-        : 'VIDEO_REVIEW');
-    const selected =
-      session?.items.filter(
-        (item) =>
-          item.selected && item.sourceReference.entityType === 'COMMENT',
-      ) ?? [];
+    const session = result.sessionId ? await this.studio.load(result.sessionId) : null;
+    const revision = session?.revision ?? null;
+    const reason = result.warnings[0]?.split(':')[0].slice(0, 90);
+    const type = result.reviewChoice?.type ??
+      (result.warnings.includes('PRONUNCIATION_REVIEW_REQUIRED') ? 'PRONUNCIATION' : 'VIDEO_REVIEW');
+    const terms = type === 'PRONUNCIATION' ? result.warnings.slice(1) : undefined;
+    const selected = session?.items.filter(item => item.selected && item.sourceReference.entityType === 'COMMENT') ?? [];
+    const options = (result.reviewChoice?.options ??
+      selected.map(item => ({ sourceId: sourceId(item), preview: item.displayText.slice(0, 280) })))
+      .map(({ sourceId, preview }, i) => ({ number: i + 1, sourceId, preview }));
+    const all = await this.store.list<ReviewRequest>('reviews');
+    const related = all.filter(review => this.matchesDraft(review, batch, result));
+    const termKey = (values: string[] = []) => JSON.stringify([...new Set(values)].sort());
+    const sameContent = (review: ReviewRequest) => review.batchId === batch.id &&
+      review.candidateUrl === result.sourceUrl && review.type === type && review.reason === reason &&
+      termKey(review.ambiguousTerms) === termKey(terms) &&
+      JSON.stringify(review.options.map(option => [option.number, option.sourceId, option.preview])) ===
+        JSON.stringify(options.map(option => [option.number, option.sourceId, option.preview]));
+    const matching = related.filter(sameContent);
+    const resolved = related.find(review => review.status === 'RESOLVED' &&
+      ((review.batchId === batch.id && review.candidateUrl === result.sourceUrl &&
+        review.reason === reason && review.resolution?.decision === 'REJECT') ||
+      (sameContent(review) && ((['SELECT', 'APPROVE'].includes(review.resolution?.decision) && review.sourceRevision === revision) ||
+        (review.resolution?.decision === 'PRONUNCIATION' && revision !== null && review.sourceRevision === revision - 1)))));
+    const current = resolved ?? matching.find(review => review.sourceRevision === revision && review.status === 'OPEN' &&
+      (!review.expiresAt || Date.parse(review.expiresAt) > Date.now()));
+    if (current) {
+      await this.cancelOpen(related, 'SUPERSEDED', current.id);
+      return current;
+    }
+    // Generate a new identity even if an earlier, now cancelled snapshot had
+    // the same inputs. An old optimistic revision must never become usable again.
+    const snapshot = automationKey('review-obligation', batch.id, result.sourceUrl, revision, type, reason, termKey(terms), options);
+    const superseded = new Set(related.filter(review => review.status === 'OPEN').map(review => review.id));
+    const videos = Number.isFinite(maxOpenExceptions) ? await this.store.list<ProducedVideo>('videos') : [];
+    const otherReviews = all.filter(review => !superseded.has(review.id));
+    let hasCapacity = countOpenExceptionReviews(otherReviews, videos) < maxOpenExceptions;
+    if (!hasCapacity) {
+      // Another draft can be reconciled later in this tick. A review whose
+      // source revision is already stale cannot reserve an actionable slot.
+      const revisions = new Map<string, number>();
+      for (const review of otherReviews) {
+        if (review.status === 'OPEN' && !review.videoId && review.sessionId && !revisions.has(review.sessionId))
+          revisions.set(review.sessionId, (await this.studio.load(review.sessionId)).revision);
+      }
+      hasCapacity = countOpenExceptionReviews(otherReviews.filter(review =>
+        !revisions.has(review.sessionId) || revisions.get(review.sessionId) === review.sourceRevision), videos) < maxOpenExceptions;
+    }
+    const key = automationKey(snapshot, matching.filter(review => review.sourceRevision === revision).length);
+    await this.cancelOpen(related, 'SUPERSEDED', hasCapacity ? key : null);
+    if (!hasCapacity) return undefined;
     const review: ReviewRequest = {
       schemaVersion: 'automation-review/1',
-      id: key,
-      shortId: key.slice(0, 12),
-      revision: 1,
-      type,
-      batchId: batch.id,
-      sessionId: result.sessionId,
-      sourceRevision: session?.revision ?? null,
-      candidateUrl: result.sourceUrl,
-      evaluationVersion: result.editorial?.version,
-      options: (
-        result.reviewChoice?.options ??
-        selected.map((item) => ({
-          sourceId: sourceId(item),
-          preview: item.displayText.slice(0, 280),
-        }))
-      ).map((option, i) => ({ ...option, number: i + 1 })),
-      status: 'OPEN',
-      createdAt: new Date().toISOString(),
-      expiresAt: null,
-      reason: result.warnings[0]?.split(':')[0].slice(0, 90),
-      ...(type === 'PRONUNCIATION'
-        ? { ambiguousTerms: result.warnings.slice(1) }
-        : {}),
+      id: key, shortId: key.slice(0, 12), revision: 1, type, batchId: batch.id,
+      sessionId: result.sessionId, sourceRevision: revision, candidateUrl: result.sourceUrl,
+      evaluationVersion: result.editorial?.version, options, status: 'OPEN',
+      createdAt: new Date().toISOString(), expiresAt: null, reason,
+      ...(terms ? { ambiguousTerms: terms } : {}),
     };
     await this.store.put('reviews', key, review);
     return review;

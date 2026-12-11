@@ -14,6 +14,7 @@ import { AutomationStore, automationKey } from './automation.store';
 import {
   AutomationReviewService,
   automationRequestId,
+  countOpenExceptionReviews,
   sourceId,
 } from './automation-review.service';
 import {
@@ -373,6 +374,7 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
     const day = await this.store.day(saved?.dispatch?.dayKey??policy.pilotWindow?.dayKey??window.dayKey, new Date().toISOString());
     const { newVideos, waiting, attempts, discoveryAttempts, rerenders, aiRequests } =
       productionUsage(day);
+    const capacity = await this.capacity(policy, newVideos);
     return {
       policy,
       window,
@@ -383,8 +385,19 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
       ),
       active: this.pipeline.hasActiveAuto(),
       blocker: this.blocker,
-      usage: { newVideos, waiting, attempts, discoveryAttempts, discoveryLimit:DISCOVERY_BATCH_LIMIT, rerenders, aiRequests },
+      capacity,
+      usage: { newVideos, waiting, attempts, discoveryAttempts, discoveryLimit:DISCOVERY_BATCH_LIMIT, rerenders, aiRequests,
+        deferredExceptionReviews: day.reservations.filter(row=>row.error==='EXCEPTION_REVIEW_CAPACITY').length },
       discoveryPlan: policy.topics.map(topic=>({topic,keywords:autonomousProductRequest({topic},topic).keywords})),
+    };
+  }
+  private async capacity(policy: AutomationPolicy, completedToday: number) {
+    const videos = await this.videos();
+    const reviews = await this.reviews();
+    return {
+      videoSlots: Math.max(0, policy.maxPendingVideos - videos.filter(video => video.reviewStatus !== 'REJECTED').length),
+      exceptionReviewSlots: Math.max(0, policy.maxPendingReviews - countOpenExceptionReviews(reviews, videos)),
+      remainingDailyVideos: Math.max(0, policy.dailyVideoLimit - completedToday),
     };
   }
   async report() {
@@ -602,14 +615,6 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
       }
       if (slot.batchId !== batch.id) throw Error('AUTOMATION_BATCH_MISMATCH');
       for (const row of batch.results) {
-        if(editorialBatch&&row.editorialRecovery&&['RENDER_CHECKED','REJECTED'].includes(row.editorialRecovery.outcome)){
-          const previous=await this.store.get<ReviewRequest>('reviews',row.editorialRecovery.reviewId);
-          if(previous?.status==='OPEN'){
-            const requestId=automationKey('machine-editorial-review',previous.id,row.editorialRecovery.version);
-            await this.store.put('reviews',previous.id,{...previous,status:'RESOLVED',revision:previous.revision+1,
-              resolution:{requestId,digest:requestId,decision:'AUTO_EDITORIAL_RECHECK'}});
-          }
-        }
         const candidate = canonicalPost(row.sourceUrl)?.id;
         if (!candidate) continue;
         const id = automationKey('candidate', slot.id, candidate);
@@ -623,12 +628,14 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
         let review: ReviewRequest;
         if (status === 'COMPLETED') {
           const video = await this.saveVideo(batch, row);
+          await this.review.closeDraftReviews(batch, row);
           review = await this.review.park(batch, row, video);
         } else if (status === 'WAITING_HUMAN') {
-          review = await this.review.park(batch, row);
-          const canResume=canRun && productionUsage(day).newVideos < (editorialBatch?Math.min(3,policy.dailyVideoLimit):policy.dailyVideoLimit) &&
+          review = await this.review.park(batch, row, undefined, policy.maxPendingReviews);
+          const canResume=canRun && !!review && productionUsage(day).newVideos < (editorialBatch?Math.min(3,policy.dailyVideoLimit):policy.dailyVideoLimit) &&
+            (await this.videos()).filter(video=>video.reviewStatus!=='REJECTED').length < policy.maxPendingVideos &&
             !this.pipeline.hasActiveAuto() && !this.studio.hasHeavyWorker();
-          const newReading=editorialBatch&&this.savedHumanReading(review,batch.id,row);
+          const newReading=editorialBatch&&review&&this.savedHumanReading(review,batch.id,row);
           if(editorialBatch&&canResume&&review.type==='PRONUNCIATION'&&
             (review.status==='OPEN'&&!row.editorialRecovery ||
               newReading&&(await this.studio.load(row.sessionId)).revision===review.sourceRevision+1)){
@@ -644,11 +651,8 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
               aiBatchLimit,reviewId:review.id,...(newReading?{humanRequestId:review.resolution.requestId}:{})});
           } else if(!editorialBatch&&canResume&&review.status==='OPEN'&&await this.review.recheckPronunciation(review)){
             await this.pipeline.resumeReviewed(batch.id,row.sourceUrl,false);
-            review.status='RESOLVED';
-            review.revision++;
-            const requestId=automationKey('pronunciation-policy-recheck',review.id,review.sourceRevision);
-            review.resolution={requestId,digest:requestId,decision:'AUTO_POLICY_RECHECK'};
-            await this.store.put('reviews',review.id,review);
+            await this.review.closeDraftReviews(batch, row);
+            review.status='CANCELLED';
           } else if (
             !editorialBatch && canResume && review.status === 'RESOLVED' &&
             ['APPROVE','SELECT','PRONUNCIATION'].includes(review.resolution?.decision)
@@ -673,7 +677,7 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
                   : undefined,
               );
           }
-        }
+        } else if (row.sessionId) await this.review.closeDraftReviews(batch, row);
         if (review?.status === 'OPEN')
           notices.push({
             id: review.id,
@@ -695,6 +699,7 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
           createdAt: old?.createdAt ?? slot.createdAt,
           finishedAt: batch.completedAt,
           aiLedgerIds: row.aiLedgerIds,
+          ...(status === 'WAITING_HUMAN' && !review ? { error: 'EXCEPTION_REVIEW_CAPACITY' } : {}),
           ...(slot.dispatch?.recovery?.cacheOnly
             ? { cachedRecovery: true }
             : {}),
@@ -869,7 +874,8 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
           !row.collectionId ||
           day.reservations.some(
             (slot) =>
-              slot.dispatch?.recovery?.collectionId === row.collectionId,
+              slot.dispatch?.recovery?.collectionId === row.collectionId ||
+              slot.candidateKey === key && slot.error === 'EXCEPTION_REVIEW_CAPACITY',
           )
         )
           continue;
@@ -1030,16 +1036,8 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
         this.blocker = 'SOURCE_COOLDOWN';
         return;
       }
-      const videos = (await this.videos()).filter(
-        (v) => v.reviewStatus !== 'REJECTED',
-      );
-      const reviews = (await this.reviews()).filter((r) => r.status === 'OPEN');
-      const capacity = Math.min(
-        3,
-        policy.dailyVideoLimit - usage.newVideos,
-        policy.maxPendingVideos - videos.length,
-        policy.maxPendingReviews - reviews.length,
-      );
+      const slots = await this.capacity(policy, usage.newVideos);
+      const capacity = Math.min(3, slots.remainingDailyVideos, slots.videoSlots);
       const attempts = Math.min(10, policy.dailyAttemptLimit - usage.attempts);
       const aiLimit = policy.dailyAiRequestLimit - usage.aiRequests;
       if (usage.newVideos >= policy.dailyVideoLimit) {
@@ -1088,7 +1086,7 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
             attempts: saved ? 1 : attempts,
             ...(saved ? { recovery: saved.recovery } : { discoveryKeyword: discovery.keyword }),
             aiLimit: saved?.recovery.cacheOnly ? 0 : aiLimit,
-            reviewSlots: policy.maxPendingReviews - reviews.length,
+            reviewSlots: slots.exceptionReviewSlots,
             preset: policy.renderPreset,
             reviewBeforeRender:
               policy.approvalPolicy === 'REVIEW_BEFORE_RENDER',

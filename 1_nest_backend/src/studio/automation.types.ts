@@ -147,6 +147,12 @@ export interface ReviewRequest {
       spans: Array<{start:number;end:number}>;
     }>;
   };
+  lifecycle?: {
+    source: 'MACHINE_RECONCILIATION';
+    reason: 'SUPERSEDED' | 'OBLIGATION_CLOSED';
+    at: string;
+    replacementReviewId: string | null;
+  };
 }
 export interface ProducedVideoVersion {
   evaluationVersion?: string;
