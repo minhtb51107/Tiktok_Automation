@@ -287,7 +287,7 @@ describe('Vietnamese TTS Normalization Engine V3 — offline regression (115+ ca
     expect(record.normalizationVersion).toContain('vi-speech-norm/3');
     expect(record.normalizationVersion).toContain('vi-social-speech/3');
     expect(record.normalizationVersion).toContain('vi-speech-policy/3');
-    expect(record.normalizationVersion).toContain('vi-numbers-2');
+    expect(record.normalizationVersion).toContain('vi-numbers-3');
     for (const ch of record.normalizationChanges) {
       expect(item.spokenText.slice(ch.start, ch.end)).toBe(ch.before);
       expect(ch.ruleId).toMatch(/^(ABBR|PRON|NUM|CTX|TEEN|PHRASE|TYPO|PLACE|SYM|OVERRIDE)-/);

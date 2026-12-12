@@ -5,7 +5,7 @@ import { offlineNormalize } from './offline-normalization';
 import { cleanSourceProjection } from './source-quality';
 import { isPlaceholderAvatarUrl } from './source-images';
 import { prepareTtsInput } from './speech-normalizer';
-import { draftPronunciation } from './draft-pronunciation';
+import { draftPronunciation, draftSpeechEligibility } from './draft-pronunciation';
 import type { StudioSession, StudioItem } from './studio.contracts';
 import type { VideoPreviewProps } from '../video-pipeline/contracts';
 
@@ -110,7 +110,9 @@ export function assertRenderable(session: StudioSession, props: VideoPreviewProp
     if (!norm || norm.ttsInputHash !== prepareTtsInput(item.spokenText, item.pronunciationOverrides).ttsInputHash)
       failures.push('NORMALIZATION_REQUIRED:' + item.id);
     const pronunciation=draftPronunciation(item.spokenText,item.pronunciationOverrides);
-    if (pronunciation.material.length||(!allowDraftAdvisories&&pronunciation.advisory.length))
+    if (allowDraftAdvisories
+      ? !draftSpeechEligibility(item.spokenText,item.pronunciationOverrides).eligible
+      : pronunciation.material.length||pronunciation.advisory.length||pronunciation.input.warnings.length)
       failures.push('PRONUNCIATION_REVIEW_REQUIRED:' + item.id);
   }
   if (failures.length) throw new BadRequestException(failures.join('; '));

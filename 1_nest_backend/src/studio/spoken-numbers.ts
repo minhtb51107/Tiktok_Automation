@@ -7,7 +7,7 @@
  * same characters, and protected/claimed spans are excluded from both rewriting and
  * uncertain-number warnings.
  */
-export const NUMBER_READING_VERSION = 'vi-numbers-2';
+export const NUMBER_READING_VERSION = 'vi-numbers-3';
 export interface TextEdit {
   start: number;
   end: number;
@@ -538,6 +538,14 @@ export function numberEdits(
   );
   // 20. A plus sign directly before a number
   scan(/(?<![\p{L}\p{N}])\+(?=\d)/gu, 'PLUS', () => 'cộng ');
+  // Identifier spelling follows the glyphs. Financial and unit rules above
+  // take precedence; mixed quantities and punctuation remain reviewable.
+  const letters = Object.fromEntries(Array.from('ABCDEFGHIJKLMNOPQRSTUVWXYZ')
+    .map((letter, index) => [letter, ['a','bê','xê','đê','e','ép','giê','hát','i','giây','ca','eo','em','en','ô','pê','quy','e rờ','ét','tê','u','vê','vê kép','ích','i dài','dét'][index]]));
+  scan(/(?<![\p{L}\p{N}/.,-])(?:\d{1,2}(?:D|[A-Z]{2,5})|[A-Z]{2,5}\d{1,4})(?![\p{L}\p{N}]|[.,/-]\d)/gu, 'ALPHANUMERIC_IDENTIFIER', (m) => {
+    if (/^\d+(?:KG|MG|KM|CM|MM|ML|KW|MW|GB|MB|TB|KB|DB|HZ|MS|NS|PS|HR|MIN|RPM|VND|USD|EUR|AM|PM)$/u.test(m[0])) return null;
+    return [...m[0]].map(char => letters[char] ?? digits[Number(char)]).join(' ');
+  });
   // Uncertain forms are reported rather than guessed. Claimed (protected/dictionary)
   // spans are masked out so URLs, @handles and tokens like `in4` never emit warnings.
   const maskedForCheck = applyEdits(text, [

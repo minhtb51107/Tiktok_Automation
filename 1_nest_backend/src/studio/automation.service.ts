@@ -320,9 +320,16 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
         const reviews=await this.reviews();
         const day=days.find(day=>day.dayKey===saved?.dispatch?.dayKey&&day.reservations.some(slot=>slot.batchId===editorialBatch&&slot.dispatch));
         const retrySession=process.env.STUDIO_AUTOMATION_EDITORIAL_TTS_SESSION;
+        const speechSession=process.env.STUDIO_AUTOMATION_DRAFT_SPEECH_SESSION;
+        const budget=!!day&&productionUsage(day).newVideos<Math.min(3,policy.dailyVideoLimit)&&
+          (await this.videos()).filter(video=>video.reviewStatus!=='REJECTED').length<policy.maxPendingVideos;
         const allowed=saved&&day&&(retrySession?
           productionUsage(day).newVideos<Math.min(3,policy.dailyVideoLimit)&&
           (!!this.pipeline.savedEditorialTtsCandidate(saved)||saved.ttsWait?.sessionId===retrySession&&saved.ttsWait.status==='WAITING'):
+          speechSession?budget&&saved.results.some(row=>row.sessionId===speechSession&&
+            (row.editorialRecovery?.outcome==='QUEUED'&&row.editorialRecovery.speechRecovery||
+              this.pipeline.savedSpeechRecoveryCandidate(saved,row)))&&
+            !reviews.some(review=>review.sessionId===speechSession&&review.resolution?.decision==='REJECT'):
           saved.results.some(row=>row.editorialRecovery?.outcome==='QUEUED'||
             (row.status==='WAITING_HUMAN'&&row.warnings[0]==='PRONUNCIATION_REVIEW_REQUIRED'&&
               (!row.editorialRecovery||reviews.some(review=>this.savedHumanReading(review,editorialBatch,row))))));
@@ -615,6 +622,15 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
       }
       if (slot.batchId !== batch.id) throw Error('AUTOMATION_BATCH_MISMATCH');
       for (const row of batch.results) {
+        const speechMode=editorialBatch&&process.env.STUDIO_AUTOMATION_DRAFT_SPEECH_SESSION;
+        if(speechMode&&canRun&&this.pipeline.savedSpeechRecoveryCandidate(batch,row)&&
+          !this.pipeline.hasActiveAuto()&&!this.studio.hasHeavyWorker()&&
+          productionUsage(day).newVideos<Math.min(3,policy.dailyVideoLimit)&&
+          (await this.videos()).filter(video=>video.reviewStatus!=='REJECTED').length<policy.maxPendingVideos&&
+          !(await this.reviews()).some(review=>review.sessionId===row.sessionId&&review.resolution?.decision==='REJECT')){
+          await this.pipeline.resumeReviewed(batch.id,row.sourceUrl,false,undefined,{aiBatchLimit:0,reviewId:null,speechRecovery:true});
+          continue;
+        }
         const candidate = canonicalPost(row.sourceUrl)?.id;
         if (!candidate) continue;
         const id = automationKey('candidate', slot.id, candidate);
@@ -636,7 +652,7 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
             (await this.videos()).filter(video=>video.reviewStatus!=='REJECTED').length < policy.maxPendingVideos &&
             !this.pipeline.hasActiveAuto() && !this.studio.hasHeavyWorker();
           const newReading=editorialBatch&&review&&this.savedHumanReading(review,batch.id,row);
-          if(editorialBatch&&canResume&&review.type==='PRONUNCIATION'&&
+          if(editorialBatch&&!speechMode&&canResume&&review.type==='PRONUNCIATION'&&
             (review.status==='OPEN'&&!row.editorialRecovery ||
               newReading&&(await this.studio.load(row.sessionId)).revision===review.sourceRevision+1)){
             // Original ledger limits remain authoritative. Account for other

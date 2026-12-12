@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { evidenceSegments, parseAiJson } from '../data-engine/ai-evidence';
 import { canonicalPost } from '../data-engine/conversation-identity';
 import { occurrenceOverrideKey, prepareTtsInput } from './speech-normalizer';
+import { NUMBER_READING_VERSION } from './spoken-numbers';
 import type { StudioItem } from './studio.contracts';
 
 export const DRAFT_PRONUNCIATION_VERSION = 'pronunciation-resolution/2';
@@ -25,15 +26,31 @@ export function draftPronunciation(text:string, overrides?:Record<string,string>
   return {input,advisory,material:[...input.ambiguousTerms.filter(term=>!advisory.includes(term)),...explicitUnknown]};
 }
 
+export function draftSpeechEligibility(text:string, overrides?:Record<string,string>) {
+  const {input,advisory,material}=draftPronunciation(text,overrides);
+  const literal=material.filter(({term,start,end,reason})=>{
+    if(/conflict|explicit_definition/iu.test(reason))return false;
+    const before=input.inputText.slice(Math.max(0,start-35),start);
+    const after=input.inputText.slice(end,end+45);
+    if(/^cv$/iu.test(term)&&/(?:gửi|nộp|sửa|sàng lọc|viết|làm|đọc|nộp lại)\s+(?:(?:cái|bản|thêm)\s+)?$/iu.test(before))return true;
+    if(/^[tbce]$/iu.test(term)&&(/^\s*[,.:!?]?(?:\s|$)/u.test(after)))return true;
+    if(/^[A-Z][bcdfghjklmnpqrstvwxyz]$/u.test(term)&&/(?:^|\s)(?:có|thiếu|cần)\s*$/iu.test(before))return true;
+    return /^[A-Z]{2,6}$/u.test(term)&&!/(?:^|\s)(?:giá|mức|đơn vị|số tiền)\s+$/iu.test(before);
+  });
+  const blockers=material.filter(term=>!literal.includes(term));
+  return {input,advisory,literal,material:blockers,eligible:input.valid&&!input.warnings.length&&!blockers.length};
+}
+
 const hash=(text:string)=>createHash('sha256').update(text).digest('hex');
 type SourceItem=Pick<StudioItem,'id'|'sourceReference'|'spokenText'|'originalText'|'pronunciationOverrides'> &
   Partial<Pick<StudioItem,'sourceUrl'>>;
-export function groupedPronunciationTargets(items: SourceItem[]) {
+export function groupedPronunciationTargets(items: SourceItem[], legacyNumbers=false) {
   return items.flatMap(item=>{
     const {input,material,advisory}=draftPronunciation(item.spokenText,item.pronunciationOverrides);
     const originalText=item.originalText??input.inputText;
     const sourceId=canonicalPost(item.sourceUrl)?.id??item.sourceReference?.entityId??item.id;
-    const inputHash=hash(JSON.stringify([DRAFT_PRONUNCIATION_VERSION,sourceId,originalText,input.inputText,input.normalizationVersion]));
+    const normVersion=legacyNumbers?input.normalizationVersion.replace(NUMBER_READING_VERSION,'vi-numbers-2'):input.normalizationVersion;
+    const inputHash=hash(JSON.stringify([DRAFT_PRONUNCIATION_VERSION,sourceId,originalText,input.inputText,normVersion]));
     const segments=evidenceSegments(input.inputText);
     return [
       ...material.map(term=>({...term,material:true})),
@@ -44,7 +61,7 @@ export function groupedPronunciationTargets(items: SourceItem[]) {
       // position without asking the model to repeat several long digests.
       const ref=hash(JSON.stringify([item.id,sourceId,occurrenceId,term,start,end,inputHash])).slice(0,24);
       return {ref,itemId:item.id,sourceId,occurrenceId,term,start,end,inputHash,material,
-        normalizationVersion:input.normalizationVersion,originalText,text:input.inputText,segments};
+        normalizationVersion:normVersion,originalText,text:input.inputText,segments};
     });
   });
 }
@@ -64,48 +81,69 @@ function supportedReading(term:string,reading:string) {
   if(short==='vs'&&words.join(' ')==='voi')return true;
   return words.map(word=>word[0]).join('')===short||words.join('').startsWith(short);
 }
+function supportedContext(target:Target,reading:string,evidenceIds:string[]) {
+  if(latin(target.term)!=='kn')return true;
+  const evidence=target.segments.filter(segment=>evidenceIds.includes(segment.id))
+    .map(segment=>segment.text.toLocaleLowerCase('vi')).join(' ');
+  // The initials alone cannot distinguish experience from a skill.
+  return latin(reading)==='kinh nghiem'&&/(?:kinh nghiệm|số năm|từng làm|đã làm|năm làm việc)/u.test(evidence)||
+    latin(reading)==='ky nang'&&/(?:k[ỹĩ] năng|luyện tập|rèn luyện|rèn kỹ)/u.test(evidence);
+}
 
-export function validateGroupedPronunciation(raw:string,targets:Target[]):MachinePronunciationReading[] {
+export function validateGroupedPronunciation(raw:string,targets:Target[]) {
   let value:any;
   try{value=parseAiJson(raw);}catch{throw Error('AI_PRONUNCIATION_MALFORMED_JSON');}
   if(!value||Object.keys(value).sort().join(',')!=='resolutions,schemaVersion'||
-    value.schemaVersion!==DRAFT_PRONUNCIATION_VERSION||!Array.isArray(value.resolutions)||
-    value.resolutions.length>Math.min(6,targets.length))
+    value.schemaVersion!==DRAFT_PRONUNCIATION_VERSION||!Array.isArray(value.resolutions)||value.resolutions.length>6)
     throw Error('AI_PRONUNCIATION_SCHEMA_INVALID');
-  const seen=new Set<string>();
   const byRef=new Map(targets.map(target=>[target.ref,target]));
   if(byRef.size!==targets.length)throw Error('AI_PRONUNCIATION_EVIDENCE_UNVERIFIED');
-  return value.resolutions.map(row=>{
+  const accepted:MachinePronunciationReading[]=[];
+  const rejected:Array<{occurrenceId:string|null;reason:string}>=[];
+  for(const row of value.resolutions){
+    const target=byRef.get(row?.ref);
+    const reject=(reason:string)=>rejected.push({occurrenceId:target?.occurrenceId??null,reason});
+    if(target&&value.resolutions.filter(other=>other?.ref===row.ref).length>1){reject('DUPLICATE_OCCURRENCE');continue;}
     if(!row||Object.keys(row).sort().join(',')!=='decision,evidenceIds,reading,ref,term'||
       !['EXPAND','KEEP_REGISTER','REVIEW'].includes(row.decision)||!Array.isArray(row.evidenceIds)||!row.evidenceIds.length||
-      row.evidenceIds.length>3||new Set(row.evidenceIds).size!==row.evidenceIds.length)
-      throw Error('AI_PRONUNCIATION_SCHEMA_INVALID');
-    const target=byRef.get(row.ref);
-    if(!target||seen.has(target.occurrenceId)||row.term!==target.term||
-      !row.evidenceIds.every(id=>target.segments.some(segment=>segment.id===id))||!target.segments.some(segment=>
-        segment.start<=target.start&&segment.end>=target.end&&row.evidenceIds.includes(segment.id)))
-      throw Error('AI_PRONUNCIATION_EVIDENCE_UNVERIFIED');
+      row.evidenceIds.length>3||new Set(row.evidenceIds).size!==row.evidenceIds.length){reject('DECISION_SCHEMA_INVALID');continue;}
+    if(!target||row.term!==target.term||!row.evidenceIds.every(id=>target.segments.some(segment=>segment.id===id))||
+      !target.segments.some(segment=>segment.start<=target.start&&segment.end>=target.end&&row.evidenceIds.includes(segment.id))){
+      reject('EVIDENCE_UNVERIFIED');continue;
+    }
     const {itemId,sourceId,occurrenceId,term,start,end,inputHash,normalizationVersion}=target;
-    if(row.decision==='EXPAND'&&(typeof row.reading!=='string'||!supportedReading(term,row.reading))||
+    if(row.decision==='EXPAND'&&(typeof row.reading!=='string'||!supportedReading(term,row.reading)||
+          !supportedContext(target,row.reading,row.evidenceIds)||
+          latin(row.reading)===latin(term)||/^(?:đcm|đm|đmm|đcđ|cmn|clm)$/iu.test(term))||
       row.decision==='KEEP_REGISTER'&&(row.reading!==term||!(/^[tbce]$/iu.test(term)||term==='CV'))||
-      row.decision==='REVIEW'&&row.reading!==null)
-      throw Error('AI_PRONUNCIATION_EVIDENCE_UNVERIFIED');
-    seen.add(occurrenceId);
-    return {itemId,sourceId,occurrenceId,term,start,end,inputHash,normalizationVersion,
+      row.decision==='REVIEW'&&row.reading!==null){reject('READING_UNSUPPORTED');continue;}
+    if(row.decision!=='REVIEW')accepted.push({itemId,sourceId,occurrenceId,term,start,end,inputHash,normalizationVersion,
       reading:row.reading,decision:row.decision,evidenceIds:row.evidenceIds,
-      provenance:'MACHINE_INFERRED_CONTEXT',policyVersion:DRAFT_PRONUNCIATION_VERSION};
-  });
+      provenance:'MACHINE_INFERRED_CONTEXT',policyVersion:DRAFT_PRONUNCIATION_VERSION});
+  }
+  const resolved=new Set(accepted.map(reading=>reading.occurrenceId));
+  return {accepted,rejected,unresolved:targets.filter(target=>!resolved.has(target.occurrenceId)).map(target=>target.occurrenceId)};
+}
+
+export function replayGroupedPronunciation(raw:string,items:SourceItem[]) {
+  const old=groupedPronunciationTargets(items,true);
+  const current=new Map(groupedPronunciationTargets(items).map(target=>[target.occurrenceId,target]));
+  const result=validateGroupedPronunciation(raw,old);
+  return {...result,accepted:result.accepted.flatMap(reading=>{
+    const target=current.get(reading.occurrenceId);
+    return target?[{...reading,inputHash:target.inputHash,normalizationVersion:target.normalizationVersion}]:[];
+  })};
 }
 
 export function scopedMachineOverrides(item:SourceItem,readings:MachinePronunciationReading[]) {
   const targets=groupedPronunciationTargets([item]);
-  const overrides:Record<string,string>={...item.pronunciationOverrides};
+  let overrides:Record<string,string>={...item.pronunciationOverrides};
   for(const reading of readings){
     const target=targets.find(row=>row.occurrenceId===reading.occurrenceId&&row.inputHash===reading.inputHash&&
       row.sourceId===reading.sourceId&&row.term===reading.term);
     if(!target||reading.policyVersion!==DRAFT_PRONUNCIATION_VERSION||reading.decision==='REVIEW')continue;
-    overrides[occurrenceOverrideKey(target.text,target.start)]=reading.reading;
+    const next={...overrides,[occurrenceOverrideKey(target.text,target.start)]:reading.reading};
+    if(prepareTtsInput(item.spokenText,next).valid)overrides=next;
   }
-  const projected=prepareTtsInput(item.spokenText,overrides);
-  return projected.valid ? overrides : {...item.pronunciationOverrides};
+  return overrides;
 }

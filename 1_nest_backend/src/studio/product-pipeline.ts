@@ -25,7 +25,8 @@ import { assertRenderable, currentNarration, sourceBlockers } from './production
 import { validateDraftArtifact } from './production-artifact';
 import { snapshotHash } from './render-policy';
 import { canonicalPost } from '../data-engine/conversation-identity';
-import { draftPronunciation, groupedPronunciationTargets, scopedMachineOverrides,
+import { AiInferenceLedger } from '../data-engine/ai-provider';
+import { draftSpeechEligibility, groupedPronunciationTargets, scopedMachineOverrides, replayGroupedPronunciation,
   validateGroupedPronunciation, GROUPED_PRONUNCIATION_PROMPT, DRAFT_PRONUNCIATION_VERSION, type MachinePronunciationReading } from './draft-pronunciation';
 import { DEEP_CONVERSATION_BUDGET } from '../data-engine/conversation-public';
 
@@ -121,10 +122,13 @@ export interface AutonomousVideoResult {
   timelineSeconds: number | null;
   voiceFailure?: TtsFailureEvidence;
   editorialRecovery?: {version:string;originalSourceIds:string[];rejected:Array<{sourceId:string;reason:string}>;
-    outcome:'QUEUED'|'RENDER_CHECKED'|'REVIEW_REQUIRED'|'REJECTED'|'FAILED';aiBatchLimit:number;reviewId:string;humanRequestId?:string};
+    outcome:'QUEUED'|'RENDER_CHECKED'|'REVIEW_REQUIRED'|'REJECTED'|'FAILED';aiBatchLimit:number;reviewId:string|null;humanRequestId?:string;speechRecovery?:true};
   pronunciation?: {policyVersion:string; protocolAttempts?: Array<{
-      version:typeof DRAFT_PRONUNCIATION_VERSION; inputHash:string;ledgerId?:string;status:'RESERVED'|'VALIDATED'|'EMPTY'|'FAILED';
-      model?:string;error?:string;readings?:MachinePronunciationReading[] }>; advisories?:Array<{itemId:string;term:string}>;
+      version:typeof DRAFT_PRONUNCIATION_VERSION; inputHash:string;ledgerId?:string;status:'RESERVED'|'VALIDATED'|'PARTIAL'|'EMPTY'|'FAILED';
+      model?:string;error?:string;readings?:MachinePronunciationReading[];rejected?:ReturnType<typeof validateGroupedPronunciation>['rejected'];unresolved?:string[] }>;
+    advisories?:Array<{itemId:string;term:string}>;
+    literalFallbacks?:Array<{itemId:string;term:string;start:number;end:number;inputHash:string;provenance:'DRAFT_LITERAL'}>;
+    historicalReplay?: {ledgerId:string;validation?:ReturnType<typeof replayGroupedPronunciation>;error?:string};
     fallback?:{inputHash:string; ledgerId?:string; status:'RESERVED'|'VALIDATED'|'FAILED';
       model?:string;error?:string;readings?:MachinePronunciationReading[]} };
   audioExecution?: Array<{itemId:string;assetId:string;durationMs:number;outcome:'REUSED'|'GENERATED'|'CACHE_HIT';
@@ -722,20 +726,27 @@ export class ProductPipelineService {
       }
     });
   }
-  resumeReviewed(id:string,sourceUrl:string,approved:boolean,choice?:AutonomousVideoResult['reviewedChoice'],editorialAuthorization?:{aiBatchLimit:number;reviewId:string;humanRequestId?:string}) {
+  savedSpeechRecoveryCandidate(batch:AutonomousProductBatch,row:AutonomousVideoResult) {
+    const session=process.env.STUDIO_AUTOMATION_DRAFT_SPEECH_SESSION;
+    return !!session&&process.env.STUDIO_AUTOMATION_EDITORIAL_RESUME_BATCH===batch.id&&row.sessionId===session&&
+      !row.renderJobId&&!!row.collectionId&&!!row.assessmentId&&row.checkpoint==='DRAFT'&&!row.editorialRecovery&&
+      (row.status==='WAITING_HUMAN'&&row.warnings[0]==='PRONUNCIATION_REVIEW_REQUIRED'||
+       row.status==='TTS_FAILED'&&row.warnings.some(warning=>warning.startsWith('REVIEW_NUMBER_CONTEXT:')));
+  }
+  resumeReviewed(id:string,sourceUrl:string,approved:boolean,choice?:AutonomousVideoResult['reviewedChoice'],editorialAuthorization?:{aiBatchLimit:number;reviewId:string|null;humanRequestId?:string;speechRecovery?:true}) {
     return this.serializeAuto(async()=>{
       const editorialResume=editorialAuthorization!==undefined&&process.env.STUDIO_AUTOMATION_EDITORIAL_RESUME_BATCH===id;
       if((!this.productionLiveAuthorized()&&!editorialResume)||this.hasActiveAuto()||this.studio.hasHeavyWorker())
         throw new ConflictException('RESOURCE_BLOCKED');
       const batch=await this.getAuto(id);
-      const row=batch.results.find(x=>x.sourceUrl===sourceUrl&&x.status==='WAITING_HUMAN');
+      const row=batch.results.find(x=>x.sourceUrl===sourceUrl&&(editorialAuthorization?.speechRecovery?this.savedSpeechRecoveryCandidate(batch,x):x.status==='WAITING_HUMAN'));
       if(!row)return;
       if(editorialResume){
         const previous=row.editorialRecovery;
         const newHumanReading=previous?.outcome==='REVIEW_REQUIRED'&&editorialAuthorization.humanRequestId&&
           previous.humanRequestId!==editorialAuthorization.humanRequestId;
         if(approved||choice||(previous&&!newHumanReading)||!row.collectionId||!row.assessmentId||!row.sessionId||
-          row.warnings[0]!=='PRONUNCIATION_REVIEW_REQUIRED'||row.renderJobId)
+          (!editorialAuthorization.speechRecovery&&row.warnings[0]!=='PRONUNCIATION_REVIEW_REQUIRED')||row.renderJobId)
           throw new ConflictException('SAVED_EDITORIAL_RECOVERY_INELIGIBLE');
         row.editorialRecovery={version:EVALUATION_VERSION,originalSourceIds:[...row.selectedSourceIds],
           rejected:[],outcome:'QUEUED',...editorialAuthorization};
@@ -1080,6 +1091,16 @@ export class ProductPipelineService {
         .map(item=>({id:item.id,selected:order.has(sourceId(item)),displayText:item.displayText,spokenText:item.spokenText}))});
   }
 
+  savedPronunciationEvidence(row:AutonomousVideoResult,items:StudioSession['items']) {
+    const failed=row.pronunciation?.protocolAttempts?.find(value=>value.status==='FAILED'&&value.ledgerId);
+    if(!failed||!row.aiLedgerIds?.includes(failed.ledgerId))return undefined;
+    const entry=new AiInferenceLedger().events().find(event=>event.ledgerId===failed.ledgerId&&
+      event.status==='VALIDATION_FAILED'&&event.sanitizedModelOutput);
+    if(!entry)return undefined;
+    try{return {ledgerId:entry.ledgerId,validation:replayGroupedPronunciation(entry.sanitizedModelOutput,items)};}
+    catch(error){return {ledgerId:entry.ledgerId,error:(error as Error).message};}
+  }
+
   private async resolveDraftPronunciation(batch:AutonomousProductBatch,row:AutonomousVideoResult,session:StudioSession,deadlineAt=Date.now()+60_000) {
     const items=session.items.filter(item=>item.selected);
     const targets=groupedPronunciationTargets(items);
@@ -1093,7 +1114,11 @@ export class ProductPipelineService {
     let attempt=record.protocolAttempts?.find(value=>value.version===DRAFT_PRONUNCIATION_VERSION);
     const correctLegacy=record.policyVersion==='draft-pronunciation/1'&&record.fallback?.status==='FAILED'&&
       record.fallback.error==='AI_PRONUNCIATION_SCHEMA_INVALID'&&!!row.editorialRecovery;
-    if(!attempt&&targets.length&&targets.length<=24&&targets.reduce((n,row)=>n+row.originalText.length+row.text.length,0)<=12000&&
+    if(row.editorialRecovery?.speechRecovery){
+      record.historicalReplay??=this.savedPronunciationEvidence(row,items);
+      await this.saveAuto(batch);
+    }
+    if(!row.editorialRecovery?.speechRecovery&&!attempt&&targets.length&&targets.length<=24&&targets.reduce((n,row)=>n+row.originalText.length+row.text.length,0)<=12000&&
       (!record.fallback||correctLegacy)&&config?.credential==='present'&&spent()<limit&&Date.now()<deadlineAt&&
       !batch.dispatch?.recovery?.cacheOnly){
       attempt={version:DRAFT_PRONUNCIATION_VERSION,inputHash,status:'RESERVED'};
@@ -1115,9 +1140,14 @@ export class ProductPipelineService {
         });
         attempt.model=response.model;
         output=response.content;
-        attempt.readings=validateGroupedPronunciation(output,targets);
-        attempt.status=attempt.readings.length?'VALIDATED':'EMPTY';
-        provider.recordValidationOutcome?.(response.ledgerId,'VALIDATED');
+        const validation=validateGroupedPronunciation(output,targets);
+        attempt.readings=validation.accepted;
+        attempt.rejected=validation.rejected;
+        attempt.unresolved=validation.unresolved;
+        attempt.status=validation.rejected.length?'PARTIAL':attempt.readings.length?'VALIDATED':'EMPTY';
+        if(validation.rejected.length)
+          provider.recordValidationOutcome?.(response.ledgerId,'VALIDATION_FAILED','AI_PRONUNCIATION_PARTIAL_DECISIONS',output.slice(0,2048));
+        else provider.recordValidationOutcome?.(response.ledgerId,'VALIDATED');
       } catch(error) {
         const code=(error as Error).message;
         if(code==='AUTONOMOUS_CANCELLED') throw error;
@@ -1128,9 +1158,11 @@ export class ProductPipelineService {
       }
       await this.saveAuto(batch);
     }
-    if(attempt?.status!=='VALIDATED')return session;
+    const readings=record.historicalReplay?.validation?.accepted??
+      (['VALIDATED','PARTIAL'].includes(attempt?.status)?attempt.readings??[]:[]);
+    if(!readings.length)return session;
     const patches=items.flatMap(item=>{
-      const overrides=scopedMachineOverrides(item,attempt.readings??[]);
+      const overrides=scopedMachineOverrides(item,readings);
       return JSON.stringify(overrides)===JSON.stringify(item.pronunciationOverrides??{})?[]:[{id:item.id,pronunciationOverrides:overrides}];
     });
     if(!patches.length)return session;
@@ -1163,9 +1195,13 @@ export class ProductPipelineService {
         const resolved=await this.resolveDraftPronunciation(batch,result,current,deadlineAt);
         if(resolved!==current) current=await this.studio.normalizeAutomaticDraft(id,resolved.revision);
         const selectedReadings=current.items.filter(item=>item.selected).map(item=>({
-          itemId:item.id,...draftPronunciation(item.spokenText,item.pronunciationOverrides),
+          itemId:item.id,...draftSpeechEligibility(item.spokenText,item.pronunciationOverrides),
         }));
         const ambiguous=selectedReadings.flatMap(item=>item.material.map(term=>term.term));
+        const unsafe=selectedReadings.flatMap(item=>item.input.warnings);
+        result.pronunciation.literalFallbacks=selectedReadings.flatMap(item=>[...item.literal,...item.advisory].map(({term,start,end})=>
+          ({itemId:item.itemId,term,start,end,inputHash:snapshotHash(item.input.inputText),provenance:'DRAFT_LITERAL' as const})));
+
         result.pronunciation.advisories=selectedReadings.flatMap(item=>item.advisory.map(term=>({itemId:item.itemId,term:term.term})));
         const registerReadings=result.pronunciation.protocolAttempts?.flatMap(attempt=>attempt.readings??[])
           .filter(reading=>reading.decision==='KEEP_REGISTER')??[];
@@ -1176,10 +1212,10 @@ export class ProductPipelineService {
               result.pronunciation.advisories.push({itemId:item.itemId,term:reading.term});
           }
         }
-        if(ambiguous.length){
-          result.status='WAITING_HUMAN';result.warnings=['PRONUNCIATION_REVIEW_REQUIRED',...new Set(ambiguous)];return false;
+        if(ambiguous.length||unsafe.length){
+          result.status='WAITING_HUMAN';result.warnings=['PRONUNCIATION_REVIEW_REQUIRED',...new Set([...ambiguous,...unsafe])];return false;
         }
-        result.warnings=result.pronunciation.advisories.length?['DRAFT_PRONUNCIATION_ADVISORY']:[];
+        result.warnings=(result.pronunciation.advisories.length||result.pronunciation.literalFallbacks.length)?['DRAFT_PRONUNCIATION_ADVISORY']:[];
         batch.stage='GENERATING_VOICE';await this.saveAuto(batch);
         const selected=current.items.filter(row=>row.selected).sort((a,b)=>a.order-b.order);
         if(continuation && !result.audioExecution?.length){
@@ -1343,12 +1379,14 @@ export class ProductPipelineService {
       ...(entry.row.mixedPromotion?{mixedPromotion:true}:{})}));
     const preferable=[...retained].sort((a,b)=>Number(!!a.mixedPromotion)-Number(!!b.mixedPromotion)||
       Number(report.originalSourceIds.includes(b.id))-Number(report.originalSourceIds.includes(a.id))||b.score-a.score);
-    const feasible=durationPlans(cascade.root,preferable.slice(0,8),batch.request.speed)[0];
+    const plans=durationPlans(cascade.root,preferable.slice(0,8),batch.request.speed);
+    const same=plans.find(plan=>plan.ids.length===currentIds.length-1&&plan.ids.every(id=>currentIds.includes(id)));
+    const feasible=report.speechRecovery?same:plans[0];
     if(!feasible){
       row.status='NOT_ENOUGH_CONTENT';row.failureCode='CONTENT_NOT_ENOUGH';
       row.warnings=['NO_FEASIBLE_SAVED_SELECTION_AFTER_EDITORIAL_FILTER'];return;
     }
-    row.selectedSourceIds=[collection.root.id,...feasible.ids];
+    row.selectedSourceIds=report.speechRecovery?currentIds:[collection.root.id,...feasible.ids];
     row.durationPool=[cascade.root,...preferable.slice(0,8)];
     delete row.durationCorrection;
     await this.saveAuto(batch);
@@ -1676,7 +1714,7 @@ export class ProductPipelineService {
         const item=session.items.find(item=>item.selected&&item.id===failure.itemId);
         if(!item||failure.failureCategory!==row.voiceFailure?.failureCategory||
           failure.ttsInputHash!==prepareTtsInput(item.spokenText,item.pronunciationOverrides).ttsInputHash||
-          session.items.some(item=>item.selected&&draftPronunciation(item.spokenText,item.pronunciationOverrides).material.length))
+          session.items.some(item=>item.selected&&!draftSpeechEligibility(item.spokenText,item.pronunciationOverrides).eligible))
           throw Error('TTS_RECOVERY_INPUT_CHANGED');
         await this.studio.withProductionWorker(()=>this.studio.verifyPreviousTtsWorker(failure.resourceDiagnostics?.ownedWorkerPid));
       }
@@ -1795,7 +1833,7 @@ export class ProductPipelineService {
           if(!row)throw Error('SAVED_EDITORIAL_CHECKPOINT_REQUIRED');
           try{
             if(row.checkpoint!=='RENDER_SUBMITTED'&&row.checkpoint!=='PREPARED')await this.recheckSavedEditorial(job,row);
-            if(row.status!=='NOT_ENOUGH_CONTENT'&&(row.warnings[0]==='PRONUNCIATION_REVIEW_REQUIRED'||
+            if(!['CONTENT_QUALITY_FAILED','CONTENT_NOT_ENOUGH'].includes(row.failureCode)&&row.status!=='NOT_ENOUGH_CONTENT'&&(row.editorialRecovery.speechRecovery||row.warnings[0]==='PRONUNCIATION_REVIEW_REQUIRED'||
               row.checkpoint==='PREPARED'||row.checkpoint==='RENDER_SUBMITTED'))
               await this.continueAutomaticDraft(job,row,deadlineAt);
             row.editorialRecovery.outcome=row.status==='COMPLETED'?'RENDER_CHECKED':

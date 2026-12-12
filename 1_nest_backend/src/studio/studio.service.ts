@@ -13,6 +13,7 @@ import {
   SPEECH_DICTIONARY_VERSION,
 } from './speech-dictionary';
 import { prepareTtsInput } from './speech-normalizer';
+import { draftSpeechEligibility } from './draft-pronunciation';
 import { SPEECH_POLICY_VERSION } from './speech-rules';
 import { editorialScriptHash } from '../data-engine/editorial-script-state';
 import { uploadSignature, probeUpload, validCategory } from './uploaded-media';
@@ -2520,6 +2521,8 @@ export class StudioService {
       const normalizationVersion = normalizedInput.normalizationVersion;
       if (normalizedInput.warnings.length)
         throw Error(normalizedInput.warnings.join('; '));
+      if (productionDeadlineAt!==undefined && !draftSpeechEligibility(item.spokenText,item.pronunciationOverrides).eligible)
+        throw Error('PRONUNCIATION_REVIEW_REQUIRED');
       const oldAsset = this.currentAsset(s, item);
       const inputStale = oldAsset?.ttsInputHash
         ? oldAsset.ttsInputHash !== normalizedInput.ttsInputHash

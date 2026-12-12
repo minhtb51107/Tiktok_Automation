@@ -1,5 +1,5 @@
 import { expect, it } from '@jest/globals';
-import { DRAFT_PRONUNCIATION_VERSION, draftPronunciation, groupedPronunciationTargets, scopedMachineOverrides, validateGroupedPronunciation } from './draft-pronunciation';
+import { DRAFT_PRONUNCIATION_VERSION, draftPronunciation, draftSpeechEligibility, groupedPronunciationTargets, replayGroupedPronunciation, scopedMachineOverrides, validateGroupedPronunciation } from './draft-pronunciation';
 
 const item=(id:string,text:string)=>({id,sourceReference:{entityType:'COMMENT' as const,entityId:id},spokenText:text,originalText:text});
 const envelope=(resolutions:unknown[])=>JSON.stringify({schemaVersion:DRAFT_PRONUNCIATION_VERSION,resolutions});
@@ -15,7 +15,7 @@ it('validates and scopes decisions using natural context and exact occurrence id
   const [first]=groupedPronunciationTargets([source]);
   expect(first.term).toBe('vs');
   const response={ref:first.ref,term:first.term,decision:'EXPAND',reading:'với',evidenceIds:[first.segments[0].id]};
-  const readings=validateGroupedPronunciation(envelope([response]),[first]);
+  const readings=validateGroupedPronunciation(envelope([response]),[first]).accepted;
   expect(readings[0].provenance).toBe('MACHINE_INFERRED_CONTEXT');
   const overrides=scopedMachineOverrides(source,readings);
   expect(draftPronunciation(source.spokenText,overrides).input.spokenText).toContain('Cần với thêm');
@@ -23,10 +23,9 @@ it('validates and scopes decisions using natural context and exact occurrence id
   const changed={...source,originalText:'Cần vs thêm ở nhà.',spokenText:'Cần vs thêm ở nhà.'};
   expect(scopedMachineOverrides(changed,readings)).toEqual({});
   for(const patch of [{evidenceIds:['fake']},{ref:'wrong'},{reading:'một câu không liên quan'}]){
-    expect(()=>validateGroupedPronunciation(envelope([{...response,...patch}]),[first]))
-      .toThrow('AI_PRONUNCIATION_EVIDENCE_UNVERIFIED');
+    expect(validateGroupedPronunciation(envelope([{...response,...patch}]),[first]).rejected).toHaveLength(1);
   }
-  expect(validateGroupedPronunciation(envelope([]),[first])).toEqual([]);
+  expect(validateGroupedPronunciation(envelope([]),[first]).unresolved).toEqual([first.occurrenceId]);
   expect(()=>validateGroupedPronunciation('[]',[first])).toThrow('AI_PRONUNCIATION_SCHEMA_INVALID');
   expect(()=>validateGroupedPronunciation('{',[first])).toThrow('AI_PRONUNCIATION_MALFORMED_JSON');
 });
@@ -39,10 +38,35 @@ it('binds two unfamiliar occurrences in one item to different readings',()=>{
   const response=targets.map((target,index)=>({ref:target.ref,term:target.term,
     decision:'EXPAND',reading:index===0?'tổ trưởng':'thanh tra',
     evidenceIds:[target.segments[index].id]}));
-  const readings=validateGroupedPronunciation(envelope(response),targets);
+  const readings=validateGroupedPronunciation(envelope(response),targets).accepted;
   const overrides=scopedMachineOverrides(source,readings);
   expect(draftPronunciation(source.spokenText,overrides).input.spokenText)
     .toBe('Công ty cần một tổ trưởng trực ca. Bộ phận thanh tra kiểm tra hồ sơ.');
-  expect(()=>validateGroupedPronunciation(envelope([{...response[0],evidenceIds:['s2']}]),targets))
-    .toThrow('AI_PRONUNCIATION_EVIDENCE_UNVERIFIED');
+  const partial=validateGroupedPronunciation(envelope([{...response[0],evidenceIds:['s2']},response[1]]),targets);
+  expect(partial.accepted.map(row=>row.reading)).toEqual(['thanh tra']);
+  expect(partial.rejected[0].reason).toBe('EVIDENCE_UNVERIFIED');
+  const duplicate=validateGroupedPronunciation(envelope([response[0],response[0],response[1]]),targets);
+  expect(duplicate.rejected.map(row=>row.reason)).toEqual(['DUPLICATE_OCCURRENCE','DUPLICATE_OCCURRENCE']);
+  expect(duplicate.accepted).toHaveLength(1);
+});
+
+it('prepares harmless draft identifiers and preserves material number and word warnings',()=>{
+  const result=draftSpeechEligibility('Dựng phim 3D, dùng 2FA và thử RTX3060.');
+  expect(result.eligible).toBe(true);
+  expect(result.input.spokenText).toContain('ba đê');
+  expect(draftSpeechEligibility('Chọn giá 5,6.').eligible).toBe(false);
+  expect(draftSpeechEligibility('Cần vs thêm.').eligible).toBe(false);
+  expect(draftSpeechEligibility('Nộp cv qua cổng.').eligible).toBe(true);
+});
+
+it('replays exact historical references and rejects an ambiguous expansion with matching initials',()=>{
+  const source=item('a','Căn cứ trên năng lực và KN làm việc. Cần vs thêm.');
+  const targets=groupedPronunciationTargets([source],true);
+  const decisions=targets.map(target=>({ref:target.ref,term:target.term,decision:'EXPAND',
+    reading:target.term==='KN'?'kỹ năng':'với',
+    evidenceIds:[target.segments.find(s=>s.start<=target.start&&s.end>=target.end).id]}));
+  const replay=replayGroupedPronunciation(envelope(decisions),[source]);
+  expect(replay.accepted.map(row=>row.term)).toEqual(['vs']);
+  expect(replay.rejected.map(row=>row.reason)).toEqual(['READING_UNSUPPORTED']);
+  expect(replayGroupedPronunciation(envelope(decisions),[{...source,originalText:'Changed'}]).accepted).toEqual([]);
 });
