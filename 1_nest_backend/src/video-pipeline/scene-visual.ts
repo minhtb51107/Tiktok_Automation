@@ -103,6 +103,16 @@ export const defaultBgm = (): BackgroundMusic => ({
   duckVolume: 0.025,
 });
 
+export const MOBILE_THREADS_LAYOUT = {
+  x: 160,
+  y: 280,
+  width: 760,
+  padding: 28,
+  fontSize: 37,
+  gap: 18,
+  lineHeight: 1.42,
+} as const;
+
 export function mobileThreadsVisual(
   current?: Partial<SceneVisual>,
   appearance: 'LIGHT' | 'DARK' = 'LIGHT',
@@ -116,14 +126,14 @@ export function mobileThreadsVisual(
       ...visual.card,
       layoutPreset: 'MOBILE_THREADS',
       appearance,
-      x: 20,
-      y: 406,
-      width: 1040,
+      x: MOBILE_THREADS_LAYOUT.x,
+      y: MOBILE_THREADS_LAYOUT.y,
+      width: MOBILE_THREADS_LAYOUT.width,
       scale: 1,
-      padding: 31,
-      fontSize: 41,
-      gap: 24,
-      lineHeight: 1.52,
+      padding: MOBILE_THREADS_LAYOUT.padding,
+      fontSize: MOBILE_THREADS_LAYOUT.fontSize,
+      gap: MOBILE_THREADS_LAYOUT.gap,
+      lineHeight: MOBILE_THREADS_LAYOUT.lineHeight,
     },
   };
 }

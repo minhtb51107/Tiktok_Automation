@@ -5,7 +5,6 @@ import type {
 } from "../../../1_nest_backend/src/studio/editor.types";
 import {
   normalizeVisual,
-  defaultSceneVisual,
   defaultBgm,
   mobileThreadsVisual,
   desktopThreadsVisual,
@@ -220,13 +219,10 @@ export function EditorInspector({
             disabled={disabled}
             onClick={() =>
               update({
-                visual: {
-                  ...v,
-                  card: {
-                    ...defaultSceneVisual().card,
-                    appearance: v.card.appearance,
-                  },
-                },
+                visual:
+                  v.card.layoutPreset === "DESKTOP_THREADS"
+                    ? desktopThreadsVisual(v, v.card.appearance ?? "DARK")
+                    : mobileThreadsVisual(v, v.card.appearance ?? "LIGHT"),
               })
             }
           >

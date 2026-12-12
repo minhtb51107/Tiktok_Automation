@@ -1,13 +1,15 @@
 import type { MediaAsset, TimelineScene } from './contracts';
 import {
   cardPages,
+  MOBILE_THREADS_LAYOUT,
   normalizeVisual,
   textWidth,
   type ThreadsCardLayoutPreset,
 } from './scene-visual';
 
+// Calibrated against real Chromium Segoe UI Vietnamese text measurements (0.98–1.01× Arial metrics)
 function mobileTextWidth(text: string, font: number): number {
-  return textWidth(text, font) * 0.9;
+  return textWidth(text, font);
 }
 
 function countWrappedLines(
@@ -175,8 +177,15 @@ function paginateMobileText(
       const orphanPenalty = afterLines === 1 ? -150 : 0;
       // Strongly prefer split points that allow the remaining text to finish on the very next page
       const fitsNextPageBonus = afterLines <= maxLinesPerPage ? 500 : 0;
+      // For clean 2-page splits, gently prefer visually balanced line counts (e.g. 4+3 / 5+4 over 6+2)
+      const balanceAdjust =
+        afterLines <= maxLinesPerPage ? -Math.abs(lines - afterLines) * 15 : 0;
       const score =
-        fitsNextPageBonus + boundaryPriority * 100 + lines * 10 + orphanPenalty;
+        fitsNextPageBonus +
+        boundaryPriority * 100 +
+        lines * 10 +
+        orphanPenalty +
+        balanceAdjust;
       if (score >= bestScore) {
         bestScore = score;
         bestEnd = end;
@@ -290,26 +299,40 @@ export function threadsCardState(
     };
   }
 
-  // MOBILE_THREADS layout preset (default for TikTok 9:16 videos)
+  // MOBILE_THREADS layout preset (centered TikTok 9:16 safe-zone default)
   const isLegacyDefaultBox =
-    card.width === 900 && card.x === 90 && card.padding === 40;
-  const effectiveX = isLegacyDefaultBox ? 20 : card.x;
-  const effectiveY = isLegacyDefaultBox && card.y === 288 ? 406 : card.y;
-  const baseWidth = isLegacyDefaultBox ? 1040 : card.width;
+    !card.layoutPreset && card.width === 900 && card.x === 90 && card.padding === 40;
+  const isLegacyWideMobileBox =
+    card.layoutPreset === 'MOBILE_THREADS' &&
+    card.width === 1040 &&
+    card.x === 20 &&
+    card.y === 406 &&
+    card.padding === 31;
+  const useSafeDefaults = isLegacyDefaultBox || isLegacyWideMobileBox;
+
+  const baseWidth = useSafeDefaults ? MOBILE_THREADS_LAYOUT.width : card.width;
   const width = baseWidth * card.scale;
-  const mobileScale = width / 1040;
-  const fontAdjust =
-    card.fontSize === 40 || card.fontSize === 41 || card.fontSize === 21
-      ? 1
-      : card.fontSize / 41;
-  const padAdjust =
-    card.padding === 40 || card.padding === 31 || card.padding === 16
-      ? 1
-      : card.padding / 31;
+  const effectiveX = useSafeDefaults
+    ? Math.round((1080 - width) / 2)
+    : card.x;
+  const effectiveY = useSafeDefaults
+    ? MOBILE_THREADS_LAYOUT.y
+    : card.y;
+  const baseFont = useSafeDefaults
+    ? MOBILE_THREADS_LAYOUT.fontSize
+    : card.fontSize;
+  const basePad = useSafeDefaults
+    ? MOBILE_THREADS_LAYOUT.padding
+    : card.padding;
   const lineHeight =
-    !card.lineHeight || card.lineHeight === 1.45 ? 1.52 : card.lineHeight;
-  const effectiveFont = 40.5 * mobileScale * fontAdjust;
-  const effectivePad = 31 * mobileScale * padAdjust;
+    useSafeDefaults || !card.lineHeight
+      ? MOBILE_THREADS_LAYOUT.lineHeight
+      : card.lineHeight;
+  // Decouple body typography and card padding from card width so narrowing for safe zones preserves readability.
+  const effectiveFont = baseFont * card.scale;
+  const effectivePad = basePad * card.scale;
+  const uiScale = effectiveFont / MOBILE_THREADS_LAYOUT.fontSize;
+  const mobileScale = width / MOBILE_THREADS_LAYOUT.width;
   const appearance: 'LIGHT' | 'DARK' =
     card.layoutPreset === 'MOBILE_THREADS'
       ? (card.appearance ?? 'LIGHT')
@@ -320,34 +343,38 @@ export function threadsCardState(
   );
   const height = attachments.length
     ? Math.min(
-        680 * mobileScale,
+        340 * uiScale,
         Math.max(
           ...attachments.map((asset) =>
             asset.width && asset.height
               ? (((width - 2 * effectivePad) / attachments.length) *
                   asset.height) /
                 asset.width
-              : 180 * mobileScale,
+              : 180 * uiScale,
           ),
         ),
       )
     : 0;
 
   const usableWidth = Math.max(1, width - effectivePad * 2 - 4);
-  const maxLinesPerPage = attachments.length > 0 ? 4 : 6;
+  const maxLinesPerPage = attachments.length > 0 ? 3 : 6;
   const pages = paginateMobileText(
     item.scene.displayText,
     usableWidth,
     effectiveFont,
     maxLinesPerPage,
   );
-  const headerFooter = (210 + (attachments.length ? 16 : 0)) * mobileScale + height;
-  const estimatedLines = Math.min(
-    maxLinesPerPage,
-    Math.max(1, Math.ceil(item.scene.displayText.length / 44)),
+  // Real mobile card chrome: padTop (22) + avatar (76) + headerGap (14) + actionTop (16) + actionRow (35) + padBottom (26) = 189 * uiScale
+  const chromeHeight =
+    (22 + 76 + 14 + 16 + 35 + 26) * uiScale +
+    (attachments.length ? 16 * uiScale + height : 0);
+  const maxPageLines = Math.max(
+    1,
+    ...pages.map((p) => countWrappedLines(p, usableWidth, effectiveFont)),
   );
-  const cardHeight =
-    headerFooter + estimatedLines * effectiveFont * lineHeight;
+  const cardHeight = Math.round(
+    chromeHeight + maxPageLines * effectiveFont * lineHeight,
+  );
 
   const layout = {
     pages,

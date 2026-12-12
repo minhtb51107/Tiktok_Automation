@@ -85,16 +85,16 @@ const ThreadsBrandLogo: React.FC<{
     style={{
       display: "flex",
       alignItems: "center",
-      gap: 6 * u,
+      gap: 5 * u,
       flexShrink: 0,
-      marginLeft: 12 * u,
+      marginLeft: 8 * u,
       color,
       userSelect: "none",
     }}
   >
     <svg
-      width={38 * u}
-      height={42 * u}
+      width={27 * u}
+      height={29 * u}
       viewBox="0 0 24 26"
       fill="none"
       stroke={color}
@@ -109,10 +109,10 @@ const ThreadsBrandLogo: React.FC<{
       style={{
         fontFamily:
           'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif',
-        fontSize: 44 * u,
+        fontSize: 31 * u,
         fontWeight: 700,
         fontStyle: "italic",
-        letterSpacing: `${-0.8 * u}px`,
+        letterSpacing: `${-0.6 * u}px`,
         lineHeight: 1,
         color,
       }}
@@ -179,12 +179,13 @@ export const ThreadsVisual: React.FC<{
       muted: dark ? "#8e8e8e" : "#969696",
       action: dark ? "#d4d4d4" : "#363636",
       brand: dark ? "#f3f5f7" : "#000000",
+      border: dark ? "#2a2a2a" : "rgba(0, 0, 0, 0.06)",
       avatar: "#f4f5f7",
     };
-    const u = layout.font / 40.5;
-    const padScale = layout.pad / 31;
-    const avatarSize = 118 * u;
-    const lineHeightPx = 67.6 * u * ((layout.lineHeight ?? 1.52) / 1.52);
+    const u = layout.font / 37;
+    const padScale = layout.pad / 28;
+    const avatarSize = 76 * u;
+    const lineHeightPx = layout.font * (layout.lineHeight ?? 1.42);
 
     return (
       <AbsoluteFill
@@ -194,7 +195,7 @@ export const ThreadsVisual: React.FC<{
             : v.backgroundColor || "#0f1115",
           fontFamily:
             'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif',
-          fontSize: 40.5 * u,
+          fontSize: layout.font,
           fontWeight: 400,
           lineHeight: `${lineHeightPx}px`,
           color: palette.text,
@@ -258,24 +259,24 @@ export const ThreadsVisual: React.FC<{
             top: layout.y,
             width: layout.width,
             boxSizing: "border-box",
-            paddingTop: 25 * padScale,
-            paddingRight: 31 * padScale,
-            paddingBottom: 48 * padScale,
-            paddingLeft: 31 * padScale,
+            paddingTop: 22 * padScale,
+            paddingRight: 28 * padScale,
+            paddingBottom: 26 * padScale,
+            paddingLeft: 28 * padScale,
             background: palette.background,
             color: palette.text,
-            border: "none",
-            borderRadius: 0,
+            border: `1px solid ${palette.border}`,
+            borderRadius: 22 * u,
             boxShadow: "none",
           }}
         >
           <div
             style={{
               display: "flex",
-              gap: 28 * u,
+              gap: 18 * u,
               alignItems: "center",
               minHeight: avatarSize,
-              marginBottom: 14.5 * u,
+              marginBottom: 14 * u,
             }}
           >
             <div
@@ -321,10 +322,10 @@ export const ThreadsVisual: React.FC<{
                 display: "flex",
                 alignItems: "baseline",
                 flexWrap: "wrap",
-                columnGap: 15.5 * u,
-                rowGap: 4 * u,
-                fontSize: 40 * u,
-                lineHeight: `${50 * u}px`,
+                columnGap: 11 * u,
+                rowGap: 3 * u,
+                fontSize: 33 * u,
+                lineHeight: `${42 * u}px`,
                 overflowWrap: "anywhere",
               }}
             >
@@ -341,7 +342,7 @@ export const ThreadsVisual: React.FC<{
                 <span
                   data-testid="card-date"
                   style={{
-                    fontSize: 38 * u,
+                    fontSize: 29 * u,
                     fontWeight: 400,
                     color: palette.muted,
                     whiteSpace: "nowrap",
@@ -351,7 +352,7 @@ export const ThreadsVisual: React.FC<{
                 </span>
               )}
               {item.scene.editorial?.kind === "PARAPHRASE" && (
-                <small style={{ fontSize: 30 * u, color: palette.muted }}>
+                <small style={{ fontSize: 25 * u, color: palette.muted }}>
                   {" "}
                   · Diễn giải của biên tập
                 </small>
@@ -373,7 +374,7 @@ export const ThreadsVisual: React.FC<{
           <div
             data-testid="composition-display-text"
             style={{
-              fontSize: 40.5 * u,
+              fontSize: layout.font,
               fontWeight: 400,
               textAlign: "left",
               wordSpacing: "normal",
@@ -393,9 +394,9 @@ export const ThreadsVisual: React.FC<{
               data-testid="threads-attachments"
               style={{
                 display: "flex",
-                gap: 16 * u,
+                gap: 12 * u,
                 height: imageHeight,
-                marginTop: 22 * u,
+                marginTop: 16 * u,
                 overflow: "hidden",
               }}
             >
@@ -411,7 +412,7 @@ export const ThreadsVisual: React.FC<{
                       v.imageMode === "PAN"
                         ? `translate(${(v.imagePanX || 0) * Math.min(1, Math.max(0, frame - contentStart) / Math.max(1, item.contentEndFrame - item.contentStartFrame))}%, ${(v.imagePanY || 0) * Math.min(1, Math.max(0, frame - contentStart) / Math.max(1, item.contentEndFrame - item.contentStartFrame))}%) scale(${v.imageZoom || 1})`
                         : undefined,
-                    borderRadius: 14 * u,
+                    borderRadius: 12 * u,
                   }}
                 />
               ))}
@@ -423,13 +424,13 @@ export const ThreadsVisual: React.FC<{
               alignItems: "center",
               justifyContent: "flex-start",
               flexWrap: "wrap",
-              columnGap: 58 * u,
-              rowGap: 14 * u,
-              marginTop: 15 * u,
-              minHeight: 44.4 * u,
+              columnGap: 36 * u,
+              rowGap: 10 * u,
+              marginTop: 16 * u,
+              minHeight: 35 * u,
               color: palette.action,
-              fontSize: 36 * u,
-              lineHeight: `${44.4 * u}px`,
+              fontSize: 30 * u,
+              lineHeight: `${35 * u}px`,
               fontWeight: 400,
             }}
           >
@@ -444,18 +445,18 @@ export const ThreadsVisual: React.FC<{
                   style={{
                     display: "flex",
                     alignItems: "center",
-                    gap: 14.5 * u,
-                    minWidth: !showCount ? 44 * u : undefined,
+                    gap: 10 * u,
+                    minWidth: !showCount ? 35 * u : undefined,
                   }}
                 >
                   {k === "likes" && (
                     <svg
-                      width={46 * u}
-                      height={43 * u}
+                      width={36.5 * u}
+                      height={34 * u}
                       viewBox="0 0 19 18"
                       fill="none"
                       stroke="currentColor"
-                      strokeWidth="1.65"
+                      strokeWidth="1.75"
                       strokeLinecap="round"
                       strokeLinejoin="round"
                     >
@@ -464,12 +465,12 @@ export const ThreadsVisual: React.FC<{
                   )}
                   {k === "replies" && (
                     <svg
-                      width={44 * u}
-                      height={44 * u}
+                      width={35 * u}
+                      height={35 * u}
                       viewBox="0 0 18 18"
                       fill="none"
                       stroke="currentColor"
-                      strokeWidth="1.65"
+                      strokeWidth="1.75"
                       strokeLinecap="round"
                       strokeLinejoin="round"
                     >
@@ -478,12 +479,12 @@ export const ThreadsVisual: React.FC<{
                   )}
                   {k === "reposts" && (
                     <svg
-                      width={44 * u}
-                      height={44 * u}
+                      width={35 * u}
+                      height={35 * u}
                       viewBox="0 0 18 18"
                       fill="none"
                       stroke="currentColor"
-                      strokeWidth="1.65"
+                      strokeWidth="1.75"
                       strokeLinecap="round"
                       strokeLinejoin="round"
                     >
@@ -495,12 +496,12 @@ export const ThreadsVisual: React.FC<{
                   )}
                   {k === "shares" && (
                     <svg
-                      width={43 * u}
-                      height={44 * u}
+                      width={34 * u}
+                      height={35 * u}
                       viewBox="0 0 17 18"
                       fill="none"
                       stroke="currentColor"
-                      strokeWidth="1.65"
+                      strokeWidth="1.75"
                       strokeLinecap="round"
                       strokeLinejoin="round"
                     >
@@ -517,12 +518,12 @@ export const ThreadsVisual: React.FC<{
               style={{ display: "flex", alignItems: "center" }}
             >
               <svg
-                width={39 * u}
-                height={44 * u}
+                width={31 * u}
+                height={35 * u}
                 viewBox="0 0 16 18"
                 fill="none"
                 stroke="currentColor"
-                strokeWidth="1.65"
+                strokeWidth="1.75"
                 strokeLinecap="round"
                 strokeLinejoin="round"
                 aria-hidden="true"
@@ -535,7 +536,7 @@ export const ThreadsVisual: React.FC<{
                 data-testid="card-page-indicator"
                 style={{
                   marginLeft: "auto",
-                  fontSize: 28 * u,
+                  fontSize: 25 * u,
                   color: palette.muted,
                   fontWeight: 500,
                 }}
