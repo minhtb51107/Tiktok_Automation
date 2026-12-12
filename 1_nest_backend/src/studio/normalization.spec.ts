@@ -1,5 +1,7 @@
 import { describe, it, expect, jest } from '@jest/globals';
 import { promises as fs } from 'fs';
+import { createHash } from 'crypto';
+import conversationMedia = require('../data-engine/conversation-media');
 import * as os from 'os';
 import * as path from 'path';
 import { labelledCounts } from './metadata-fields';
@@ -14,6 +16,45 @@ import { StudioService } from './studio.service';
 import { prepareEditor } from './editor-adapter';
 import { selectGameplaySegment, seriousDraftAssets } from './public-assets';
 import { ScraperService } from '../modules/core/scraper/scraper.service';
+
+it('uses only exact verified cached source images and stops on expired or unsupported attachments', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'studio-source-media-'));
+  const sourceUrl = 'https://www.threads.com/@example/post/ABCD';
+  const media = { url: 'https://scontent.cdninstagram.com/example.png', kind:'IMAGE' };
+  const bytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a5T8AAAAASUVORK5CYII=', 'base64');
+  const sha256 = createHash('sha256').update(bytes).digest('hex');
+  const attachment = { id:'image',kind:'IMAGE',sourceUrl:media.url,status:'DOWNLOADED',
+    mimeType:'image/png',width:1,height:1,bytes:bytes.length,sha256,
+    localUri:'/api/studio/data/conversations/media/'+sha256 } as any;
+  const cache = jest.spyOn(conversationMedia,'cacheConversationImages').mockResolvedValue([
+    {...attachment,status:'UNAVAILABLE',sha256:null,localUri:null,error:'PUBLIC_IMAGE_HTTP_403'},
+  ]);
+  const cachedRoot = jest.spyOn(conversationMedia,'conversationMediaRoot').mockReturnValue(root);
+  const item = { id:'item',selected:true,sourceUrl,metadata:{media:[media]},rawExtraction:{url:sourceUrl,media:[media]},
+    localSourceMedia:[attachment],originalText:'Nguồn gốc',displayText:'Nguồn gốc' };
+  const session = { id:'draft',revision:3,items:[item] } as any;
+  const service = new StudioService({} as ScraperService);
+  jest.spyOn(service,'load').mockResolvedValue(session);
+  try {
+    await fs.writeFile(path.join(root,sha256+'.png'),bytes);
+    expect(await service.prepareAutomaticSourceMedia(session.id,3)).toEqual(session);
+    expect(cache).not.toHaveBeenCalled();
+    await fs.writeFile(path.join(root,sha256+'.png'),Buffer.from('corrupt'));
+    await expect(service.prepareAutomaticSourceMedia(session.id,3)).rejects.toThrow('PUBLIC_IMAGE_HTTP_403');
+    await fs.unlink(path.join(root,sha256+'.png'));
+    await expect(service.prepareAutomaticSourceMedia(session.id,3)).rejects.toThrow('LOCAL_MEDIA_REQUIRED');
+    expect(item.localSourceMedia).toEqual([attachment]);
+    expect(item.originalText).toBe('Nguồn gốc');
+    cache.mockClear();
+    media.kind='VIDEO';
+    await expect(service.prepareAutomaticSourceMedia(session.id,3)).rejects.toThrow('UNSUPPORTED_SOURCE_ATTACHMENT');
+    expect(cache).not.toHaveBeenCalled();
+  } finally {
+    cache.mockRestore();
+    cachedRoot.mockRestore();
+    await fs.rm(root,{recursive:true,force:true});
+  }
+});
 describe('normalization and metadata', () => {
   it('maps labelled counts, preserving rounded evidence and distinct missing states', () => {
     const fields = labelledCounts([

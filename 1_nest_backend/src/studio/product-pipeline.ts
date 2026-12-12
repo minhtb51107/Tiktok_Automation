@@ -122,7 +122,8 @@ export interface AutonomousVideoResult {
   timelineSeconds: number | null;
   voiceFailure?: TtsFailureEvidence;
   editorialRecovery?: {version:string;originalSourceIds:string[];rejected:Array<{sourceId:string;reason:string}>;
-    outcome:'QUEUED'|'RENDER_CHECKED'|'REVIEW_REQUIRED'|'REJECTED'|'FAILED';aiBatchLimit:number;reviewId:string|null;humanRequestId?:string;speechRecovery?:true};
+    outcome:'QUEUED'|'RENDER_CHECKED'|'REVIEW_REQUIRED'|'REJECTED'|'FAILED';aiBatchLimit:number;reviewId:string|null;humanRequestId?:string;speechRecovery?:true;mediaRecovery?:true};
+  priorEditorialRecovery?: AutonomousVideoResult['editorialRecovery'];
   pronunciation?: {policyVersion:string; protocolAttempts?: Array<{
       version:typeof DRAFT_PRONUNCIATION_VERSION; inputHash:string;ledgerId?:string;status:'RESERVED'|'VALIDATED'|'PARTIAL'|'EMPTY'|'FAILED';
       model?:string;error?:string;readings?:MachinePronunciationReading[];rejected?:ReturnType<typeof validateGroupedPronunciation>['rejected'];unresolved?:string[] }>;
@@ -733,21 +734,34 @@ export class ProductPipelineService {
       (row.status==='WAITING_HUMAN'&&row.warnings[0]==='PRONUNCIATION_REVIEW_REQUIRED'||
        row.status==='TTS_FAILED'&&row.warnings.some(warning=>warning.startsWith('REVIEW_NUMBER_CONTEXT:')));
   }
-  resumeReviewed(id:string,sourceUrl:string,approved:boolean,choice?:AutonomousVideoResult['reviewedChoice'],editorialAuthorization?:{aiBatchLimit:number;reviewId:string|null;humanRequestId?:string;speechRecovery?:true}) {
+  savedMediaRecoveryCandidate(batch:AutonomousProductBatch,row:AutonomousVideoResult) {
+    const session=process.env.STUDIO_AUTOMATION_DRAFT_MEDIA_SESSION;
+    return !!session&&process.env.STUDIO_AUTOMATION_EDITORIAL_RESUME_BATCH===batch.id&&row.sessionId===session&&
+      !row.renderJobId&&!!row.collectionId&&!!row.assessmentId&&row.checkpoint==='DRAFT'&&
+      !row.editorialRecovery?.mediaRecovery&&['TTS_FAILED','RENDER_FAILED'].includes(row.status)&&
+      row.warnings.some(warning=>warning.startsWith('LOCAL_MEDIA_REQUIRED'));
+  }
+  resumeReviewed(id:string,sourceUrl:string,approved:boolean,choice?:AutonomousVideoResult['reviewedChoice'],editorialAuthorization?:{aiBatchLimit:number;reviewId:string|null;humanRequestId?:string;speechRecovery?:true;mediaRecovery?:true}) {
     return this.serializeAuto(async()=>{
       const editorialResume=editorialAuthorization!==undefined&&process.env.STUDIO_AUTOMATION_EDITORIAL_RESUME_BATCH===id;
       if((!this.productionLiveAuthorized()&&!editorialResume)||this.hasActiveAuto()||this.studio.hasHeavyWorker())
         throw new ConflictException('RESOURCE_BLOCKED');
       const batch=await this.getAuto(id);
-      const row=batch.results.find(x=>x.sourceUrl===sourceUrl&&(editorialAuthorization?.speechRecovery?this.savedSpeechRecoveryCandidate(batch,x):x.status==='WAITING_HUMAN'));
+      const row=batch.results.find(x=>x.sourceUrl===sourceUrl&&(editorialAuthorization?.mediaRecovery?this.savedMediaRecoveryCandidate(batch,x):editorialAuthorization?.speechRecovery?this.savedSpeechRecoveryCandidate(batch,x):x.status==='WAITING_HUMAN'));
       if(!row)return;
       if(editorialResume){
         const previous=row.editorialRecovery;
         const newHumanReading=previous?.outcome==='REVIEW_REQUIRED'&&editorialAuthorization.humanRequestId&&
           previous.humanRequestId!==editorialAuthorization.humanRequestId;
-        if(approved||choice||(previous&&!newHumanReading)||!row.collectionId||!row.assessmentId||!row.sessionId||
-          (!editorialAuthorization.speechRecovery&&row.warnings[0]!=='PRONUNCIATION_REVIEW_REQUIRED')||row.renderJobId)
+        if(approved||choice||(previous&&!newHumanReading&&!editorialAuthorization.mediaRecovery)||!row.collectionId||!row.assessmentId||!row.sessionId||
+          (!editorialAuthorization.speechRecovery&&!editorialAuthorization.mediaRecovery&&row.warnings[0]!=='PRONUNCIATION_REVIEW_REQUIRED')||row.renderJobId)
           throw new ConflictException('SAVED_EDITORIAL_RECOVERY_INELIGIBLE');
+        if(editorialAuthorization.mediaRecovery){
+          const session=await this.studio.load(row.sessionId);
+          const assets=await this.requireNarration(session);
+          for(const asset of assets)await this.studio.verifyProductionAudio(session.id,asset);
+          if(previous)row.priorEditorialRecovery=structuredClone(previous);
+        }
         row.editorialRecovery={version:EVALUATION_VERSION,originalSourceIds:[...row.selectedSourceIds],
           rejected:[],outcome:'QUEUED',...editorialAuthorization};
       }
@@ -1118,7 +1132,7 @@ export class ProductPipelineService {
       record.historicalReplay??=this.savedPronunciationEvidence(row,items);
       await this.saveAuto(batch);
     }
-    if(!row.editorialRecovery?.speechRecovery&&!attempt&&targets.length&&targets.length<=24&&targets.reduce((n,row)=>n+row.originalText.length+row.text.length,0)<=12000&&
+    if(!row.editorialRecovery?.speechRecovery&&!row.editorialRecovery?.mediaRecovery&&!attempt&&targets.length&&targets.length<=24&&targets.reduce((n,row)=>n+row.originalText.length+row.text.length,0)<=12000&&
       (!record.fallback||correctLegacy)&&config?.credential==='present'&&spent()<limit&&Date.now()<deadlineAt&&
       !batch.dispatch?.recovery?.cacheOnly){
       attempt={version:DRAFT_PRONUNCIATION_VERSION,inputHash,status:'RESERVED'};
@@ -1191,6 +1205,8 @@ export class ProductPipelineService {
       current = await this.studio.restoreOperatorAvatars(id, current.revision);
       current = await this.studio.applyAutomaticSeriousAssets(id, current.revision, 'DEFER');
       const prepare=async()=>{
+        if(current.items.some(item=>item.selected&&item.metadata?.media?.length))
+          current=await this.studio.prepareAutomaticSourceMedia(id,current.revision);
         current=await this.studio.normalizeAutomaticDraft(id,current.revision);
         const resolved=await this.resolveDraftPronunciation(batch,result,current,deadlineAt);
         if(resolved!==current) current=await this.studio.normalizeAutomaticDraft(id,resolved.revision);
@@ -1232,6 +1248,8 @@ export class ProductPipelineService {
               result.audioExecution.push({itemId:item.id,assetId:cached.id,durationMs:cached.durationMs,outcome:'REUSED'});
             continue;
           }
+          if(result.editorialRecovery?.mediaRecovery)
+            throw Error('AUDIO_VALIDATION_FAILED: saved narration unavailable for media-only recovery');
           if(continuation&&item.id!==continuation.itemId)
             throw Error('AUDIO_VALIDATION_FAILED: verified saved asset unavailable');
           current=await this.studio.voiceAction(id,item.id,{revision:current.revision,action:'GENERATE',
@@ -1381,12 +1399,12 @@ export class ProductPipelineService {
       Number(report.originalSourceIds.includes(b.id))-Number(report.originalSourceIds.includes(a.id))||b.score-a.score);
     const plans=durationPlans(cascade.root,preferable.slice(0,8),batch.request.speed);
     const same=plans.find(plan=>plan.ids.length===currentIds.length-1&&plan.ids.every(id=>currentIds.includes(id)));
-    const feasible=report.speechRecovery?same:plans[0];
+    const feasible=report.speechRecovery||report.mediaRecovery?same:plans[0];
     if(!feasible){
       row.status='NOT_ENOUGH_CONTENT';row.failureCode='CONTENT_NOT_ENOUGH';
       row.warnings=['NO_FEASIBLE_SAVED_SELECTION_AFTER_EDITORIAL_FILTER'];return;
     }
-    row.selectedSourceIds=report.speechRecovery?currentIds:[collection.root.id,...feasible.ids];
+    row.selectedSourceIds=report.speechRecovery||report.mediaRecovery?currentIds:[collection.root.id,...feasible.ids];
     row.durationPool=[cascade.root,...preferable.slice(0,8)];
     delete row.durationCorrection;
     await this.saveAuto(batch);
@@ -1833,7 +1851,7 @@ export class ProductPipelineService {
           if(!row)throw Error('SAVED_EDITORIAL_CHECKPOINT_REQUIRED');
           try{
             if(row.checkpoint!=='RENDER_SUBMITTED'&&row.checkpoint!=='PREPARED')await this.recheckSavedEditorial(job,row);
-            if(!['CONTENT_QUALITY_FAILED','CONTENT_NOT_ENOUGH'].includes(row.failureCode)&&row.status!=='NOT_ENOUGH_CONTENT'&&(row.editorialRecovery.speechRecovery||row.warnings[0]==='PRONUNCIATION_REVIEW_REQUIRED'||
+            if(!['CONTENT_QUALITY_FAILED','CONTENT_NOT_ENOUGH'].includes(row.failureCode)&&row.status!=='NOT_ENOUGH_CONTENT'&&(row.editorialRecovery.speechRecovery||row.editorialRecovery.mediaRecovery||row.warnings[0]==='PRONUNCIATION_REVIEW_REQUIRED'||
               row.checkpoint==='PREPARED'||row.checkpoint==='RENDER_SUBMITTED'))
               await this.continueAutomaticDraft(job,row,deadlineAt);
             row.editorialRecovery.outcome=row.status==='COMPLETED'?'RENDER_CHECKED':
@@ -1842,7 +1860,7 @@ export class ProductPipelineService {
           }catch(error){
             row.editorialRecovery.outcome='FAILED';
             const message=(error as Error).message;
-            row.status=row.renderJobId?'RENDER_FAILED':message.startsWith('SAVED_EDITORIAL_')?'QUALITY_FAILED':'TTS_FAILED';
+            row.status=row.renderJobId||message.startsWith('LOCAL_MEDIA_REQUIRED')?'RENDER_FAILED':message.startsWith('SAVED_EDITORIAL_')?'QUALITY_FAILED':'TTS_FAILED';
             row.warnings=[message];
           }
           delete job.resumeCandidateUrl;
@@ -1925,7 +1943,7 @@ export class ProductPipelineService {
               await this.parkTtsResourceFailure(job,result,message);
               return;
             }
-            result.status=/RESOURCE/.test(message)?'RESOURCE_STOPPED':result.renderJobId?'RENDER_FAILED':result.sessionId?'TTS_FAILED':'QUALITY_FAILED';
+            result.status=/RESOURCE/.test(message)?'RESOURCE_STOPPED':result.renderJobId||message.startsWith('LOCAL_MEDIA_REQUIRED')?'RENDER_FAILED':result.sessionId?'TTS_FAILED':'QUALITY_FAILED';
             if(result.status==='QUALITY_FAILED')result.failureCode='CONTENT_QUALITY_FAILED';
             result.warnings=[message];
           }

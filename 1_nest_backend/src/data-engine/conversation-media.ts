@@ -8,6 +8,11 @@ import type { PublicPost } from './conversation-contracts';
 
 type Attachment = NonNullable<PublicPost['attachments']>[number];
 
+export function conversationMediaRoot() {
+  return process.env.STUDIO_DATA04_MEDIA_ROOT?.trim() ||
+    path.join(process.env.STUDIO_DATA_ROOT || path.resolve('.studio-data'), 'data-engine', 'conversation-media');
+}
+
 function safeError(error: unknown) {
   return (error instanceof Error ? error.message : 'Media download failed')
     .replace(/https?:\S+/g, '[public URL]')
@@ -20,6 +25,7 @@ export async function cacheConversationImages(
   rows: Array<{ url: string; kind: string }>,
   observedAt: string,
   mediaRoot = process.env.STUDIO_DATA04_MEDIA_ROOT?.trim() || '',
+  relationEvidence: Attachment['relationEvidence'] = 'EXACT_ROOT_DOM_MEDIA',
 ): Promise<Attachment[]> {
   const unique = [
     ...new Map(
@@ -34,7 +40,7 @@ export async function cacheConversationImages(
         .digest('hex'),
       kind: 'IMAGE',
       sourceUrl: row.url,
-      relationEvidence: 'EXACT_ROOT_DOM_MEDIA',
+      relationEvidence,
       status: 'URL_ONLY',
       mimeType: null,
       width: null,
@@ -62,6 +68,9 @@ export async function cacheConversationImages(
       await fs.writeFile(file, bytes, { flag: 'wx', mode: 0o600 }).catch((e) => {
         if (e.code !== 'EEXIST') throw e;
       });
+      if ((await fs.lstat(file)).isSymbolicLink() ||
+          createHash('sha256').update(await fs.readFile(file)).digest('hex') !== sha256)
+        throw Error('Image cache integrity mismatch');
       await new Promise<void>((resolve, reject) =>
         execFile(
           'ffmpeg',
@@ -91,17 +100,32 @@ export async function cacheConversationImages(
 
 export async function conversationMediaFile(sha: string, mediaRoot?: string) {
   if (!/^[a-f0-9]{64}$/.test(sha)) throw Error('CONVERSATION_MEDIA_INVALID');
-  const configured = mediaRoot || process.env.STUDIO_DATA04_MEDIA_ROOT?.trim();
+  const configured = mediaRoot || conversationMediaRoot();
   if (!configured) throw Error('CONVERSATION_MEDIA_UNAVAILABLE');
   const root = path.resolve(configured);
   const matches = (
     await Promise.all(
       ['jpg', 'png', 'webp', 'gif'].map(async (ext) => {
         const file = path.join(root, `${sha}.${ext}`);
-        return (await fs.stat(file).catch(() => null))?.isFile() ? file : null;
+        return (await fs.lstat(file).catch(() => null))?.isFile() ? file : null;
       }),
     )
   ).filter((x): x is string => !!x);
   if (matches.length !== 1) throw Error('CONVERSATION_MEDIA_UNAVAILABLE');
   return matches[0];
+}
+
+export async function validateCachedConversationImage(asset: Attachment, mediaRoot?: string) {
+  if (asset.status !== 'DOWNLOADED' || !asset.sha256 ||
+      asset.localUri !== '/api/studio/data/conversations/media/' + asset.sha256) return false;
+  try {
+    const file = await conversationMediaFile(asset.sha256, mediaRoot);
+    const bytes = await fs.readFile(file);
+    const info = inspectImage(bytes);
+    return bytes.length === asset.bytes && info.mime === asset.mimeType &&
+      info.width === asset.width && info.height === asset.height &&
+      createHash('sha256').update(bytes).digest('hex') === asset.sha256;
+  } catch {
+    return false;
+  }
 }

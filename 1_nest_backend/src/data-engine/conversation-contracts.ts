@@ -27,7 +27,7 @@ export interface PublicPost {
     id: string;
     kind: 'IMAGE';
     sourceUrl: string;
-    relationEvidence: 'EXACT_ROOT_DOM_MEDIA';
+    relationEvidence: 'EXACT_ROOT_DOM_MEDIA' | 'EXACT_SELECTED_POST_MEDIA';
     status: 'DOWNLOADED' | 'URL_ONLY' | 'UNAVAILABLE';
     mimeType: string | null;
     width: number | null;

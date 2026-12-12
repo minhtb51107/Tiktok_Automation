@@ -14,6 +14,7 @@ param(
     [string]$ResumeEditorialBatch,
     [switch]$RetryEditorialTts,
     [switch]$RecoverDraftPronunciation,
+    [switch]$RecoverDraftMedia,
     [switch]$ProbeDiscovery,
     [ValidateNotNullOrEmpty()][string]$Topics = 'kinh nghi'+[char]0x1EC7+'m '+[char]0x0111+'i l'+[char]0x00E0+'m',
     [ValidateRange(1,3)][int]$VideoTarget = 3,
@@ -26,6 +27,10 @@ param(
     [string]$ItemId = '5ffe9fd3-06e0-44a7-bea2-4a9ceebc164f'
 )
 $ErrorActionPreference = 'Stop'
+if ($RecoverDraftMedia -and (!$ResumeEditorialBatch -or $RetryEditorialTts -or $RecoverDraftPronunciation -or $Action -ne 'Start' -or
+    !$PSBoundParameters.ContainsKey('SessionId') -or $SessionId -notmatch '^[a-f0-9-]{36}$')) {
+    throw 'RecoverDraftMedia requires Start, ResumeEditorialBatch and an explicit SessionId.'
+}
 if ($RecoverDraftPronunciation -and (!$ResumeEditorialBatch -or $RetryEditorialTts -or $Action -ne 'Start' -or
     !$PSBoundParameters.ContainsKey('SessionId') -or $SessionId -notmatch '^[a-f0-9-]{36}$')) {
     throw 'RecoverDraftPronunciation requires Start, ResumeEditorialBatch and an explicit SessionId.'
@@ -327,13 +332,14 @@ try {
     $token = [guid]::NewGuid().ToString('N') + [guid]::NewGuid().ToString('N')
     $liveEnabled = if ($ResumeEditorialBatch -or $ContinueAdmission -or ($BatchPilot -and $Action -eq 'Check')) {'0'} else {'1'}
     # Saved recovery masks the credential across Windows child-process inheritance.
-    if (!$BatchPilot -or $RetryEditorialTts -or $RecoverDraftPronunciation) { $settings.HUGGINGFACE_API_KEY=' ' }
+    if (!$BatchPilot -or $RetryEditorialTts -or $RecoverDraftPronunciation -or $RecoverDraftMedia) { $settings.HUGGINGFACE_API_KEY=' ' }
     $settings += @{
         PORT="$Port"; STUDIO_DATA_ROOT=$root; STUDIO_OPERATOR_ONLY='0'; STUDIO_AUTOMATION_ENABLED='1'
         STUDIO_AUTOMATION_TOKEN=$token; STUDIO_AUTOMATION_DISCORD_ENABLED='0'
         STUDIO_AUTOMATION_EDITORIAL_RESUME_BATCH=$ResumeEditorialBatch
         STUDIO_AUTOMATION_EDITORIAL_TTS_SESSION=$(if($RetryEditorialTts){$SessionId}else{''})
         STUDIO_AUTOMATION_DRAFT_SPEECH_SESSION=$(if($RecoverDraftPronunciation){$SessionId}else{''})
+        STUDIO_AUTOMATION_DRAFT_MEDIA_SESSION=$(if($RecoverDraftMedia){$SessionId}else{''})
         STUDIO_AUTOMATION_BATCH_PILOT=$(if($BatchPilot -and !$ResumeEditorialBatch){'1'}else{'0'})
         STUDIO_AUTOMATION_PILOT_EXCLUDED_ROOTS=$(if($BatchPilot){$SourceId}else{''})
         HUGGINGFACE_LEDGER_PATH=(Join-Path $root 'ai-inference-ledger.jsonl')

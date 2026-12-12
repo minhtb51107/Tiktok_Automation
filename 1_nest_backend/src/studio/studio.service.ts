@@ -7,7 +7,7 @@ import { classifyContext } from './context-classification';
 import { assertNoLocalProbe } from './local-probe-lease';
 import { ttsFailureCategory, LocalTtsExecution } from './tts-resource-policy';
 import { localOcr, imageNarration } from './media-ocr';
-import { conversationMediaFile } from '../data-engine/conversation-media';
+import { cacheConversationImages, conversationMediaFile, conversationMediaRoot, validateCachedConversationImage } from '../data-engine/conversation-media';
 import {
   validatePronunciations,
   SPEECH_DICTIONARY_VERSION,
@@ -595,6 +595,37 @@ export class StudioService {
     return this.renderJob(id, {revision, requestId, mode: 'DRAFT', preset, backgroundMode: 'SAVED', requireSparse}, tick, jobId, gate);
   }
   readonly publicAssets = new PublicAssets();
+  async prepareAutomaticSourceMedia(id: string, revision: number) {
+    return this.exclusive(async () => {
+      const session = await this.load(id);
+      if (session.revision !== revision) throw new ConflictException('STALE_REVISION');
+      const root = conversationMediaRoot();
+      let remaining = 4, changed = false;
+      for (const item of session.items.filter(row => row.selected)) {
+        for (const media of item.metadata?.media ?? []) {
+          const source = canonicalPost(item.sourceUrl);
+          const assetId = 'source-' + item.id + '-' + item.metadata.media.indexOf(media);
+          const fail = (reason: string): never => { throw new BadRequestException('LOCAL_MEDIA_REQUIRED: ' + assetId + ': ' + reason); };
+          if (!source || canonicalPost(item.rawExtraction?.url)?.url !== source.url ||
+              !item.rawExtraction?.media.some(observed => observed.url === media.url && observed.kind === media.kind))
+            fail('SOURCE_MEDIA_IDENTITY_MISMATCH');
+          if (media.kind !== 'IMAGE') fail('UNSUPPORTED_SOURCE_ATTACHMENT');
+          const cached = item.localSourceMedia?.find(row => row.sourceUrl === media.url);
+          if (cached && await validateCachedConversationImage(cached, root)) continue;
+          if (remaining <= 0) fail('SOURCE_MEDIA_DOWNLOAD_LIMIT');
+          remaining--;
+          const [stored] = await cacheConversationImages(source.id, [media],
+            item.observationEvidence?.observedAt ?? session.updatedAt, root, 'EXACT_SELECTED_POST_MEDIA');
+          if (!stored || !(await validateCachedConversationImage(stored, root))) fail(stored?.error ?? 'SOURCE_MEDIA_UNAVAILABLE');
+          item.localSourceMedia = [...(item.localSourceMedia ?? []).filter(row => row.sourceUrl !== media.url), stored];
+          changed = true;
+        }
+      }
+      if (!changed) return session;
+      delete session.project.timeline;
+      return this.persist(session);
+    });
+  }
   /**
    * Selects only the known local SERIOUS DRAFT assets. Local availability is
    * not a publishing-rights declaration; both assets remain UNKNOWN there.
@@ -1569,6 +1600,10 @@ export class StudioService {
           ...(raw.avatar ? { avatarUrl: raw.avatar } : {}),
         };
         item.mediaReferences = (raw.media || []).map((m: any) => m.url);
+        const attachments = (item.order === 0 ? root : collection.replies.find(reply => reply.id === own?.id))?.attachments;
+        if (attachments?.length)
+          item.localSourceMedia = structuredClone(attachments.filter(asset =>
+            (raw.media ?? []).some(media => media.url === asset.sourceUrl && media.kind === asset.kind)));
         item.selected =
           item.order === 0 ||
           (!!own &&

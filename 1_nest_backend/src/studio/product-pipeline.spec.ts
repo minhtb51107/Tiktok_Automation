@@ -203,6 +203,13 @@ describe('product pipeline snapshot', () => {
       };
       batch.results.push(result);
       await (service as any).saveAuto(batch);
+      const media = [{url:'https://scontent.cdninstagram.com/expired.jpg',kind:'IMAGE'}];
+      active.items[0].metadata = {media};
+      studio.prepareAutomaticSourceMedia = jest.fn(async () => { throw Error('LOCAL_MEDIA_REQUIRED: PUBLIC_IMAGE_HTTP_403'); });
+      await expect((service as any).continueAutomaticDraft(batch,result)).rejects.toThrow('LOCAL_MEDIA_REQUIRED');
+      expect(studio.normalizeAutomaticDraft).not.toHaveBeenCalled();
+      expect(studio.voiceAction).not.toHaveBeenCalled();
+      delete active.items[0].metadata;
       await (service as any).continueAutomaticDraft(batch,result);
       expect(studio.normalizeAutomaticDraft).toHaveBeenCalledWith(
         active.id,
