@@ -23,7 +23,10 @@ export function draftPronunciation(text:string, overrides?:Record<string,string>
       !input.changes.some(change=>change.start<=match.index&&change.end>=match.index+match[1].length))
     .filter(match=>!input.ambiguousTerms.some(term=>term.start===match.index))
     .map(match=>({term:match[1],start:match.index,end:match.index+match[1].length,reason:'EXPLICIT_DEFINITION_REQUIRES_EVIDENCE'}));
-  return {input,advisory,material:[...input.ambiguousTerms.filter(term=>!advisory.includes(term)),...explicitUnknown]};
+  const spelled=input.changes.filter(change=>change.ruleId==='TTS-READ-LETTERS'&&
+    !input.ambiguousTerms.some(term=>term.start===change.start))
+    .map(({before,start,end})=>({term:before,start,end,reason:'Abbreviation read letter by letter'}));
+  return {input,advisory:[...advisory,...spelled],material:[...input.ambiguousTerms.filter(term=>!advisory.includes(term)),...explicitUnknown]};
 }
 
 export function draftSpeechEligibility(text:string, overrides?:Record<string,string>) {

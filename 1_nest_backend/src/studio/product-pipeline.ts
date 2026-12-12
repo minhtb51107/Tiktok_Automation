@@ -19,7 +19,7 @@ import { EditorialStudioService } from '../data-engine/editorial.controller';
 import type { EditorialPlan, EditorialSection } from '../data-engine/editorial-contracts';
 import { observedContextViews } from '../data-engine/conversation-context';
 import { ContentQualityService } from '../data-engine/content-quality.controller';
-import { cascadeConversation, promotionalIntent } from '../data-engine/content-selection';
+import { cascadeConversation, classifyReplyPromotion, promotionalIntent } from '../data-engine/content-selection';
 import type { ThreadCollection, ConversationReview } from '../data-engine/conversation-contracts';
 import { assertRenderable, currentNarration, sourceBlockers } from './production-contract';
 import { validateDraftArtifact } from './production-artifact';
@@ -1078,9 +1078,15 @@ export class ProductPipelineService {
     }, (tick, jobId) => this.studio.runOperatorDraft(session.id, session.revision, requestId, tick, jobId, preset,
       async (current, props) => {
         assertRenderable(current, props, true);
+        if (current.items.some(item=>item.selected&&this.isCommercialReply(item)))
+          throw Error('COMMERCIAL_CALL_TO_ACTION');
         if (snapshotHash(current.project.timeline) !== snapshotHash(props.timeline)) throw Error('STALE_REVISION');
         await this.requireNarration(current);
       }, true));
+  }
+
+  private isCommercialReply(item: StudioSession['items'][number]) {
+    return item.sourceReference?.entityType==='COMMENT'&&classifyReplyPromotion(item.displayText)==='ADVERTISEMENT';
   }
 
   private async requireNarration(session: StudioSession) {
@@ -1196,6 +1202,20 @@ export class ProductPipelineService {
     const existing = result.renderJobId
       ? await this.studio.jobs.load(result.renderJobId)
       : await this.studio.jobs.findRequest(id, 'operator:automation-render', requestId);
+    if (!existing) {
+      const commercialReplies=current.items.filter(item=>this.isCommercialReply(item));
+      const commercialIds=new Set(commercialReplies.map(item=>canonicalPost(item.sourceUrl)?.id));
+      const plannedIds=result.checkpoint!=='PREPARED'&&result.durationPool?.length
+        ? result.durationCorrection??result.selectedSourceIds : null;
+      if(plannedIds ? plannedIds.some(key=>commercialIds.has(key)) : commercialReplies.some(item=>item.selected)){
+        result.status='QUALITY_FAILED';
+        result.failureCode='CONTENT_QUALITY_FAILED';
+        result.warnings=['COMMERCIAL_CALL_TO_ACTION'];
+        return;
+      }
+      if(result.durationPool?.length)
+        result.durationPool=result.durationPool.filter(source=>!commercialIds.has(source.id));
+    }
     if (result.checkpoint !== 'PREPARED' && !existing) {
       await this.checkAuto(batch);
       const blockers = sourceBlockers(current);

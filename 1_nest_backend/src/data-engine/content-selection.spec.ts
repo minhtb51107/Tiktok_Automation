@@ -231,3 +231,13 @@ test('substantive promotion remains useful but ranks below independent advice',(
     {id:'advice',displayText:advice,author:'b',score:20},
   ]).map(row=>row.id)).toEqual(['advice','mixed']);
 });
+
+test.each([
+  ['ĐÀO TẠO CHẾ TÁC dành cho người mới\n◆ Kỹ thuật: chọn vật liệu và đúc khuôn\n◆ Thực hành: đánh bóng bề mặt\n📍 Phố X | 📞 0900.111.222','ADVERTISEMENT'],
+  ['DỊCH VỤ TƯ VẤN dành cho khách hàng mới\nGói cơ bản: xem hồ sơ\nGói nâng cao: hướng dẫn thực hành\nĐặt lịch qua Zalo.','ADVERTISEMENT'],
+  ['Khóa học bên mình cam kết đầu ra nhé, quan tâm ib.','ADVERTISEMENT'],
+  ['Mình từng học ở phố X, mất ba tháng mới biết chọn dụng cụ. Đừng chỉ nhìn học phí vì các lớp ngắn thường không có thời gian thực hành.','NONE'],
+  ['Bạn nên thử trang điểm trên vài tông da khác nhau vì kỹ thuật lên màu không giống lúc tập ở nhà. Em có thể tham khảo cô này nhé. Cô dạy một kèm một.','MIXED'],
+])('classifies commercial intent independently of contact and course vocabulary (%s)',(body,classification)=>{
+  expect(classifyReplyPromotion(body)).toBe(classification);
+});

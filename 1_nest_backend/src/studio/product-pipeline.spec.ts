@@ -687,3 +687,22 @@ it('runs the candidate loop to its video target when exception review slots are 
   await (service as any).executeAuto(job.id);
   expect(process).toHaveBeenCalledTimes(4);
 });
+it.each(['DRAFT_CREATED','PREPARED'])('rechecks a cached selected course catalogue before resuming %s',async checkpoint=>{
+  const sourceId='Course01';
+  const displayText='CHƯƠNG TRÌNH dành cho học viên mới\nNền tảng: xử lý vật liệu\nThực hành: dự án cuối khóa\nHotline: 0900 111 222';
+  const studio={
+    load:jest.fn(async()=>({items:[{selected:true,displayText,
+      sourceReference:{entityType:'COMMENT'},sourceUrl:'https://www.threads.net/@example/post/'+sourceId}]})),
+    jobs:{findRequest:jest.fn(async()=>null)},
+    productionRenderHandoff:jest.fn(),
+    normalizeAutomaticDraft:jest.fn(),
+  };
+  const pipeline=new ProductPipelineService(studio as any,null,null,null);
+  const row={sessionId:'existing-session',checkpoint,selectedSourceIds:[sourceId],durationPool:[{id:sourceId}]};
+  await (pipeline as any).continueAutomaticDraft({id:'batch',request:{}},row);
+  expect(row).toMatchObject({
+    status:'QUALITY_FAILED',failureCode:'CONTENT_QUALITY_FAILED',warnings:['COMMERCIAL_CALL_TO_ACTION'],
+  });
+  expect(studio.normalizeAutomaticDraft).not.toHaveBeenCalled();
+  expect(studio.productionRenderHandoff).not.toHaveBeenCalled();
+});

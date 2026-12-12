@@ -10,7 +10,7 @@ import {classifyContext,type ContextAssessment} from '../studio/context-classifi
 export interface EditorialSelection {mode?:'THREAD_DISCUSSION'|'TOPIC_COMPILATION';selectedIds?:string[]}
 
 export const CONTENT_SELECTION = {
-  version:'content-selection/4',targetSeconds:[65,90] as [number,number],minimumSeconds:60,
+  version:'content-selection/5',targetSeconds:[65,90] as [number,number],minimumSeconds:60,
   maxSelectedComments:8,nearDuplicate:0.85,readingSpeed:1.3,
   profiles:{SERIOUS:{root:15,discussion:35,coherence:25,hook:10,popularity:5,topic:10},FUNNY:{root:10,discussion:35,coherence:20,hook:20,popularity:5,topic:10}},
 };
@@ -43,6 +43,17 @@ export function promotionalIntent(source:string) {
 }
 export function classifyReplyPromotion(text:string) {
   const body=text.normalize('NFC').toLocaleLowerCase('vi');
+  const [heading,...details]=body.split(/\r?\n/u).filter(line=>line.trim());
+  const catalogue=details.filter(line=>
+    /^\s*(?:[\p{S}\p{P}]+\s*|\d+[.)]\s+)?[^:：\n]{3,75}[:：]\s*\S/u.test(line)).length>=2;
+  const advertisedOffer=/^\s*[\p{S}\p{P}\s]*(?:đào tạo|khóa học|lớp học|chương trình|dịch vụ|gói dịch vụ|tuyển sinh)(?![\p{L}\p{N}_])/u.test(heading??'')&&
+    /(?:dành cho|khai giảng|tuyển sinh|chiêu sinh|học viên|khách hàng|học phí)/u.test(body);
+  const commercialContact=/(?:\b0(?:[ .-]?\d){8,10}\b|(?:hotline|zalo|đăng ký|ghi danh|đặt lịch|nhận tư vấn))/u.test(body);
+  const offerCatalogue=advertisedOffer&&catalogue&&commercialContact;
+  const ownedOffer=/(?:khóa học|lớp học|dịch vụ)\s+(?:bên mình|bên em|của mình|của em)\b/u.test(body)&&
+    /(?:cam kết|đăng ký|ưu đãi|(?<![\p{L}\p{N}_])(?:ib|inbox)(?![\p{L}\p{N}_]))/u.test(body);
+  const referral=/(?<![\p{L}\p{N}_])(?:c[oó] thể|nên|hãy)\s+tham khảo\s+(?:bạn này|người này|thầy này|cô này|chỗ này|bên này)/u.test(body)&&
+    /(?:dạy|nhận học viên|mở lớp|cung cấp dịch vụ)/u.test(body);
   const clauses=body.split(
     /[.!?;\n]+|,(?=\s*(?:ai (?:cần|muốn|quan tâm)|(?:bạn|mọi người) có thể liên hệ|hãy (?:nhắn|liên hệ)))/u,
   );
@@ -51,12 +62,14 @@ export function classifyReplyPromotion(text:string) {
     /(?:mô hình kinh doanh|cơ hội này|muốn thuê|dịch vụ|đang xây kênh|đăng ký)/u.test(body);
   const directHiring=/(?:bên mình|bên tôi|công ty mình)\s+(?:đang|có|cần)\s+tuyển/u.test(body)&&
     /(?:liên hệ zalo|gửi cv|gửi jd|nộp hồ sơ)/u.test(body);
-  if(!spam(text)&&!promotionalIntent(text)&&!directPitch&&!directHiring&&!clauses.some(line=>selfPromotion.test(line)))return 'NONE' as const;
+  if(!offerCatalogue&&!ownedOffer&&!referral&&!spam(text)&&!promotionalIntent(text)&&!directPitch&&!directHiring&&
+    !clauses.some(line=>selfPromotion.test(line)))return 'NONE' as const;
   const substantive=clauses.some(line=>{
     if(tokens(line).length<12||selfPromotion.test(line)||promotionalIntent(line)||
       /(?:^|\s)(?:ứng tuyển|tuyển dụng|inbox|inb|ib|dm|đăng ký|đặt hàng|nhắn (?:cho|tin|e|em|mình|tôi)|gửi cv|liên hệ)(?=\s|[,.:]|$)/u.test(line)||
       /^\s*(?:vị trí|lương|ca làm|yêu cầu|địa điểm|quyền lợi)\s*[:：]/u.test(line))return false;
     const viewpoint=/(?:mình|tôi|em) (?:từng|đã|gặp|thử|có thử|có nhờ|học được)|(?:nên|hãy|tốt hơn|có thể|đừng)\s+\p{L}+/u.test(line);
+    // Recommendations count when their rationale can stand without the referral.
     const explanation=/(?:^|\s)(?:vì|bởi vì|để tránh|để biết|kết quả|bài học|sau khi|nhờ vậy|từ đó|nếu .+ thì|(?:cho )?nên)(?=\s|$)/u.test(line);
     return viewpoint&&explanation;
   });

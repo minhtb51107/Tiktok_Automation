@@ -7,6 +7,7 @@ import {
   buildNormalizationRecord,
   clearSpeechNormalizerCache,
   normalizeSpeech,
+  occurrenceOverrideKey,
   prepareTtsInput,
   SPEECH_RULE_COUNT,
 } from './speech-normalizer';
@@ -522,7 +523,7 @@ it('resolves a previously unknown initialism only after its explicit in-source d
   expect(r.changes[1].evidence).toMatchObject({provenance:'SOURCE_EXPLICIT_DEFINITION',phrase:'kế hoạch tài chính'});
   expect(r.originalText).toBe(text);
   expect(prepareTtsInput(r.spokenText).ttsInputHash).toBe(r.ttsInputHash);
-  expect(prepareTtsInput('KHTC gửi hồ sơ.').spokenText).toBe('KHTC gửi hồ sơ.');
+  expect(prepareTtsInput('KHTC gửi hồ sơ.').spokenText).toBe('ca hát tê xê gửi hồ sơ.');
 });
 
 it('parks conflicting local definitions without reusing a reading from another context',()=>{
@@ -530,4 +531,28 @@ it('parks conflicting local definitions without reusing a reading from another c
   const r=prepareTtsInput(text);
   expect(r.spokenText).toBe(text);
   expect(r.ambiguousTerms.map(row=>row.term)).toEqual(['KHTC','KHTC']);
+});
+
+it('uses nearby relationship and address evidence without changing the script projection',()=>{
+  const source='C làm makeup đc 08 năm rồi nhưng với kinh nghiệm của em, thì chị nghĩ e nên học thêm. Xưa nyc dạy xăm, ctay rồi muốn quên hết nè ngđẹp. Bạn dạy 1:1.';
+  const result=prepareTtsInput(source);
+  expect(result.valid).toBe(true);
+  expect(result.spokenText).toBe('Chị làm makeup được tám năm rồi nhưng với kinh nghiệm của em, thì chị nghĩ em nên học thêm. Xưa người yêu cũ dạy xăm, chia tay rồi muốn quên hết nè người đẹp. Bạn dạy một kèm một.');
+  expect(result.originalText).toBe(source);
+  expect(normalizeSpeech(source,{mode:'SCRIPT'}).spokenText).toContain('C làm makeup');
+  expect(prepareTtsInput(source,{[occurrenceOverrideKey(source,source.indexOf('e nên'))]:'e'}).spokenText)
+    .toBe(result.spokenText);
+  expect(prepareTtsInput('C làm nhiệm vụ. Có thể chọn e nên kiểm tra lại.').spokenText).toBe('C làm nhiệm vụ. Có thể chọn e nên kiểm tra lại.');
+});
+
+it('uses readable acronym input but leaves references and unsupported meanings intact',()=>{
+  const source='Nhóm R&D thử mẫu. Mã KHTC chưa rõ. #R&D @KHTC';
+  const result=prepareTtsInput(source);
+  expect(result.spokenText).toBe('Nhóm a rờ en đê thử mẫu. Mã ca hát tê xê chưa rõ. #R&D @KHTC');
+  expect(result.changes).toEqual(expect.arrayContaining([
+    expect.objectContaining({before:'KHTC',ruleId:'TTS-READ-LETTERS',category:'LITERAL_LETTER_READING'}),
+  ]));
+  expect(prepareTtsInput('KHTC nghĩa là gì?').spokenText).toBe('KHTC nghĩa là gì?');
+  expect(prepareTtsInput('Giới thiệu BST thời trang mùa hè.').spokenText).toContain('bộ sưu tập thời trang');
+  expect(prepareTtsInput('Cài đặt cây BST.').spokenText).not.toContain('bộ sưu tập');
 });

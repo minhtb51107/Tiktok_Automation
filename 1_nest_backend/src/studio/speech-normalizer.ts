@@ -406,6 +406,13 @@ export function occurrenceOverrideKey(text:string,start:number) {
   return '@p:'+sha(text.normalize('NFC'))+':'+start;
 }
 
+const vietnameseLetterNames: Record<string,string> = {
+  A:'a', B:'bê', C:'xê', D:'đê', E:'e', F:'ép', G:'giê', H:'hát',
+  I:'i', J:'giây', K:'ca', L:'e lờ', M:'em mờ', N:'en nờ', O:'o',
+  P:'pê', Q:'quy', R:'e rờ', S:'ét', T:'tê', U:'u', V:'vê',
+  W:'vê kép', X:'ích', Y:'i dài', Z:'dét', Đ:'đê có gạch',
+};
+
 function core(
   src: string,
   mode: SpeechMode,
@@ -423,12 +430,24 @@ function core(
   const contextual=contextualDefinitions(src,spans,st.tokens);
   const candidates: Edit[] = contextual.edits.filter(edit=>!Object.keys(overrides).some(term=>
     src.slice(edit.start,edit.end).includes(term)));
+  if (mode === 'TTS') {
+    for (const match of src.matchAll(/(?<![\p{L}\p{N}_@#])R&D(?![\p{L}\p{N}_])/gu)) {
+      candidates.push({start:match.index,end:match.index+match[0].length,after:'a rờ en đê',
+        ruleId:'TTS-R-AND-D',stage:'PHRASE',category:'TTS_PHONETIC'});
+    }
+    for (const match of src.matchAll(/(?<=(?<![\p{L}\p{N}_])(?:dạy|học|kèm)[ \t])1[ \t]*:[ \t]*1(?![\p{L}\p{N}_])/giu)) {
+      candidates.push({start:match.index,end:match.index+match[0].length,after:'một kèm một',
+        ruleId:'TTS-ONE-TO-ONE-TUITION',stage:'PHRASE',category:'NUMBER'});
+    }
+  }
   // 1. User pronunciation overrides (highest priority, exact whole-term match).
   for (const [term, replacement] of Object.entries(overrides)) {
     if (term.startsWith('@p:')) {
       const position=Number(term.slice(term.lastIndexOf(':')+1));
       const token=st.tokens.find(row=>row.start===position);
-      if (mode==='TTS'&&token&&term===occurrenceOverrideKey(src,position)&&
+      // A historic KEEP_REGISTER decision carries no reading. It cannot
+      // suppress a later deterministic pronunciation backed by local context.
+      if (mode==='TTS'&&token&&replacement!==token.text&&term===occurrenceOverrideKey(src,position)&&
         !Object.prototype.hasOwnProperty.call(overrides,token.text)&&!inside(spans,token.start,token.end))
         candidates.push({ start:token.start,end:token.end,after:replacement,
           ruleId:'OVERRIDE-MACHINE-CONTEXT',stage:'OVERRIDE',category:'MACHINE_PRONUNCIATION' });
@@ -538,7 +557,31 @@ function core(
       if (!accepted.some((x) => c.start < x.end && c.end > x.start))
         accepted.push(c);
   accepted.sort((a, b) => a.start - b.start);
-  const changes: SpeechChange[] = accepted
+  // Letter readings retain abbreviation identity. Keep the ambiguity diagnostics
+  // and a separate edit record so this phonetic fallback cannot approve meaning.
+  const letterEdits: Edit[] = [];
+  if (mode === 'TTS') st.tokens.forEach((token, i) => {
+    if (inside(spans,token.start,token.end) || accepted.some(e=>token.start<e.end&&token.end>e.start)) return;
+    const ctx = contextFor(src,st,i);
+    const uppercase = /^[B-DF-HJ-NP-TV-XZĐ]{2,6}$/u.test(token.text) &&
+      !(token.text==='DC'&&ctx.prevSameClause?.lower==='washington') &&
+      !(token.text==='VS'&&ctx.nextSameClause?.lower==='code');
+    const unfamiliar = /^[b-df-hj-np-tv-xzđ]{2,5}$/u.test(token.text) &&
+      !AMBIGUOUS_REASONS[token.lower] && !PRESERVED_STYLE_TERMS.has(token.lower);
+    const vietnameseContext = [ctx.prevSameClause?.text, ctx.nextSameClause?.text]
+      .some(word=>word&&/[à-ỹ]/iu.test(word));
+    if ((!uppercase&&!unfamiliar)||!vietnameseContext||
+      contextual.conflicts.has(token.text) ||
+      contextual.edits.some(edit=>src.slice(edit.start,edit.end)===token.text) ||
+      /^(?:giá|mức|tiền|đơn vị)$/u.test(ctx.prevSameClause?.lower??'') ||
+      /^\s*,?\s*(?:nghĩa là|tức là|ý mình là|là viết tắt của|có nhiều nghĩa)(?![\p{L}\p{N}_])/u.test(src.slice(token.end))) return;
+    const letters = [...token.text.toUpperCase()].map(letter=>vietnameseLetterNames[letter]);
+    if (letters.some(letter=>!letter)) return;
+    letterEdits.push({start:token.start,end:token.end,after:letters.join(' '),
+      ruleId:'TTS-READ-LETTERS',stage:'CONTEXT',category:'LITERAL_LETTER_READING'});
+  });
+  const spokenEdits = [...accepted, ...letterEdits].sort((a,b)=>a.start-b.start);
+  const changes: SpeechChange[] = spokenEdits
     .filter((e) => e.after !== src.slice(e.start, e.end))
     .map((e) => ({
       start: e.start,
@@ -552,7 +595,7 @@ function core(
     }));
   const spoken = applyEdits(
     src,
-    accepted.map((e) => ({
+    spokenEdits.map((e) => ({
       start: e.start,
       end: e.end,
       after: e.after,

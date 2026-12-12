@@ -59,6 +59,17 @@ it('prepares harmless draft identifiers and preserves material number and word w
   expect(draftSpeechEligibility('Nộp cv qua cổng.').eligible).toBe(true);
 });
 
+it('reports letter reading as a draft advisory without resolving competing meanings',()=>{
+  const letters=draftSpeechEligibility('Mã KHTC gửi hồ sơ qua mạng.');
+  expect(letters.eligible).toBe(true);
+  expect(letters.input.spokenText).toContain('ca hát tê xê');
+  expect(letters.advisory).toEqual(expect.arrayContaining([
+    expect.objectContaining({term:'KHTC',start:3,end:7}),
+  ]));
+  expect(draftSpeechEligibility('Kế hoạch tài chính (KHTC) và kết hợp tổ chức (KHTC) là hai cách hiểu.').eligible)
+    .toBe(false);
+});
+
 it('replays exact historical references and rejects an ambiguous expansion with matching initials',()=>{
   const source=item('a','Căn cứ trên năng lực và KN làm việc. Cần vs thêm.');
   const targets=groupedPronunciationTargets([source],true);

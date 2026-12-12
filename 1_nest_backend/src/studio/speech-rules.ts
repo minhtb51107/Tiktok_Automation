@@ -350,6 +350,75 @@ const WORK_CTX = set(
 /** Single-token rules, evaluated in this order for each term (first match wins). */
 export const SPEECH_RULES: SpeechRule[] = [
   {
+    id: 'CTX-C-CHI-SELF-ADDRESS',
+    terms: ['c'],
+    spoken: 'chị',
+    category: 'TEENCODE',
+    caseMode: 'any',
+    ttsOnly: true,
+    when: (c) => c.clauseStart && has(set('làm','học','dạy','từng','đã'), n(c)) &&
+      /(?<![\p{L}\p{N}_])(?:thì\s+)?chị\s+(?:nghĩ|khuyên|thấy|nói|cũng)(?![\p{L}\p{N}_])/iu
+        .test(c.text.slice(c.token.end).split(/[.!?;\n]/u,1)[0]),
+  },
+  {
+    id: 'CTX-E-EM-ADDRESS',
+    terms: ['e'],
+    spoken: 'em',
+    category: 'TEENCODE',
+    caseMode: 'lower',
+    ttsOnly: true,
+    when: (c) => has(set('nên','định','muốn','xin','cảm'), n(c)) &&
+      has(c.sentenceWords,'chị','anh','em','dạ','ạ') && !gluedPunct(c),
+  },
+  {
+    id: 'CTX-NYC-RELATIONSHIP',
+    terms: ['nyc'],
+    spoken: 'người yêu cũ',
+    category: 'TEENCODE',
+    caseMode: 'lower',
+    ttsOnly: true,
+    when: (c) => has(c.sentenceWords,'chia','tay','ctay','yêu','hẹn','quên','quen'),
+  },
+  {
+    id: 'CTX-CTAY-RELATIONSHIP',
+    terms: ['ctay'],
+    spoken: 'chia tay',
+    category: 'TEENCODE',
+    caseMode: 'lower',
+    ttsOnly: true,
+    when: (c) => has(c.sentenceWords,'nyc','yêu','hẹn','quên','quen'),
+  },
+  {
+    id: 'TEEN-NGDEP',
+    terms: ['ngđẹp'],
+    spoken: 'người đẹp',
+    category: 'TEENCODE',
+    caseMode: 'lower',
+    ttsOnly: true,
+  },
+  {
+    id: 'CTX-CGAI-PERSON',
+    terms: ['cgai'],
+    spoken: 'con gái',
+    category: 'TEENCODE',
+    caseMode: 'lower',
+    ttsOnly: true,
+    when: (c) => has(set('nếu','là','mấy','các','bạn'), p(c)) &&
+      (c.clauseEnd || has(set('làm','học','thì','nên','thích','muốn'), n(c))),
+  },
+  {
+    id: 'CTX-BST-FASHION',
+    terms: ['BST','bst'],
+    spoken: 'bộ sưu tập',
+    category: 'ABBREVIATION',
+    caseMode: 'exact',
+    ttsOnly: true,
+    when: (c) => !has(c.sentenceWords,'cây','nhị','phân','thuật','toán') &&
+      ((c.sentenceWords.has('thời')&&c.sentenceWords.has('trang')) ||
+        c.sentenceWords.has('lookbook') ||
+        (c.sentenceWords.has('sàn')&&c.sentenceWords.has('diễn'))),
+  },
+  {
     id: 'CTX-TRL',
     terms: ['trl'],
     spoken: 'trả lời',
