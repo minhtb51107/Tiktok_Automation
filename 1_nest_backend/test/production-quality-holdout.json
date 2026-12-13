@@ -1,0 +1,84 @@
+{
+  "version": "production-quality/synthetic-holdout/1",
+  "provenance": "Unseen authored cases. Expected outcomes were fixed before evaluation from explicit speaker intent, context or product constraints. They are not labels for historical Threads data or synthesized audio.",
+  "editorial": [
+    {
+      "id": "offer-service-menu",
+      "text": "DỊCH VỤ CHỤP ẢNH dành cho cửa hàng\nGói sản phẩm: chụp nền trơn và tách nền\nGói chiến dịch: chụp bối cảnh và chỉnh màu\nĐặt lịch qua hotline: 0900 555 123",
+      "expected": "ADVERTISEMENT"
+    },
+    {
+      "id": "offer-enrolment",
+      "text": "TUYỂN SINH LỚP LÀM BÁNH cho người mới\nBuổi đầu: cân bột và nhào bột\nBuổi cuối: đóng gói thành phẩm\nKhai giảng tháng sau. Đăng ký qua Zalo.",
+      "expected": "ADVERTISEMENT"
+    },
+    {
+      "id": "useful-first-person-cost",
+      "text": "Tôi từng học ở phố Hàng Bông và đóng hai triệu. Sau một tháng tôi mới nhận ra nên hỏi số giờ thực hành trước, vì riêng việc đổi dụng cụ đã mất gần nửa buổi.",
+      "expected": "NONE"
+    },
+    {
+      "id": "useful-warning-contact",
+      "text": "Họ bảo mình nhắn số điện thoại để nhận tài liệu. Đừng gửi thông tin ngay vì mình từng bị gọi quảng cáo mấy ngày liền sau khi điền mẫu.",
+      "expected": "NONE"
+    },
+    {
+      "id": "mixed-own-class",
+      "text": "Nên tập ghi lại độ ẩm của bột vì cùng một công thức nhưng thời tiết thay đổi thì thời gian ủ khác nhau rất nhiều. Mình có lớp học cuối tuần, ai quan tâm thì inbox mình nhé.",
+      "expected": "MIXED"
+    },
+    {
+      "id": "mixed-recommend-instructor",
+      "text": "Bạn nên thử sửa ba mẫu khách đã trả lại vì như vậy sẽ biết cửa hàng thực sự gặp lỗi ở khâu nào. Nếu cần thêm hướng dẫn, em có thể tham khảo thầy này. Thầy dạy cuối tuần.",
+      "expected": "MIXED"
+    }
+  ],
+  "speech": [
+    {
+      "id": "supported-sister-and-younger-person",
+      "text": "C dạy may một thời gian, chị thấy e nên tập ráp tay áo trước.",
+      "contains": ["Chị dạy may", "em nên tập"],
+      "eligible": true
+    },
+    {
+      "id": "programming-name",
+      "text": "C dùng trong hệ nhúng, còn Python dễ thử nghiệm hơn.",
+      "contains": ["C dùng"],
+      "excludes": ["Chị dùng"]
+    },
+    {
+      "id": "ex-partner-context",
+      "text": "Mình gặp lại nyc sau khi chia tay ba năm, nhưng giờ chỉ là bạn.",
+      "contains": ["gặp lại người yêu cũ"],
+      "eligible": true
+    },
+    {
+      "id": "identifier-not-fashion",
+      "text": "Cài đặt cây BST để tìm khóa nhanh hơn.",
+      "excludes": ["bộ sưu tập"]
+    },
+    {
+      "id": "duration-leading-zero",
+      "text": "Mình làm ở xưởng đc 07 năm rồi.",
+      "contains": ["được bảy năm"],
+      "eligible": true
+    },
+    {
+      "id": "alphanumeric-production",
+      "text": "Dùng mô hình 3D để khách xem trước mẫu.",
+      "contains": ["ba đê"],
+      "eligible": true
+    },
+    {
+      "id": "unclear-price",
+      "text": "Mức giá cũ là 7,8.",
+      "eligible": false
+    },
+    {
+      "id": "material-ambiguous-abbreviation",
+      "text": "Phần này cần vs thêm rồi mới duyệt.",
+      "contains": ["vs"],
+      "eligible": false
+    }
+  ]
+}

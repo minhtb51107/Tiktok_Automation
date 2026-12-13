@@ -89,3 +89,62 @@ powershell.exe -NoProfile -File .\1_nest_backend\scripts\production-acceptance.p
 
 The report uses the saved-draft result `SAVED_DRAFTS_VALIDATED`. A fresh
 batch has its own acceptance result and must be verified separately.
+
+## Fresh production handoff, 2026-12-14
+
+The read-only replay combines the SHA-pinned historical captures with
+`production-quality/synthetic-holdout/1`. The additional cases were
+written and labelled from their stated speaker intent or language constraints
+before running the frozen production policies. The replay records every
+expected and actual result. It sends no provider requests. See
+`1_nest_backend/test/production-quality-holdout.json` for the inputs.
+
+The policies matched 6/6 editorial and 8/8 speech expectations on the
+authored cases. Of the 38 historical LIVE holdout items, 24 changed in
+the narration projection, 4 were ineligible at the DRAFT audio gate
+and 7 were eligible with an advisory or literal reading. The editorial
+classifier flagged no pure or mixed promotions on this historical split.
+There are no independently adjudicated labels on that split or listening
+results from this evaluation.
+
+### Operator execution
+
+The 2026-12-14 Vietnam budget day was open with an unscheduled policy.
+Preflight found 3 daily video slots, 8 inventory slots, 0 exception
+slots, 15 candidate attempts and 120 AI requests remaining. The
+last two historical days and the experimental makeup video remain in
+the production root. The launcher uses the independent exception-capacity
+policy and de-duplicates prior attempts. The explicit source ID below also
+excludes the stopped makeup experiment from fresh discovery.
+
+After releasing development resources, run in a standalone Windows
+PowerShell from the primary workspace.
+
+```powershell
+Set-Location 'D:\LCOM108_NMLT\code\100_bai_code\Tiktok_Automation_main'
+powershell.exe -NoProfile -File .\1_nest_backend\scripts\production-acceptance.ps1 -Action Start -BatchPilot -DataRoot 'D:\TikTokAutomationData\production\pilot-20261206' -SourceId DgdBFIoD3Ze -VideoTarget 3 -AttemptBudget 15 -AiRequestBudget 120
+```
+
+The default topic is the existing Vietnamese work-experience topic.
+The launcher uses one worker, 1080P60 and machine validation of
+the SPARSE_STATIC strategy. Completed videos enter manual review
+inventory. Use the same command with `-Action Status` to read status and logs
+or `-Action Stop` to drain. Recovery switches are outside this run.
+
+### Reporting the fresh run
+
+Use the run-specific report under `standalone-acceptance` in the data
+root. Count distinct LIVE attempted roots and editorial failure codes
+for the pinned production day. Count insufficient duration, provider
+failures and capacity deferrals separately. For attempted TTS and
+submitted renders, report each stage's success denominator. Retained
+or cache-hit WAVs count as reuse.
+
+Measure normalization coverage using the selected session items and
+their `automaticNormalization` checkpoints. Report material review
+holds, draft literal occurrences, resource failures, elapsed wall time,
+inference usage and estimated cost. Determine advertisement false
+acceptances and pronunciation quality by reviewing finished videos.
+Machine validation verifies an MP4's technical result. Owner acceptance
+requires an explicit decision for that exact video version. The fresh
+run remains pending at handoff.
