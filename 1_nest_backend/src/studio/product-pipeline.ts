@@ -27,7 +27,8 @@ import { assertRenderable, currentNarration, sourceBlockers } from './production
 import { validateDraftArtifact } from './production-artifact';
 import { snapshotHash } from './render-policy';
 import { canonicalPost } from '../data-engine/conversation-identity';
-import { AiInferenceLedger } from '../data-engine/ai-provider';
+import { AiInferenceLedger, isAiAvailabilityFailure } from '../data-engine/ai-provider';
+import { hash } from '../data-engine/rules';
 import type { AiBudgetScope } from '../data-engine/ai-provider';
 import { draftSpeechEligibility, groupedPronunciationTargets, scopedMachineOverrides, replayGroupedPronunciation,
   validateGroupedPronunciation, GROUPED_PRONUNCIATION_PROMPT, DRAFT_PRONUNCIATION_VERSION, type MachinePronunciationReading } from './draft-pronunciation';
@@ -97,6 +98,7 @@ export interface AutonomousVideoResult {
   renderJobId: string | null;
   status:
     | 'COMPLETED'
+    | 'PENDING_EDITORIAL'
     | 'NOT_ENOUGH_CONTENT'
     | 'QUALITY_FAILED'
     | 'AI_FAILED'
@@ -147,7 +149,7 @@ export interface AutomaticDispatch {
   reviewSlots?:number;
   dayKey: string;
   discoveryKeyword?: string;
-  recovery?: { batchId: string; collectionId: string; sourceUrl: string; cacheOnly?: boolean };
+  recovery?: { batchId: string; collectionId: string; sourceUrl: string; cacheOnly?: boolean; continuation?: boolean };
 }
 
 export interface TtsTimeoutRequest {
@@ -578,6 +580,9 @@ export class ProductPipelineService {
     return ['STUDIO_PRODUCT_AUTOMATION_LIVE_ENABLED','STUDIO_DATA_QUALITY_LIVE_ENABLED','STUDIO_DATA04_LIVE_ENABLED']
       .every(key => process.env[key] === '1') && this.quality?.collectionEnabled?.()!==false;
   }
+  aiAvailability(now = new Date()) {
+    return this.ai?.provider?.availability?.(now) ?? null;
+  }
 
   constructor(
     readonly studio: StudioService,
@@ -670,6 +675,8 @@ export class ProductPipelineService {
         if (old.requestKey !== requestKey) throw new ConflictException('AUTOMATION_REQUEST_ID_CONFLICT');
         return old;
       }
+      const availability = this.aiAvailability();
+      if (availability && !dispatch?.recovery?.cacheOnly) throw new ConflictException(availability.code);
       if (this.hasActiveAuto() || this.studio.hasHeavyWorker()) throw new ConflictException('RESOURCE_BLOCKED');
       const now = new Date().toISOString();
       const job: AutonomousProductBatch = {
@@ -1619,13 +1626,20 @@ export class ProductPipelineService {
 
   async savedAssessmentCandidate(batch: AutonomousProductBatch, result: AutonomousVideoResult, now = Date.now()) {
     if (!result.collectionId || result.sessionId || result.reviewDeferral) return null;
+    if (batch.browserInfrastructure?.cleanupVerified === false) return null;
     const sourceId=canonicalPost(result.sourceUrl)?.id;
     if(this.automaticDiscoveryProvider()==='TINYSEARCH'&&(!sourceId||!tinySearchCollectionAuthorized(sourceId)))return null;
     const budgetBlocked=['AI_BUDGET_EXHAUSTED','AI_FAILED'].includes(result.status) &&
       result.warnings.some(code=>code==='DAILY_AI_LIMIT_REACHED'||/^AI_(REQUEST|TOKEN|COST)_BUDGET_EXCEEDED$/.test(code));
     const cacheOnly=!!result.assessmentId&&!result.editorial&&
       (result.status==='NOT_ENOUGH_CONTENT'||result.status==='WAITING_HUMAN'&&result.warnings.includes('ROOT_TOPIC_REVIEW_REQUIRED'));
-    if(!budgetBlocked&&!cacheOnly)return null;
+    const continuation = Boolean(batch.dispatch && sourceId &&
+      (batch.collected?.attemptedRootIds?.includes(sourceId) || batch.dispatch.recovery?.continuation));
+    const parked = result.status === 'PENDING_EDITORIAL' ||
+      (result.status === 'AI_FAILED' && result.warnings.some(isAiAvailabilityFailure));
+    if ((!budgetBlocked && !cacheOnly && !(continuation && parked)) ||
+        (continuation && (batch.discoveryProvider ?? 'THREADS_PUBLIC_BROWSER') !== this.automaticDiscoveryProvider()))
+      return null;
     const record = await this.conversations.engine.collection(result.collectionId);
     const root = record.collection.root;
     const identity = canonicalPost(root.url);
@@ -1643,7 +1657,8 @@ export class ProductPipelineService {
         !(cachedTopic?cachedTopic.assessment.verdict==='RELEVANT':corroboratedRootTopic(root.originalText,batch.request.topic,root.topic))||
         !durationPlans(cascade.root,cascade.pool.filter(reply=>exact.candidates.some(row=>row.sourceId===reply.id&&assessedReplyDecision(row)==='ACCEPT')),batch.request.speed).length)return null;
     }
-    return {batchId:batch.id,collectionId:result.collectionId,sourceUrl:identity.url,...(cacheOnly?{cacheOnly:true}:{})};
+    return {batchId:batch.id,collectionId:result.collectionId,sourceUrl:identity.url,
+      ...(cacheOnly?{cacheOnly:true}:{}), ...(continuation&&!cacheOnly?{continuation:true}:{})};
   }
 
   private async exactTtsSession(batch: AutonomousProductBatch, row: AutonomousVideoResult) {
@@ -1921,7 +1936,9 @@ export class ProductPipelineService {
         if (recovery) {
           const original=await this.getAuto(recovery.batchId);
           const saved=original.results.find(row=>row.collectionId===recovery.collectionId && row.sourceUrl===recovery.sourceUrl);
-          if (!saved || !await this.savedAssessmentCandidate(original,saved)) throw Error('SAVED_COLLECTION_RECOVERY_INELIGIBLE');
+          const eligible=saved && await this.savedAssessmentCandidate(original,saved);
+          if (!eligible || (recovery.continuation && !eligible.continuation))
+            throw Error('SAVED_COLLECTION_RECOVERY_INELIGIBLE');
           collections=[(await this.conversations.engine.collection(recovery.collectionId)).collection];
           job.collected={discoveredRoots:0,collectedReplies:collections[0].replies.length};
         } else {
@@ -1965,8 +1982,30 @@ export class ProductPipelineService {
               cleanupVerified:!cleanupUnverified&&audits.length>0&&audits.every(a=>a.resources?.cleanupVerified&&a.resources.monitorExited&&a.resources.remainingPids?.length===0)};
           }
           await this.saveAuto(job);
+          // Keep imports ahead of editorial work. A later browser or provider
+          // failure must not strand completed, already charged captures.
+          if (job.dispatch && run.execution === 'LIVE') {
+            for (const [index,collection] of run.collections.entries()) {
+              const key=canonicalPost(collection.root.url)?.id;
+              if (!key || !job.collected.attemptedRootIds.includes(key) ||
+                job.results.some(row=>canonicalPost(row.sourceUrl)?.id===key)) continue;
+              if (run.captureHashes?.[collection.root.url] !== hash(collection)) {
+                job.errors.push('QUALITY_CAPTURE_INTEGRITY');
+                continue;
+              }
+              await this.checkAuto(job);
+              const imported=await this.conversations.engine.importCollection(collection,'auto-'+job.id+'-'+index);
+              const collectionId=imported.results[0]?.collectionId;
+              if (!collectionId) throw Error('AUTONOMOUS_COLLECTION_IMPORT_FAILED');
+              job.results.push({sourceUrl:collection.root.url,collectionId,assessmentId:null,sessionId:null,renderJobId:null,
+                status:'PENDING_EDITORIAL',checkpoint:'COLLECTED',selectedSourceIds:[],estimatedSeconds:null,
+                measuredSeconds:null,timelineSeconds:null,warnings:[]});
+              await this.saveAuto(job);
+            }
+          }
           if (fault || run.status === 'BLOCKED') {job.status='BLOCKED';return;}
-          collections=run.collections;
+          collections=run.collections.filter(collection=>!job.dispatch || run.execution!=='LIVE' ||
+            job.results.some(row=>row.sourceUrl===collection.root.url));
         }
         const known = new Set((await this.listAuto()).filter(row => row.id !== id)
           .flatMap(row => row.results.map(result => canonicalPost(result.sourceUrl)?.id).filter(Boolean)));
@@ -2004,6 +2043,10 @@ export class ProductPipelineService {
             job.results.filter(row=>row!==result&&row.status==='WAITING_HUMAN'&&!row.reviewDeferral).length>=job.dispatch.reviewSlots)
             result.reviewDeferral='EXCEPTION_REVIEW_CAPACITY';
           await this.saveAuto(job);
+          if (result.warnings.some(isAiAvailabilityFailure) || this.aiAvailability()) {
+            job.status='BLOCKED';
+            return;
+          }
         }
         delete job.resumeCandidateUrl;
         const complete=job.results.filter(row=>row.status==='COMPLETED').length;

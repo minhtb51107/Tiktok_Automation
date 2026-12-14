@@ -63,7 +63,7 @@ export function browserFailureCategory(code: string): BrowserFailureCategory {
   return 'UNKNOWN'; // Process exits and error text containing OOM are not Windows OOM evidence.
 }
 export const isBrowserInfrastructureFailure = (code: string) =>
-  /^CONVERSATION_(?:RESOURCE_MEASUREMENT_(?:STALE|UNAVAILABLE)|BROWSER_(?:CLEANUP_UNVERIFIED|BUSY_OR_CLEANUP_UNVERIFIED))$/.test(
+  /^CONVERSATION_(?:RESOURCE_MEASUREMENT_(?:STALE|UNAVAILABLE)|RESOURCE_GUARD_STOP_(?:PHYSICAL|COMMIT)|BROWSER_(?:CLEANUP_UNVERIFIED|BUSY_OR_CLEANUP_UNVERIFIED))$/.test(
     code,
   );
 export interface BrowserMonitorDiagnostics {

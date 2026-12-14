@@ -757,6 +757,76 @@ it('charges attempted collections that did not reach evaluation against the next
   expect(productionUsage(day)).toMatchObject({attempts:15,newVideos:1,waiting:1,aiRequests:1});
 });
 
+it('restarts during provider cooldown and finishes a charged capture with exhausted acquisition budget',async()=>{
+  const db=store(), now=new Date('2026-12-15T00:05:00+07:00');
+  const policy={...defaultAutomationPolicy(),mode:'ENABLED' as const,topics:['kinh nghiệm đi làm'],
+    dailyAttemptLimit:15,schedule:{enabled:false,start:'23:00',end:'07:00'}};
+  await db.savePolicy(policy);
+  const day=await db.day(productionWindow(now,policy.schedule).dayKey,now.toISOString());
+  const sourceUrl='https://www.threads.com/@fixture/post/SAVED';
+  const prior={id:'guarded-batch',dispatchRequestId:'prior',status:'BLOCKED',createdAt:now.toISOString(),
+    completedAt:now.toISOString(),request:{topic:policy.topics[0]},dispatch:{},
+    discoveryRunId:'a'.repeat(64),browserInfrastructure:{failureCode:'CONVERSATION_RESOURCE_GUARD_STOP_PHYSICAL',
+      cleanupVerified:true,diagnosticReference:'a'.repeat(64)},
+    collected:{attemptedRootIds:Array.from({length:15},(_,i)=>i?'FIXTURE'+i:'SAVED')},
+    errors:['CONVERSATION_RESOURCE_GUARD_STOP_PHYSICAL'],
+    results:[{sourceUrl,collectionId:'saved-collection',status:'PENDING_EDITORIAL',warnings:[]}]};
+  day.reservations.push({id:'reserved',requestId:'prior',batchId:prior.id,status:'RUNNING',
+    kind:'NEW_VIDEO',createdAt:now.toISOString(),finishedAt:null,candidateKey:null,renderJobId:null,sessionId:null,
+    dispatch:{topic:policy.topics[0],capacity:1,attempts:15,aiLimit:10,reviewSlots:10,preset:'1080P60',reviewBeforeRender:false,policyRevision:0}});
+  await db.put('days',day.dayKey,day);
+  const output=path.join(root,'artifact-fixture.mp4'), payload='synthetic artifact identity';
+  await fs.writeFile(output,payload);
+  const sha256=createHash('sha256').update(payload).digest('hex');
+  const manifest={sessionId:'session',jobId:'render',revision:3,preset:'1080P60',mode:'DRAFT',width:1080,
+    height:1920,fps:60,totalFrames:4200,frameRange:[0,4199],expectedDurationSeconds:70,completedAt:now.toISOString(),
+    probe:{format:{duration:'70'}, streams:[
+      {codec_type:'video',codec_name:'h264',width:1080,height:1920,avg_frame_rate:'60/1',nb_read_frames:'4200',duration:'70'},
+      {codec_type:'audio',codec_name:'aac',duration:'70'},
+    ]}};
+  const studio={hasHeavyWorker:()=>false,withProductionWorker:async task=>task(),
+    load:async()=>({revision:manifest.revision,items:[]}),
+    renders:{load:async()=>manifest,output:async()=>output}};
+  const batches:any[]=[prior];
+  let cooldown=true;
+  const dispatch=jest.fn(async(body:any,config:any)=>{
+    const batch={id:'continued-batch',dispatchRequestId:body.requestId,status:'COMPLETED',
+      createdAt:now.toISOString(),completedAt:now.toISOString(),dispatch:config,errors:[],
+      results:[{...prior.results[0],status:'COMPLETED',sessionId:'session',renderJobId:'render',selectedSourceIds:['SAVED'],
+        artifact:{preset:'1080P60',sha256},aiLedgerIds:['charged-ai']}]};
+    batches.push(batch);
+    return batch;
+  });
+  const probe=jest.fn(async()=>({healthy:true,report:{samples:4}}));
+  const restart=()=>{
+    const service=new AutomationService(store(),new AutomationReviewService(store(),studio as any),{
+    listAuto:async()=>batches,hasActiveAuto:()=>false,productionLiveAuthorized:()=>true,startAuto:dispatch,
+    aiAvailability:()=>cooldown?{code:'AI_PROVIDER_COOLDOWN',nextProbeAt:new Date(+now+120000).toISOString()}:null,
+    savedAssessmentCandidate:async batch=>batch===prior?
+      {batchId:prior.id,collectionId:'saved-collection',sourceUrl,continuation:true}:null,
+    } as any,studio as any);
+    Object.assign(service,{owned:true,runtimePreflight:async()=>true,browserHealthProbe:probe});
+    return service;
+  };
+  await restart().tick(now);
+  await restart().tick(new Date(+now+61000));
+  expect(probe).toHaveBeenCalledTimes(1);
+  expect(dispatch).not.toHaveBeenCalled();
+  let usage=productionUsage(await db.day(day.dayKey,now.toISOString()));
+  expect(usage).toMatchObject({attempts:15,discoveryAttempts:1,newVideos:0,aiRequests:0});
+  cooldown=false;
+  await restart().tick(new Date(+now+121000));
+  expect(dispatch).toHaveBeenCalledTimes(1);
+  expect(dispatch.mock.calls[0][1].recovery).toMatchObject({collectionId:'saved-collection',continuation:true});
+  const service=restart();
+  await service.tick(new Date(+now+136000));
+  await service.tick(new Date(+now+150000));
+  expect(dispatch).toHaveBeenCalledTimes(1);
+  usage=productionUsage(await db.day(day.dayKey,now.toISOString()));
+  expect(usage).toMatchObject({attempts:15,discoveryAttempts:1,newVideos:1,aiRequests:1});
+  expect(await service.videos()).toMatchObject([{rootSourceId:'SAVED',reviewStatus:'PENDING',versions:[{sha256}]}]);
+});
+
 it('pins the pilot budget and drains at its persisted window end instead of dispatching on a new day',async()=>{
   const db=store();
   process.env.STUDIO_AUTOMATION_BATCH_PILOT='1';
@@ -804,7 +874,7 @@ it.each(['EMPTY','UNKNOWN'] as const)('bounds %s discovery independently of cand
   }
   for(const offset of [61000,80000,95000,120000]) await service.tick(new Date(+date+offset));
   const queries=dispatch.mock.calls.map(([,config])=>config.discoveryKeyword);
-  expect(queries).toEqual(outcome==='EMPTY'?[topic,'đi làm','chia sẻ '+topic]:[topic,topic]);
+  expect(queries).toEqual(outcome==='EMPTY'?[topic,'chia sẻ '+topic,topic+' thực tế']:[topic,topic]);
   expect(dispatch.mock.calls.every(([body])=>body.topic===topic)).toBe(true);
   const state=await db.day('2026-11-26',date.toISOString());
   expect(productionUsage(state)).toMatchObject({attempts:0,discoveryAttempts:queries.length,aiRequests:0});

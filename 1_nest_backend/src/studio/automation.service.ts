@@ -37,6 +37,7 @@ import {
 } from './product-pipeline';
 import { StudioService } from './studio.service';
 import { canonicalPost } from '../data-engine/conversation-identity';
+import { isAiAvailabilityFailure } from '../data-engine/ai-provider';
 import { validateDraftArtifact } from './production-artifact';
 import { isOperatorRenderPreset } from './render.types';
 import { assertRenderable } from './production-contract';
@@ -54,7 +55,7 @@ const DISCOVERY_RECOVERY_DELAY_MS = 60000;
 const freshDiscovery = (row: ProductionReservation) => row.dispatch && !row.dispatch.recovery;
 
 function discoveryKeywords(topic: string) {
-  const variants = [topic.replace(/^kinh nghiệm\s+/iu,''), 'chia sẻ '+topic, topic+' thực tế'];
+  const variants = ['chia sẻ '+topic, topic+' thực tế'];
   return [...new Set([topic,...variants.filter(query=>query.length<=120)])].slice(0,3);
 }
 
@@ -154,10 +155,10 @@ export function productionUsage(day: ProductionDay) {
       (r) => r.kind === 'NEW_VIDEO' && r.status === 'WAITING_HUMAN',
     ).length,
     attempts:
-      candidates.filter((row) => !row.cachedRecovery).length +
+      candidates.filter((row) => !row.cachedRecovery && !row.chargedContinuation).length +
       batches.reduce((n,r)=>{
-        if(active(r)||r.dispatch?.recovery?.cacheOnly) return n;
-        const evaluated=candidates.filter(c=>c.batchId===r.batchId&&c.kind==='NEW_VIDEO'&&!c.cachedRecovery).length;
+        if(active(r)||r.dispatch?.recovery?.cacheOnly||r.dispatch?.recovery?.continuation) return n;
+        const evaluated=candidates.filter(c=>c.batchId===r.batchId&&c.kind==='NEW_VIDEO'&&!c.cachedRecovery&&!c.chargedContinuation).length;
         const acquisitions=r.acquisitionAttempts??0;
         // Old ledgers lack acquisition evidence and keep their original accounting.
         return n+Math.max(0,acquisitions-evaluated,(r.acquisitionAttempts===undefined&&!r.infrastructureFailure&&!evaluated)?1:0);
@@ -356,6 +357,7 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
         'browser',
       ),
       active: this.pipeline.hasActiveAuto(),
+      aiAvailability: this.pipeline.aiAvailability?.() ?? null,
       blocker: this.blocker,
       capacity,
       usage: { newVideos, waiting, attempts, discoveryAttempts, discoveryLimit:DISCOVERY_BATCH_LIMIT, rerenders, aiRequests,
@@ -583,7 +585,7 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
         slot.error = [
           ...batch.errors,
           ...batch.results.flatMap((r) => r.warnings),
-        ].find((e) => /ACCESS|LOGIN|CAPTCHA|429|TINYSEARCH_(?:QUOTA_EXHAUSTED|HTTP_40[13])|AI_.*BUDGET|RESOURCE/.test(e));
+        ].find((e) => isAiAvailabilityFailure(e) || /ACCESS|LOGIN|CAPTCHA|429|TINYSEARCH_(?:QUOTA_EXHAUSTED|HTTP_40[13])|AI_.*BUDGET|RESOURCE/.test(e));
         dirty = true;
       }
       if (slot.batchId !== batch.id) throw Error('AUTOMATION_BATCH_MISMATCH');
@@ -608,7 +610,7 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
             ? 'COMPLETED'
             : row.status === 'WAITING_HUMAN'
               ? 'WAITING_HUMAN'
-              : 'FAILED';
+              : row.status === 'PENDING_EDITORIAL' ? 'RESERVED' : 'FAILED';
         let review: ReviewRequest;
         if (status === 'COMPLETED') {
           const video = await this.saveVideo(batch, row);
@@ -688,6 +690,7 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
           ...(slot.dispatch?.recovery?.cacheOnly
             ? { cachedRecovery: true }
             : {}),
+          ...(slot.dispatch?.recovery?.continuation ? { chargedContinuation: true } : {}),
         };
         if (JSON.stringify(old) !== JSON.stringify(next)) {
           if (old) day.reservations[day.reservations.indexOf(old)] = next;
@@ -842,11 +845,15 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
 
   private async nextSavedAssessment(
     day: ProductionDay,
+    days: ProductionDay[],
     batches: AutonomousProductBatch[],
     now: Date,
-    providerAvailable: boolean,
+    aiLimit: number,
+    attempts: number,
   ) {
-    const considered = new Set<string>();
+    const considered = new Set(batches.flatMap(batch => batch.results
+      .filter(row => row.sessionId || row.renderJobId)
+      .map(row => canonicalPost(row.sourceUrl)?.id)));
     for (const batch of batches
       .slice()
       .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))) {
@@ -859,7 +866,8 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
           !row.collectionId ||
           day.reservations.some(
             (slot) =>
-              slot.dispatch?.recovery?.collectionId === row.collectionId ||
+              (slot.dispatch?.recovery?.collectionId === row.collectionId &&
+                !(slot.batchId === batch.id && row.warnings.some(isAiAvailabilityFailure))) ||
               slot.candidateKey === key && slot.error === 'EXCEPTION_REVIEW_CAPACITY',
           )
         )
@@ -869,8 +877,10 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
           row,
           now.getTime(),
         );
-        if (recovery && (providerAvailable || recovery.cacheOnly))
-          return { recovery, topic: batch.request.topic };
+        if (recovery?.continuation && !days.some(record => record.reservations.some(slot =>
+          slot.batchId===batch.id && slot.candidateKey===key && !slot.dispatch))) continue;
+        if (recovery && (recovery.cacheOnly || aiLimit > 0 && (recovery.continuation || attempts > 0)))
+          return { recovery, topic: batch.request.topic, keyword: batch.dispatch?.discoveryKeyword };
       }
     }
     return null;
@@ -883,6 +893,7 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
       const window = productionWindow(now, policy.schedule);
       const days = await this.store.list<ProductionDay>('days');
       const batches = await this.pipeline.listAuto();
+      const aiAvailability = this.pipeline.aiAvailability?.(now);
       const savedOnly=process.env.STUDIO_AUTOMATION_SAVED_BATCH_ID;
       const editorialBatch=process.env.STUDIO_AUTOMATION_EDITORIAL_RESUME_BATCH;
       const savedBatch=savedOnly?batches.find(batch=>batch.id===savedOnly):undefined;
@@ -940,7 +951,7 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
           day,
           batches,
           now,
-          !savedOnly && !editorialTts && canRecover && infrastructureReady && !ttsWait && (!!editorialBatch||day.dayKey===window.dayKey),
+          !savedOnly && !editorialTts && canRecover && infrastructureReady && !ttsWait && !aiAvailability && (!!editorialBatch||day.dayKey===window.dayKey),
           editorialBatch,
         );
       if (
@@ -992,10 +1003,15 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
         await this.launchRevision(day.dayKey, pendingEdit.id);
         return;
       }
+      if (aiAvailability) {
+        this.blocker = aiAvailability.code;
+        return;
+      }
       if (day.reservations.some((x) => x.dispatch && active(x))) return;
       const failures = day.reservations
         .filter(
-          (r) => r.dispatch && !isBrowserInfrastructureFailure(r.error ?? ''),
+          (r) => r.dispatch && !r.infrastructureFailure && !isBrowserInfrastructureFailure(r.error ?? '') &&
+            !isAiAvailabilityFailure(r.error ?? ''),
         )
         .slice(-3);
       if (
@@ -1035,9 +1051,11 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
       }
       const saved = await this.nextSavedAssessment(
         day,
+        days,
         batches,
         now,
-        aiLimit > 0 && attempts > 0,
+        aiLimit,
+        attempts,
       );
       if ((aiLimit <= 0 || attempts <= 0) && !saved) {
         this.blocker = attempts <= 0 ? 'CANDIDATE_BUDGET_EXHAUSTED' : 'AI_BUDGET_EXHAUSTED';
@@ -1069,7 +1087,8 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
             topic,
             capacity: saved ? 1 : capacity,
             attempts: saved ? 1 : attempts,
-            ...(saved ? { recovery: saved.recovery } : { discoveryKeyword: discovery.keyword }),
+            ...(saved ? { recovery: saved.recovery, ...(saved.keyword ? {discoveryKeyword:saved.keyword} : {}) }
+              : { discoveryKeyword: discovery.keyword }),
             aiLimit: saved?.recovery.cacheOnly ? 0 : aiLimit,
             reviewSlots: slots.exceptionReviewSlots,
             preset: policy.renderPreset,

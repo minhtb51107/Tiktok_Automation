@@ -4,6 +4,7 @@ import { describe, expect, it, jest } from '@jest/globals';
 import { mkdtemp, writeFile, rm } from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
+import { hash } from '../data-engine/rules';
 
 const session = (overrides: any = {}) => ({
   id: '00000000-0000-4000-8000-000000000001',
@@ -661,6 +662,49 @@ it('limits saved editorial TTS recovery to the expressly scoped session and orig
     else process.env.STUDIO_AUTOMATION_EDITORIAL_TTS_SESSION=sessionScope;
   }
 });
+
+it.each(['CONVERSATION_RESOURCE_GUARD_STOP_PHYSICAL','AI_RATE_LIMITED'])(
+  'preserves all seven verified captures before stopping for %s',async code=>{
+    const collections=Array.from({length:7},(_,i)=>({
+      root:{id:'FIXTURE'+i,url:'https://www.threads.com/@author/post/FIXTURE'+i,
+        originalText:'Kinh nghiệm làm việc từ fixture.',provenance:{observedAt:new Date().toISOString(),synthetic:false}},replies:[],
+    }));
+    const now=Date.now(), resource=code.startsWith('CONVERSATION');
+    const run={id:'verified-run',execution:'LIVE',status:resource?'BLOCKED':'COMPLETED',candidates:[],collections,
+      captureHashes:Object.fromEntries(collections.map(row=>[row.root.url,hash(row)])),
+      attemptedRootIds:[...collections.map(row=>row.root.id),...(resource?['EIGHTH']:[])],
+      errors:resource?[code]:[],accessAudits:resource?[{outcome:code,resources:{cleanupVerified:true,monitorExited:true,remainingPids:[]}}]:[]};
+    const job:any={id:'fixture-batch',status:'QUEUED',request:{targetVideos:3,maxRunMs:10000},dispatch:{},
+      results:[],errors:[]};
+    const imports=jest.fn(async (collection:typeof collections[number])=>({results:[{collectionId:collection.root.id}]}));
+    const service=new ProductPipelineService({withProductionWorker:async(work)=>work()} as any,
+      {engine:{importCollection:imports,collection:async id=>({collection:collections.find(c=>c.root.id===id)})}} as any,
+      null,null,{data:{studio:{withControlledCollection:async(work)=>work()}},engine:{start:async()=>run}} as any);
+    const evaluate=jest.fn(async(_job,_collection,row:any)=>{
+      row.status='AI_FAILED';
+      row.warnings=['AI_RATE_LIMITED'];
+      row.aiLedgerIds=['request-a'];
+    });
+    Object.assign(service,{getAuto:async()=>job,listAuto:async()=>[job],checkAuto:async()=>undefined,saveAuto:async()=>undefined,
+      processAutomaticCollection:evaluate});
+    await (service as any).executeAuto(job.id);
+    expect(job.status).toBe('BLOCKED');
+    expect(imports).toHaveBeenCalledTimes(7);
+    expect(evaluate).toHaveBeenCalledTimes(resource?0:1);
+    expect(job.results.filter(row=>row.status==='PENDING_EDITORIAL')).toHaveLength(resource?7:6);
+    expect(job.collected.attemptedRootIds).toHaveLength(resource?8:7);
+    if(resource) expect(job.browserInfrastructure).toMatchObject({failureCode:code,cleanupVerified:true});
+    for(const row of job.results) {
+      await expect(service.savedAssessmentCandidate(job,row,now)).resolves.toMatchObject({
+        continuation:true,collectionId:row.collectionId,sourceUrl:row.sourceUrl,
+      });
+    }
+    if(resource){
+      job.browserInfrastructure.cleanupVerified=false;
+      await expect(service.savedAssessmentCandidate(job,job.results[0],now)).resolves.toBeNull();
+    }
+  },
+);
 
 it('runs the candidate loop to its video target when exception review slots are zero',async()=>{
   const collections=Array.from({length:5},(_,i)=>({root:{url:'https://www.threads.com/@author/post/TEST'+i},replies:[]}));

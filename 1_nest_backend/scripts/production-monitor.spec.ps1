@@ -35,6 +35,9 @@ try {
     Assert (((Get-MonitorFrame $view 0).text -join ' ').Contains('ĐANG CHỜ')) 'Waiting state'
     $view.blocker='INVENTORY_FULL'
     Assert (((Get-MonitorFrame $view 0).text -join ' ') -match 'BỊ CHẶN.*Kho đã đầy.*INVENTORY_FULL') 'Localized blocker and code'
+    $view.blocker='AI_PROVIDER_COOLDOWN';$view.retry=$now.AddSeconds(60);$view.continuing=$true
+    $frame=(Get-MonitorFrame $view 0).text -join ' '
+    Assert ($frame -match 'giới hạn tốc độ.*AI_PROVIDER_COOLDOWN.*03:01:00.*tiếp tục từ bộ dữ liệu đã thu thập') 'Cooldown deadline and saved continuation'
     $view.online=$false
     Assert (((Get-MonitorFrame $view 0).text -join ' ').Contains('ĐÃ DỪNG')) 'Stopped state'
     $view.started=$now.AddHours(-2)

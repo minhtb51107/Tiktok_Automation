@@ -16,6 +16,37 @@ const response = {
 };
 
 describe('Hugging Face bounded provider', () => {
+  test.each([false,true])('persists a 429 across restart and bounds retry (exhausted quota: %s)',async quota=>{
+    const dir=await mkdtemp(path.join(tmpdir(),'ai-ledger-cooldown-'));
+    try{
+      const at=new Date('2026-12-15T00:05:00+07:00');
+      jest.useFakeTimers({now:at});
+      const env={STUDIO_DATA_ROOT:dir,HUGGINGFACE_API_KEY:'FIXTURE_ONLY'};
+      const send=jest.fn(async()=>{
+        throw {httpResponse:new Response(JSON.stringify({code:quota?'insufficient_quota':'rate_limited'}),{
+          status:429,headers:quota?{}:{'Retry-After':'120'},
+        })};
+      });
+      const restart=()=>new HuggingFaceContentProvider(env,(()=>({chatCompletion:send})) as any);
+      const request={system:'test',input:{},maxTokens:10,invocationKey:'first-root'};
+      await expect(restart().completeJson(request)).rejects.toThrow('AI_RATE_LIMITED');
+      expect(restart().availability()).toEqual(quota
+        ? {code:'AI_PROVIDER_QUOTA_EXHAUSTED',nextProbeAt:null}
+        : {code:'AI_PROVIDER_COOLDOWN',nextProbeAt:new Date(+at+120000).toISOString()});
+      jest.setSystemTime(new Date(+at+90000));
+      await expect(restart().completeJson({...request,invocationKey:'second-root'})).rejects
+        .toThrow(quota?'AI_PROVIDER_QUOTA_EXHAUSTED':'AI_PROVIDER_COOLDOWN');
+      expect(send).toHaveBeenCalledTimes(1);
+      jest.setSystemTime(new Date(+at+121000));
+      if(!quota) await expect(restart().completeJson(request)).rejects.toThrow('AI_RATE_LIMITED');
+      jest.setSystemTime(new Date(+at+400000));
+      await expect(restart().completeJson(request)).rejects
+        .toThrow(quota?'AI_PROVIDER_QUOTA_EXHAUSTED':'AI_PROVIDER_RETRY_LIMIT');
+      expect(send).toHaveBeenCalledTimes(quota?1:2);
+      expect(new AiInferenceLedger(env).events().filter(e=>e.status==='PENDING')).toHaveLength(quota?1:2);
+    } finally {jest.useRealTimers();await rm(dir,{recursive:true,force:true});}
+  });
+
   test.each([
     ['HUGGINGFACE_REQUEST_BUDGET','1','AI_REQUEST_BUDGET_EXCEEDED'],
     ['HUGGINGFACE_TOKEN_BUDGET','100','AI_TOKEN_BUDGET_EXCEEDED'],

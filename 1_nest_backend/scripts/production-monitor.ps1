@@ -13,6 +13,9 @@ $script:monitorBlockers = @{
     DISCOVERY_EXHAUSTED='Đã hết lượt tìm nguồn trong cửa sổ này.'
     DISCOVERY_RECOVERY_COOLDOWN='Đang chờ trước khi thử tìm nguồn lại.'
     AI_BUDGET_EXHAUSTED='Đã sử dụng hết ngân sách AI hôm nay.'
+    AI_PROVIDER_COOLDOWN='Nhà cung cấp AI giới hạn tốc độ. Đang chờ trước khi kết nối lại.'
+    AI_PROVIDER_QUOTA_EXHAUSTED='Hạn mức của nhà cung cấp AI đã hết.'
+    AI_PROVIDER_RETRY_LIMIT='Đã hết lượt tự động kết nối lại với nhà cung cấp AI hôm nay.'
     CANDIDATE_BUDGET_EXHAUSTED='Đã hết lượt xử lý ứng viên hôm nay.'
     RESOURCE_BLOCKED='Máy chưa đủ tài nguyên để bắt đầu lượt mới.'
     SOURCE_COOLDOWN='Nguồn đang giới hạn lượt truy cập.'
@@ -230,7 +233,7 @@ function Get-MonitorSnapshot([string]$Root,$Status,$State,$Started,$Now) {
         $wav=@($row.audioExecution | Where-Object {$_.itemId -and $_.assetId} | ForEach-Object itemId | Select-Object -Unique)
         $audio=@{done=$wav.Count;total=$row.selectedSourceIds.Count}
     }
-    $blocker=$Status.blocker
+    $blocker=if($Status.policy.mode -eq 'ENABLED' -and $Status.aiAvailability){$Status.aiAvailability.code}else{$Status.blocker}
     if (!$Status -and $Started) { $blocker='API_UNAVAILABLE' }
     if (!$blocker -and $wait.status -eq 'WAITING') { $blocker='TTS_RESOURCE_WAIT' }
     if (!$blocker -and $batch.status -in @('FAILED','BLOCKED')) { $blocker=@(@($row.warnings)+@($batch.errors) | Where-Object {$_ -match '^[A-Z][A-Z0-9_]{3,100}$'} | Select-Object -First 1)[0] }
@@ -248,6 +251,7 @@ function Get-MonitorSnapshot([string]$Root,$Status,$State,$Started,$Now) {
     $topic=if($Status.active -or $wait.status -eq 'WAITING'){$batch.request.topic}
     if (!$topic) { $topic=$policy.topics -join ', ' }
     $retry=if ($wait.status -eq 'WAITING') {$wait.nextProbeAt}
+    if (!$retry -and $blocker -eq $Status.aiAvailability.code) { $retry=$Status.aiAvailability.nextProbeAt }
     if (!$retry -and $Status.infrastructure.nextProbeAt) {
         $probe=Get-MonitorLocalTime $Status.infrastructure.nextProbeAt
         if($probe -gt $Now){$retry=$probe}
@@ -276,6 +280,7 @@ function Get-MonitorSnapshot([string]$Root,$Status,$State,$Started,$Now) {
         topic=$topic; day=$dayKey; usage=$usage; inventory=$inventory; ledger=(Get-MonitorLedger $Root $dayKey $policy.schedule)
         resource=(Get-MonitorResources $Root $Now); blocker=$blocker; retry=$retry; nextWindow=$nextWindow
         stageStart=$stageStart; batchStart=$batch.startedAt; sourceStart=$reservation.createdAt; sourceId=$sourceId; title=$title
+        continuing=[bool]($Status.active -and $batch.dispatch.recovery.continuation)
         stages=@(Get-MonitorStages $Status $batch $row $discovery $inInventory)
         frames=$frames; audio=$audio; events=@($events | Sort-Object {$_.at} | Select-Object -Last 8)
         logDirectory=$State.logDirectory
@@ -316,6 +321,7 @@ function Get-MonitorFrame($View,[int]$FrameNumber) {
         New-MonitorLine "$description  [$(Get-MonitorText $View.blocker 80)]" Yellow
     }
     if ($View.retry) { New-MonitorLine ("Mốc kiểm tra đã lưu  $(Format-MonitorTime $View.retry)") Yellow }
+    if ($View.continuing) { New-MonitorLine 'Đang tiếp tục từ bộ dữ liệu đã thu thập.' Cyan }
     if ($View.nextWindow) { New-MonitorLine ("Cửa sổ tiếp theo  $(Format-MonitorTime $View.nextWindow)") Yellow }
     New-MonitorLine ''
     $candidateLabel=if($View.status.active){'ỨNG VIÊN'}else{'ỨNG VIÊN GẦN NHẤT'}

@@ -86,6 +86,7 @@ export interface ProductionReservation {
       collectionId: string;
       sourceUrl: string;
       cacheOnly?: boolean;
+      continuation?: boolean;
     };
   };
   aiLedgerIds?: string[];
@@ -94,6 +95,7 @@ export interface ProductionReservation {
   discoveryOutcome?: 'RESULTS' | 'EMPTY' | 'FAILED';
   discoveryErrors?: string[];
   cachedRecovery?: boolean;
+  chargedContinuation?: boolean;
   edit?: {
     videoId: string;
     version: number;

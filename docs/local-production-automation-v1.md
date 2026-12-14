@@ -334,6 +334,23 @@ retry after 60 seconds. Access protection and native browser faults use
 their existing guards. The report distinguishes discovery exhaustion,
 candidate and AI budget exhaustion, and the video target.
 
+An inference HTTP 429 stops the current AI-dependent batch at its saved
+checkpoint. The inference ledger preserves the provider's Retry-After, when
+supplied, and the dashboard shows the cooldown from the status API. A first
+temporary rejection waits at least 60 seconds. One failed or uncertain trial
+then blocks further automatic trials for that production day. Explicit quota
+exhaustion waits for the supplied restart time or a new production day. Existing
+request, token and spend limits still apply. Requests already accepted or with
+uncertain delivery retain their original invocation identity.
+
+Completed captures are checkpointed before Editorial even when a later root
+hits the browser resource guard. The original acquisition charge remains in
+its production day. Following confirmed browser cleanup, a successful native
+health probe, runtime preflight and authorization checks, eligible captures
+can continue without a new acquisition. Recovery still requires a fresh,
+verified collection, available AI allowance and room in the daily video target
+and inventory.
+
 Find `standalone-acceptance\latest-report.json` in the pilot data root,
 with logs and immutable reports in its `run-*` subdirectories. The report
 contains discovery, collection and editorial outcomes, open reviews,
