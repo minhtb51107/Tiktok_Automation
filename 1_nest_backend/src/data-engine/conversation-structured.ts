@@ -544,7 +544,7 @@ export function extractStructuredEvidence(
  */
 export function observeStructuredSsrScripts() {
   const markerRe =
-    /"(?:RelayPrefetchedStreamCache|direct_replies|reply_threads|containing_thread|thread_items|reply_to_post_id|text_post_app_info|BarcelonaPostPage)"/u;
+    /"(?:RelayPrefetchedStreamCache|direct_replies|reply_threads|containing_thread|thread_items|reply_to_post_id|text_post_app_info|BarcelonaPostPage|(?:xdt_)?text_app_search_results)"/u;
   const raw = [
     ...document.querySelectorAll('script[type="application/json"][data-sjs]'),
   ]
@@ -638,6 +638,7 @@ export class PassiveStructuredResponseObserver {
   private readonly requests: StructuredRequestDiagnostic[] = [];
   private readonly responses: StructuredResponseDiagnostic[] = [];
   private readonly ssrMilestones: StructuredSsrMilestone[] = [];
+  searchEdges: 'NONEMPTY' | 'EMPTY' | 'UNOBSERVED' = 'UNOBSERVED';
 
   recordRequest(request: HTTPRequest, decision: PublicRequestDecision) {
     if (this.requests.length >= 500) return;
@@ -682,6 +683,18 @@ export class PassiveStructuredResponseObserver {
         parsed,
         'https://www.threads.com/@diagnostic/post/DIAGNOSTIC',
       ).posts.length;
+    if (/^\/search\/?$/u.test(endpointPath)) {
+      for (const input of parsed) {
+        const data = object(input.payload);
+        for (const [key, value] of Object.entries(data ?? {})) {
+          if (!/^(?:xdt_)?(?:text_app_|text_post_app_)?search_results(?:_connection)?$/u.test(key)) continue;
+          const edges = object(value)?.edges;
+          if (!Array.isArray(edges)) continue;
+          if (edges.length) this.searchEdges = 'NONEMPTY';
+          else if (this.searchEdges === 'UNOBSERVED') this.searchEdges = 'EMPTY';
+        }
+      }
+    }
     this.ssrMilestones.push({
       milestone,
       scriptCount: scripts.length,

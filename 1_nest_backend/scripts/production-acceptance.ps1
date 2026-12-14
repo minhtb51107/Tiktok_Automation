@@ -1,7 +1,7 @@
 # Run in a regular Windows PowerShell window, independently of any IDE.
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory)][ValidateSet('Start','Status','Stop','Check')][string]$Action,
+    [Parameter(Mandatory)][ValidateSet('Start','Status','Stop','Check','CheckPort')][string]$Action,
     [string]$DataRoot = (Join-Path $env:TEMP 'production-auto-v121-saved-FAEjyj'),
     [string]$BatchId = '97ce64ca-8ee6-4cde-92e1-741130c97587',
     [string]$SessionId = '578a7376-0afc-41be-b032-3b593643d77b',
@@ -27,6 +27,38 @@ param(
     [string]$ItemId = '5ffe9fd3-06e0-44a7-bea2-4a9ceebc164f'
 )
 $ErrorActionPreference = 'Stop'
+function Assert-LoopbackPort([int]$Number) {
+    # Use the same executable, address and TCP bind as the backend. A Windows
+    # excluded port can reject a bind even when there is no listening process.
+    $node = (Get-Command node.exe -ErrorAction Stop).Source
+    $probe = 'const s=require("node:net").createServer(); s.once("error",e=>{console.log(e.code);process.exitCode=1}); s.listen(Number(process.argv[2]),"127.0.0.1",()=>s.close());'
+    $result = @($probe | & $node - $Number)
+    if ($LASTEXITCODE -ne 0) {
+        $reason = switch ($result | Select-Object -Last 1) {
+            'EACCES' { 'EACCES (binding denied; Windows may reserve this port)' }
+            'EADDRINUSE' { 'EADDRINUSE (already in use)' }
+            default { 'BIND_PROBE_FAILED' }
+        }
+        throw "Cannot bind 127.0.0.1:${Number}: $reason. Select an available port with -Port."
+    }
+}
+function Get-BackendBindFailure([string]$Run) {
+    foreach ($name in 'backend.stderr.log','backend.stdout.log') {
+        $log = Join-Path $Run $name
+        if (!(Test-Path -LiteralPath $log)) { continue }
+        $match = [regex]::Match(((Get-Content -LiteralPath $log -Tail 60) -join "`n"), '\blisten\s+(EACCES|EADDRINUSE)\b')
+        if ($match.Success) { return $match.Groups[1].Value }
+    }
+}
+function Test-OwnedLoopbackListener([int]$Number,[int]$ProcessId) {
+    return @(Get-NetTCPConnection -State Listen -LocalPort $Number -ErrorAction SilentlyContinue |
+        Where-Object { $_.LocalAddress -eq '127.0.0.1' -and $_.OwningProcess -eq $ProcessId }).Count -gt 0
+}
+if ($Action -eq 'CheckPort') {
+    Assert-LoopbackPort $Port
+    Write-Output "Loopback port 127.0.0.1:$Port is bindable."
+    return
+}
 if ($RecoverDraftMedia -and (!$ResumeEditorialBatch -or $RetryEditorialTts -or $RecoverDraftPronunciation -or $Action -ne 'Start' -or
     !$PSBoundParameters.ContainsKey('SessionId') -or $SessionId -notmatch '^[a-f0-9-]{36}$')) {
     throw 'RecoverDraftMedia requires Start, ResumeEditorialBatch and an explicit SessionId.'
@@ -243,7 +275,8 @@ if ($Action -in @('Status','Stop')) {
     $state = if (Test-Path -LiteralPath $statePath) { Read-Json $statePath }
     $outcome = if (!$BatchPilot) { Read-Outcome }
     $live = $null
-    if (Get-Owned $state) {
+    $ownedBackend = Get-Owned $state
+    if ($ownedBackend -and (Test-OwnedLoopbackListener $Port $ownedBackend.Id)) {
         $token = [Net.NetworkCredential]::new('', (ConvertTo-SecureString $state.credential)).Password
         if ($Action -eq 'Stop') { $null = Request-Drain }
         $live = Call-Api status
@@ -275,9 +308,7 @@ try {
     if (Test-Path -LiteralPath $statePath) {
         if (Get-Owned (Read-Json $statePath)) { throw 'An owned backend is already present. Use Status or Stop.' }
     }
-    if (Get-NetTCPConnection -State Listen -LocalPort $Port -ErrorAction SilentlyContinue) {
-        throw "Port $Port is already occupied."
-    }
+    Assert-LoopbackPort $Port
     $outcome = if (!$BatchPilot) { Read-Outcome }
     $policy = if (Test-Path -LiteralPath $policyPath) { Read-Json $policyPath }
     if (!$BatchPilot -and ($policy.mode -notin @('DISABLED','BLOCKED') -or $policy.dailyVideoLimit -ne 1 -or $policy.renderPreset -ne '1080P60')) {
@@ -369,13 +400,21 @@ try {
     $current=$null
     $startupDeadline = (Get-Date).AddMinutes(3)
     while ((Get-Date) -lt $startupDeadline) {
-        if ($worker.HasExited) { throw 'Backend exited during launch. Inspect backend logs.' }
+        if ($worker.HasExited) {
+            $bindFailure = Get-BackendBindFailure $run
+            if ($bindFailure) { throw "Backend bind failed for 127.0.0.1:${Port}: $bindFailure after preflight. Recheck the port or select another with -Port." }
+            throw 'Backend exited during launch. Inspect backend logs.'
+        }
+        if (!(Test-OwnedLoopbackListener $Port $worker.Id)) {
+            Start-Sleep -Milliseconds 500
+            continue
+        }
         try { $current=Call-Api status; break } catch { Start-Sleep -Milliseconds 500 }
     }
     if (!$current.owned -or (!$reattach -and ($current.active -or $current.policy.mode -notin @('DISABLED','BLOCKED')))) {
         throw 'Backend ownership or startup status could not be verified.'
     }
-    if (-not @(Get-NetTCPConnection -State Listen -LocalPort $Port -ErrorAction SilentlyContinue | Where-Object { $_.OwningProcess -eq $worker.Id }).Count) {
+    if (!(Test-OwnedLoopbackListener $Port $worker.Id)) {
         throw 'The loopback listener does not belong to the launched backend.'
     }
     $final.initialStatus=$current

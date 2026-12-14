@@ -4,6 +4,7 @@ import type { BrowserResourceReport } from './browser-resource-policy';
 import {
   inspectPublicDiscovery,
   extractionStop,
+  type PublicSearchEvidence,
 } from './discovery-diagnostics';
 import {
   existingPublicBrowser,
@@ -91,6 +92,7 @@ export interface PublicAccessAudit {
   requestTelemetry?: RequestTelemetry;
   attempt?: number;
   failure?: PublicBrowserFailure | null;
+  searchEvidence?: PublicSearchEvidence;
   navigation?: {
     requestedDocument: string;
     finalDocument: string | null;
@@ -158,8 +160,8 @@ export function classifyPublicBrowserFailure(
         transient: true,
       };
     const resource = /RESOURCE|TIME_BUDGET|CLEANUP/.test(existing),
-      access = /ACCESS_BLOCKED|HTTP_(401|403|429)/.test(existing),
-      parser = /PARSER|NO_PUBLIC_CANDIDATES|NO_RESULTS/.test(existing);
+      access = /ACCESS_(?:BLOCKED|EMPTY)|HTTP_(401|403|429)/.test(existing),
+      parser = /PARSER/.test(existing);
     return {
       stage,
       category: resource
@@ -506,6 +508,36 @@ export function observePublicDocument() {
   };
 }
 
+/** Browser-side only. Persist marker IDs, never DOM text. */
+export function observeSearchMarkers() {
+  const visible = (element: Element) => element.getClientRects().length > 0 &&
+    getComputedStyle(element).visibility === 'visible';
+  const outsidePost = (element: Element) =>
+    !element.closest('div[data-pressable-container="true"],article');
+  const texts = [...document.querySelectorAll(
+    'main div,main span,[role="main"] div,[role="main"] span,h1,h2,div[dir="auto"],[role="status"],[role="dialog"] div',
+  )].filter(element => element.childElementCount <= 1 && visible(element) && outsidePost(element))
+    .map(element => (element.textContent ?? '').normalize('NFC').replace(/\s+/gu, ' ').trim())
+    .filter(text => text.length <= 180);
+  const emptyMarker = texts.some(text =>
+    /^(?:không (?:có|tìm thấy) kết quả(?: tìm kiếm)?(?: nào)?|không có bài viết nào)(?:[.!]|$|\s+cho(?:\s|$))/iu.test(text))
+    ? 'VI' as const : texts.some(text =>
+      /^(?:no (?:search )?results(?: found)?|no posts found|we couldn['’]t find any results)(?:[.!]|$|\s+for(?:\s|$))/iu.test(text))
+      ? 'EN' as const : null;
+  const required = texts.some(text =>
+    /^(?:log in|sign in) to (?:continue|search|see|view)\b|^đăng nhập để (?:tiếp tục|tìm kiếm|xem)(?:\s|[.!]|$)/iu.test(text)) ||
+    [...document.querySelectorAll('input[type="password"]')].some(visible);
+  const prompt = texts.some(text =>
+    /^(?:log in (?:or sign up(?: (?:for|to) threads)?|to threads)|sign up or log in(?: to threads)?|đăng nhập (?:hoặc đăng ký(?: threads)?|vào threads))(?:[.!]|$)/iu.test(text));
+  return {
+    emptyMarker,
+    loginMarker: required ? 'REQUIRED' as const : prompt ? 'PROMPT' as const : null,
+    extraPermalinks: [...document.querySelectorAll('main a[href*="/post/"],[role="main"] a[href*="/post/"]')]
+      .filter(element => outsidePost(element) && visible(element) &&
+        /^\/@[^/]+\/post\/[A-Za-z0-9_-]+\/?$/u.test((element as HTMLAnchorElement).pathname)).length,
+  };
+}
+
 export interface PublicConversationSnapshot {
   actionId: string;
   at: string;
@@ -773,6 +805,7 @@ async function visit<T>(
   read: (
     page: Page,
     structured: PassiveStructuredResponseObserver,
+    recordSearch: (evidence: PublicSearchEvidence) => void,
   ) => Promise<T>,
   audit?: (event: PublicAccessAudit) => void,
   timeoutMs = 30000,
@@ -789,6 +822,8 @@ async function visit<T>(
     outcome = 'COMPLETED',
     failure: PublicBrowserFailure | null = null,
     stage: PublicBrowserFailure['stage'] = 'RESOURCE_PREFLIGHT';
+  const search = /^\/search\/?$/u.test(new URL(url).pathname);
+  let searchEvidence: PublicSearchEvidence | undefined;
   const telemetry = newRequestTelemetry();
   const navigation: NonNullable<PublicAccessAudit['navigation']> = {
     requestedDocument: sanitizedPublicDocumentUrl(url),
@@ -870,10 +905,12 @@ async function visit<T>(
         page.url(),
       ) ||
       (await page.evaluate(
-        () =>
+        (searchPage) =>
           !!document.querySelector(
-            'input[type="password"],iframe[src*="captcha"],[data-testid*="captcha"]',
+            (searchPage ? '' : 'input[type="password"],') +
+              'iframe[src*="captcha"],[data-testid*="captcha"]',
           ),
+        search,
       ));
     if (await gate()) throw Error('CONVERSATION_ACCESS_BLOCKED');
     await page
@@ -889,7 +926,7 @@ async function visit<T>(
       if (await gate()) throw Error('CONVERSATION_ACCESS_BLOCKED');
     }
     stage = 'DOM_READ';
-    const result = await read(page, structured);
+    const result = await read(page, structured, evidence => { searchEvidence = evidence; });
     const trace = (result as { acquisition?: ConversationAcquisitionTrace })
       ?.acquisition;
     if (trace) {
@@ -940,6 +977,7 @@ async function visit<T>(
         attempt,
         failure,
         navigation,
+        ...(searchEvidence ? { searchEvidence } : {}),
       });
     }
   }
@@ -956,7 +994,7 @@ export async function discoverConversations(
     visit(
       url,
       1,
-      async (page) => {
+      async (page, structured, recordSearch) => {
       const observed = await page.evaluate(observePublicDocument),
         now = new Date().toISOString(),
         seen = new Set<string>(),
@@ -1004,17 +1042,23 @@ export async function discoverConversations(
           out.push({ url: identity.url, observedOrder: out.length, post });
         }
       }
+      const {emptyMarker,loginMarker,extraPermalinks} = await page.evaluate(observeSearchMarkers);
+      const evidence: PublicSearchEvidence = {
+        cards: observed.diagnostics.cards,
+        permalinkAnchors: observed.diagnostics.permalinkAnchors + extraPermalinks,
+        candidates: out.length, emptyMarker, loginMarker, ssrSearchEdges: structured.searchEdges,
+      };
+      recordSearch(evidence);
       if (!out.length) {
-        const outcome = inspectPublicDiscovery({
-          ...observed.diagnostics,
-          candidates: 0,
-        });
+        const outcome = inspectPublicDiscovery(evidence);
         throw Error(
           outcome === 'NO_RESULTS'
             ? 'CONVERSATION_NO_RESULTS'
-            : outcome === 'PARSER_FAILURE'
-              ? 'CONVERSATION_PARSER_FAILURE'
-              : 'CONVERSATION_NO_PUBLIC_CANDIDATES',
+            : outcome === 'ACCESS_EMPTY'
+              ? 'CONVERSATION_ACCESS_EMPTY'
+              : outcome === 'PARSER_FAILURE'
+                ? 'CONVERSATION_PARSER_FAILURE'
+                : 'CONVERSATION_NO_PUBLIC_CANDIDATES',
         );
       }
       return out;

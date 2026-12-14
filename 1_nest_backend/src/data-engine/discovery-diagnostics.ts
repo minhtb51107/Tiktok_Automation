@@ -28,10 +28,21 @@ export function inspectSearchPage(page: unknown) {
 }
 
 /** No page text/HTML leaves this structural probe. Absence of DOM cards is not proof of no results. */
-export function inspectPublicDiscovery(input:{cards:number; permalinkAnchors:number; candidates:number; explicitNoResults:boolean}):DiscoveryOutcome {
+export interface PublicSearchEvidence {
+  cards: number;
+  permalinkAnchors: number;
+  candidates: number;
+  emptyMarker: 'EN' | 'VI' | null;
+  loginMarker: 'REQUIRED' | 'PROMPT' | null;
+  ssrSearchEdges: 'NONEMPTY' | 'EMPTY' | 'UNOBSERVED';
+}
+
+export function inspectPublicDiscovery(input:PublicSearchEvidence):DiscoveryOutcome {
   if(input.candidates>0)return 'RESULTS';
-  if(input.explicitNoResults)return 'NO_RESULTS';
-  if(input.cards>0&&input.permalinkAnchors>0)return 'PARSER_FAILURE';
+  if(input.loginMarker==='REQUIRED'||
+    (input.loginMarker==='PROMPT'&&input.ssrSearchEdges==='EMPTY'&&!input.permalinkAnchors))return 'ACCESS_EMPTY';
+  if(input.ssrSearchEdges==='NONEMPTY'||input.permalinkAnchors>0)return 'PARSER_FAILURE';
+  if(input.emptyMarker&&!input.loginMarker)return 'NO_RESULTS';
   return 'UNKNOWN';
 }
 

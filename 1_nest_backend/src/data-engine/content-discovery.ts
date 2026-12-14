@@ -53,7 +53,20 @@ export class ContentDiscovery {
       run.ranking=rankCandidates(run.candidates,request.limit,new Date(this.now()).toISOString(),{priority:request.priority,minInteractions:request.minInteractions,queryTerms:[request.query]});
       run.results=run.ranking.ranked.flatMap(row=>{const candidate=run.candidates.find(x=>canonicalPost(x.url)?.url===row.url);if(!candidate?.post||row.relevanceScore===null||row.relevanceScore<70)return[];return[{url:row.url,post:structuredClone(candidate.post),relevanceScore:row.relevanceScore,relevanceMatchedTerms:row.relevanceMatchedTerms,popularityScore:row.score,supplyScore:row.supplyScore,coverage:row.coverage,rankingReasons:[...row.supplyReasons,...run.ranking!.reasons]}]});
       run.status='COMPLETED';run.stage='RESULTS_READY';
-    }catch(e){const code=e instanceof Error?e.message:'QUALITY_SEARCH_FAILED';run.errors.push(/^[A-Z0-9_]+$/.test(code)?code:'QUALITY_SEARCH_FAILED');run.status=/ACCESS|HTTP_(401|403|429)|RESOURCE|BROWSER_MISSING/.test(code)?'BLOCKED':'PARTIAL';run.stage='STOPPED'}
+    }catch(e){
+      const code=e instanceof Error?e.message:'QUALITY_SEARCH_FAILED';
+      if(discoveryFailure(e)==='NO_RESULTS'){
+        run.ranking=rankCandidates([],request.limit,new Date(this.now()).toISOString(),{
+          priority:request.priority,minInteractions:request.minInteractions,queryTerms:[request.query],
+        });
+        run.status='COMPLETED';
+        run.stage='RESULTS_READY';
+      }else{
+        run.errors.push(/^[A-Z0-9_]+$/.test(code)?code:'QUALITY_SEARCH_FAILED');
+        run.status=/ACCESS|HTTP_(401|403|429)|RESOURCE|BROWSER_MISSING/.test(code)?'BLOCKED':'PARTIAL';
+        run.stage='STOPPED';
+      }
+    }
     finally{run.completedAt=new Date(this.now()).toISOString();await this.saveSearch(run);this.busy=false}
     return run;
   }

@@ -169,3 +169,103 @@ compression 465.5 MiB, Chrome PID 11716 312.8 MiB, ChatGPT PID 20952 228.9 MiB.
 These are observations, not permission to terminate them. Pagefiles unchanged:
 C: allocated 6107 MiB / used 1093 MiB; D: allocated 16657 MiB / used 1613 MiB.
 No browser/Kokoro launched here; no new footprint benchmark claimed.
+
+## Anonymous search availability and source reserve, 2026-12-14
+
+The two failed discovery runs in the Dec 14 pilot returned HTTP 200 with
+`CONVERSATION_NO_PUBLIC_CANDIDATES`. Their older audits lack search shape
+evidence. The Operator separately observed empty SSR edges and login prompts.
+These observations were retained without retroactively changing the runs.
+
+New audits record candidate, card and permalink counts, a localized empty
+marker, a login marker and the state of recognized SSR search edges. The
+audit stores the marker categories. It keeps page text, payloads, cookies and
+query-string credentials out of the structural evidence. Confirmed results
+take precedence over soft prompts. A login wall on an otherwise empty response
+stops automatic discovery. An explicit empty marker with no restriction is a
+healthy empty result. Visible result evidence with no extracted candidates
+indicates an extraction failure. An empty response without enough evidence
+remains unknown. The extractor and browser resource policy are reused.
+
+The Windows launcher probes the IPv4 loopback port with the same Node
+executable as the backend. It checks listener ownership before sending the
+local bearer token and distinguishes bind-time `EACCES` and `EADDRINUSE`
+after successful preflight. Port selection stays with the Operator. The
+read-only command below starts no backend and reads no production state.
+
+```powershell
+powershell.exe -NoProfile -File .\1_nest_backend\scripts\production-acceptance.ps1 -Action CheckPort -Port 57374
+```
+
+Verification used Windows PowerShell, a temporary loopback listener for
+`EADDRINUSE`, and Windows-excluded port 50131 for a real `EACCES`.
+Port 57374 accepted the probe at verification time. An archived real
+backend failure on 57374 exercised the bind-time error reader. Tests did
+not force a live backend race or change any Windows port reservations.
+The targeted offline suites passed 73 tests, including audit persistence
+and the scheduler stop with a second keyword still available.
+
+### Reserve inventory and design
+
+The persistent pilot contains 24 distinct exact-root collections and 396
+replies that pass canonical identity and full parent-chain validation. All
+24 roots were previously attempted, including two that produced a video.
+Capture ages are approximately 58–185 hours at audit time. The current
+recovery window is 24 hours. There are zero unused, fresh, verified
+collections in this data root. Four November evaluation captures are stored
+outside this production data root and were not admitted. There are 26 raw
+attachment URLs across 14 roots and one local cache file. Raw observations
+are insufficient to establish media readiness. No candidate reached the
+editorial or narration admission stage of the reserve audit.
+
+The existing saved-assessment branch can dispatch a recent candidate from an
+earlier batch under limited failure/checkpoint conditions. It validates a
+stored collection and assessment for eligible cases, but it is not a reserve
+of unused, authorized collections. Its 24-hour check uses the original
+observation time.
+
+For a source reserve, use the existing conversation collection store and
+candidate reservation records. Explicitly admit a saved collection only after
+confirming permitted use, exact root, verified parent chains, capture freshness
+and duplicate history across attempted, rejected and rendered sources. A
+reserve reservation should pin the collection ID and capture hash, then call
+the existing collection-to-draft path through the normal reservation, review
+and checkpoint flow. Check source media before TTS and keep the current
+editorial, speech, budget and one-worker gates. Cache hits and cached AI
+assessments still require matching input evidence. When public discovery is
+restricted, fresh requests stay stopped. A separately authorized reserve-only
+dispatch would select from these validated records and report a source-supply
+blocker when none qualify. No reserve dispatch or API integration was added.
+
+### Authorized API feasibility
+
+Meta documents keyword search with `threads_basic` and
+`threads_keyword_search`. Until the app is approved for public search,
+coverage is limited to posts owned by the authenticated user. A token scope is
+one piece of evidence. App Review, Advanced Access and applicable Business
+Verification requirements also apply. Meta documents per-user query limits
+and empty arrays for sensitive queries.
+[Keyword search](https://developers.facebook.com/documentation/threads/keyword-search) ·
+[Meta permissions reference](https://developers.facebook.com/documentation/development/permissions) ·
+[App Review](https://developers.facebook.com/docs/resp-plat-initiatives/app-review/introduction/)
+
+Meta documents read access to replies on an authorized user's own Threads
+posts through `threads_read_replies` and `threads_basic`. The replies endpoint
+returns top-level replies. The conversation endpoint includes nested replies,
+with parent and root IDs among the documented fields. This documented access
+does not establish reply coverage for arbitrary public posts found by keyword.
+[Reply permissions](https://developers.facebook.com/documentation/threads/retrieve-and-manage-replies/) ·
+[Replies and conversations](https://developers.facebook.com/documentation/threads/retrieve-and-manage-replies/replies-and-conversations)
+
+Meta describes keyword search as a permission for a business app to help
+users manage their social media presence. Any proposed use of source text,
+replies or attachments to make videos for another platform requires separate
+confirmation that the use fits the permitted scope and that the content
+rights allow it. Review the data handling and deletion requirements before
+retaining API data. The earlier pilot's keyword scope and empty results
+provide no evidence of current public-search approval or reply access.
+[Permitted usage](https://developers.facebook.com/documentation/development/permissions) ·
+[Meta Platform Terms](https://developers.facebook.com/terms/)
+
+No new LIVE discovery or full production run was started. A next production
+command depends on verified and authorized source supply.

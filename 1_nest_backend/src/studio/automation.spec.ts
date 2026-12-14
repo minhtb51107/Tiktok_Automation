@@ -157,6 +157,30 @@ it('reserves before dispatch, reconciles a crash, and drains without new work', 
   expect(start).toHaveBeenCalledTimes(2);
 });
 
+it('blocks automatic discovery after a soft access restriction without rotating keywords', async () => {
+  const db = store(), date = new Date('2026-11-26T16:20:00Z');
+  await db.savePolicy({...defaultAutomationPolicy(),mode:'ENABLED',topics:['công việc','học tiếng Anh']});
+  const batches: any[] = [];
+  const startAuto = jest.fn(async (input: any) => {
+    const batch = {id:'restricted', dispatchRequestId:input.requestId, status:'BLOCKED',
+      errors:['CONVERSATION_ACCESS_EMPTY','DISCOVERY_ACCESS_EMPTY_AT_DISCOVERY'],
+      results:[], completedAt:date.toISOString()};
+    batches.push(batch);
+    return batch;
+  });
+  const studio = {hasHeavyWorker:()=>false};
+  const service = new AutomationService(db,new AutomationReviewService(db,studio as any),{
+    listAuto:async()=>batches,hasActiveAuto:()=>false,productionLiveAuthorized:()=>true,startAuto,
+  } as any,studio as any);
+  Object.assign(service,{owned:true,runtimePreflight:async()=>true});
+  await service.tick(date);
+  await service.tick(date);
+  await service.tick(new Date(date.getTime()+300000));
+  expect(startAuto).toHaveBeenCalledTimes(1);
+  expect((await service.policy()).mode).toBe('BLOCKED');
+  expect((await service.status()).blocker).toBe('ACCESS_OR_REPEATED_SYSTEM_FAILURE');
+});
+
 it.each([[true,true],[true,false],[false,false]])(
   'an unresolved browser fault gates three ticks; cleanup %s, probe healthy %s',
   async (cleanupVerified, healthy) => {
