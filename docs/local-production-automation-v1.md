@@ -341,6 +341,42 @@ provider usage, per-video audio and render telemetry, verified MP4 paths and
 SHA-256 hashes, and the final scheduler state. PASS requires three distinct,
 machine-validated MP4s from LIVE-discovered roots in that pilot window.
 
+## Terminal production dashboard
+
+Open a separate Windows PowerShell 5.1 window in the primary workspace. Use the
+same Windows account and data root as the production launcher.
+
+```powershell
+$launcher = '.\1_nest_backend\scripts\production-acceptance.ps1'
+$root = 'D:\TikTokAutomationData\production\pilot-20261206'
+powershell.exe -NoProfile -File $launcher -Action Monitor -DataRoot $root
+```
+
+Monitor discovers the loopback port from `standalone-acceptance/active.json`
+and verifies that the original Node process owns the listener before using
+the launcher credential. Press **I** for inventory, **R** for the current
+production-day summary, **L** for recent events and the backend log directory,
+or **Q** to close Monitor. Press the same view key again to return to the dashboard.
+Monitor reads status about every 2.5 seconds. It reads inventory on demand and
+uses recent disk checkpoints for stage details. A spinner indicates active
+work without measured progress. A dash indicates unavailable data. The log
+view shows structured stage events and points to raw logs for separate inspection.
+
+Use `-MonitorText` for monochrome and `-MonitorOnce` for a printable snapshot.
+Redirected output also renders a single snapshot. A narrow window automatically
+uses monochrome and can clip long entries. A stopped backend can still show
+its last saved evidence.
+
+Rejection is a separate, explicitly confirmed launcher action. Use the video
+ID and exact version from Inventory. Archive applies when an approved video
+was exported for manual publishing. Both preserve previous video files.
+
+```powershell
+powershell.exe -NoProfile -File $launcher -Action Inventory -BatchPilot -DataRoot $root
+powershell.exe -NoProfile -File $launcher -Action Reject -ConfirmReject -BatchPilot -DataRoot $root -VideoId $id -Version $version
+powershell.exe -NoProfile -File .\1_nest_backend\scripts\production-monitor.spec.ps1
+```
+
 ## Discord
 
 Set STUDIO_AUTOMATION_DISCORD_ENABLED=1 only after configuring

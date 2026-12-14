@@ -1,7 +1,7 @@
 # Run in a regular Windows PowerShell window, independently of any IDE.
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory)][ValidateSet('Start','Status','Stop','Check','CheckPort','Inventory','Approve','Archive')][string]$Action,
+    [Parameter(Mandatory)][ValidateSet('Start','Status','Stop','Check','CheckPort','Inventory','Approve','Archive','Reject','Monitor')][string]$Action,
     [string]$DataRoot = (Join-Path $env:TEMP 'production-auto-v121-saved-FAEjyj'),
     [string]$BatchId = '97ce64ca-8ee6-4cde-92e1-741130c97587',
     [string]$SessionId = '578a7376-0afc-41be-b032-3b593643d77b',
@@ -15,6 +15,9 @@ param(
     [switch]$ConfirmAuthorizedSources,
     [string]$VideoId,
     [int]$Version,
+    [switch]$ConfirmReject,
+    [switch]$MonitorOnce,
+    [switch]$MonitorText,
     [string]$ResumeEditorialBatch,
     [switch]$RetryEditorialTts,
     [switch]$RecoverDraftPronunciation,
@@ -63,7 +66,9 @@ if ($Action -eq 'CheckPort') {
     Write-Output "Loopback port 127.0.0.1:$Port is bindable."
     return
 }
-$inventoryAction=$Action -in @('Inventory','Approve','Archive')
+$inventoryAction=$Action -in @('Inventory','Approve','Archive','Reject')
+if ($Action -eq 'Monitor' -and !$PSBoundParameters.ContainsKey('DataRoot')) { throw 'Monitor requires an explicit existing DataRoot.' }
+if ($Action -eq 'Reject' -and !$ConfirmReject) { throw 'Review the video and pass -ConfirmReject to reject the exact version.' }
 if ($Daily -and (!$ConfirmAuthorizedSources -or !$BatchPilot -or !$PSBoundParameters.ContainsKey('DataRoot') -or
     $Action -ne 'Start' -or $ResumeEditorialBatch -or $ProbeDiscovery -or
     @('Topics','VideoTarget','AttemptBudget','AiRequestBudget','UseSchedule','ScheduleStart','ScheduleEnd','MaxRunMinutes' |
@@ -73,7 +78,7 @@ if ($Daily -and (!$ConfirmAuthorizedSources -or !$BatchPilot -or !$PSBoundParame
 if ($inventoryAction -and (!$BatchPilot -or !$PSBoundParameters.ContainsKey('DataRoot'))) {
     throw 'Inventory commands require BatchPilot and an explicit existing DataRoot.'
 }
-if ($Action -in @('Approve','Archive') -and ($VideoId -notmatch '^[a-zA-Z0-9_-]{1,64}$' -or $Version -lt 1)) {
+if ($Action -in @('Approve','Archive','Reject') -and ($VideoId -notmatch '^[a-zA-Z0-9_-]{1,64}$' -or $Version -lt 1)) {
     throw 'Supply VideoId and the exact current Version.'
 }
 if ($RecoverDraftMedia -and (!$ResumeEditorialBatch -or $RetryEditorialTts -or $RecoverDraftPronunciation -or $Action -ne 'Start' -or
@@ -155,13 +160,14 @@ function Write-Json([string]$Path, $Value) {
     [IO.File]::WriteAllText($tmp, ($Value | ConvertTo-Json -Depth 100), [Text.UTF8Encoding]::new($false))
     if ([IO.File]::Exists($Path)) { [IO.File]::Replace($tmp,$Path,"$Path.previous") } else { [IO.File]::Move($tmp,$Path) }
 }
-function Get-Owned($State) {
-    if (!$State -or $State.root -ne $root -or [int]$State.port -ne $Port) { return $null }
+function Get-Owned($State,[int]$ExpectedPort=$Port) {
+    if (!$State -or $State.root -ne $root -or [int]$State.port -ne $ExpectedPort) { return $null }
     $p = Get-Process -Id ([int]$State.pid) -ErrorAction SilentlyContinue
     if ($p -and $p.ProcessName -eq 'node' -and $p.StartTime.ToUniversalTime().Ticks.ToString() -eq $State.started) { $p }
 }
-function Invoke-JsonApi([string]$Uri,[string]$Method,$Body,[int]$TimeoutSec,$RequestEvidence=$null) {
+function Invoke-JsonApi([string]$Uri,[string]$Method,$Body,[int]$TimeoutSec,$RequestEvidence=$null,[switch]$NoRedirect) {
     $params = @{ Uri=$Uri; Method=$Method; Headers=@{Authorization="Bearer $token";Accept='application/json'}; TimeoutSec=$TimeoutSec; UseBasicParsing=$true }
+    if($NoRedirect){$params.MaximumRedirection=0}
     if ($null -ne $Body) {
         $params.ContentType='application/json; charset=utf-8'
         $json=$Body | ConvertTo-Json -Depth 12 -Compress
@@ -289,6 +295,14 @@ function Get-PilotArtifacts($Batches,$Inventory) {
             }
         }
     }
+}
+
+if ($Action -eq 'Monitor') {
+    if ((Get-Item -LiteralPath $root).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Monitor data root must be a dedicated directory.' }
+    . (Join-Path $PSScriptRoot 'production-monitor.ps1')
+    $monitorPort=if($PSBoundParameters.ContainsKey('Port')){$Port}else{0}
+    Start-ProductionMonitor $root $statePath $monitorPort $MonitorOnce.IsPresent $MonitorText.IsPresent
+    return
 }
 
 if ($inventoryAction -or $Action -in @('Status','Stop')) {
