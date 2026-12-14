@@ -424,6 +424,10 @@ export class AutomationReviewService {
       throw new ConflictException('AUTOMATION_REQUEST_ID_CONFLICT');
     if (row.currentVersion !== body?.version)
       throw new ConflictException('STALE_REVISION');
+    if (row.archive) {
+      if (row.decision?.requestId === requestId && row.decision.status === status) return row;
+      throw new ConflictException('VIDEO_ARCHIVED');
+    }
     await this.recordFeedback(requestId, {
       action: status === 'APPROVED' ? 'APPROVE_VIDEO' : 'REJECT_VIDEO',
       rootSourceId: row.rootSourceId,

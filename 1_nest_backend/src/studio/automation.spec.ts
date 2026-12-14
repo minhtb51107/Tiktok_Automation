@@ -696,6 +696,13 @@ it.each([true, false])(
         expect.objectContaining({action:'APPROVE_VIDEO',rootSourceId:'ROOT',sourceId:null,videoId:'video',videoVersion:2}),
       ]));
       expect(await db.list('feedback')).toHaveLength(2);
+      await service.archive('video',{requestId:'export-version-two',version:2});
+      const archivedOld=await service.artifact('video',1);
+      const preserved:string[]=[];
+      for await(const chunk of archivedOld.getStream())preserved.push(chunk.toString());
+      expect(preserved.join('')).toBe('old-artifact');
+      expect((await review.video('video')).versions).toEqual(result.versions);
+      expect(await db.list('feedback')).toHaveLength(2);
     }
   },
 );
@@ -913,7 +920,8 @@ it('reserves video slots at a full exception queue, then reconciles three comple
   const db=store();
   const moment=new Date(), stamp=moment.toISOString();
   const dayKey=productionWindow(moment,{enabled:false,start:'23:00',end:'07:00'}).dayKey;
-  const studio={hasHeavyWorker:()=>false,load:async()=>({revision:1,items:[]})};
+  let heavy=false;
+  const studio={hasHeavyWorker:()=>heavy,load:async()=>({revision:1,items:[]})};
   const review=new AutomationReviewService(db,studio as any);
   const batches:any[]=[];
   const startAuto=jest.fn(async(body:any,dispatch:any)=>{
@@ -954,6 +962,7 @@ it('reserves video slots at a full exception queue, then reconciles three comple
   expect(day.reservations.find(row=>row.sessionId==='deferred')).toMatchObject({error:'EXCEPTION_REVIEW_CAPACITY',status:'WAITING_HUMAN'});
   expect((await restarted.reviews()).filter(row=>row.status==='OPEN')).toHaveLength(13);
   expect((await restarted.status()).capacity).toEqual({videoSlots:7,exceptionReviewSlots:0,remainingDailyVideos:0});
+  expect((await restarted.status()).blocker).toBe('VIDEO_TARGET_REACHED');
   expect(startAuto).toHaveBeenCalledTimes(1);
   for(let i=0;i<7;i++){
     const id='historical-'+i;
@@ -962,4 +971,30 @@ it('reserves video slots at a full exception queue, then reconciles three comple
   await restarted.tick(new Date(+moment+86400000));
   expect((await restarted.status()).blocker).toBe('INVENTORY_FULL');
   expect(startAuto).toHaveBeenCalledTimes(1);
+  const archiveId=automationKey('video','VIDEO0');
+  const exportCompleted={requestId:'export-completed',version:1};
+  await expect(restarted.archive(archiveId,exportCompleted)).rejects.toThrow('APPROVED_VIDEO_REQUIRED');
+  await restarted.decide(archiveId,{requestId:'approved-for-export',version:1},'APPROVED');
+  await expect(restarted.archive(archiveId,{...exportCompleted,version:2})).rejects.toThrow('STALE_REVISION');
+  const beforeArchive=await review.video(archiveId);
+  const archived=await restarted.archive(archiveId,exportCompleted);
+  expect(archived).toMatchObject({...beforeArchive,archive:{requestId:'export-completed',version:1}});
+  expect(await restarted.archive(archiveId,exportCompleted)).toEqual(archived);
+  await expect(restarted.decide(archiveId,{requestId:'new-reject',version:1},'REJECTED')).rejects.toThrow('VIDEO_ARCHIVED');
+  const replacement=new AutomationService(db,new AutomationReviewService(db,studio as any),pipeline as any,studio as any);
+  Object.assign(replacement,{owned:true,runtimePreflight:async()=>true});
+  expect(await replacement.review.video(archiveId)).toEqual(archived);
+  expect((await replacement.status()).capacity.videoSlots).toBe(1);
+  expect(productionUsage(await db.day(dayKey,stamp))).toMatchObject({newVideos:3,aiRequests:1});
+  expect(await db.list('feedback')).toHaveLength(1);
+  const tomorrow=new Date(+moment+86400000);
+  heavy=true;
+  await replacement.tick(tomorrow);
+  expect(startAuto).toHaveBeenCalledTimes(1);
+  heavy=false;
+  await replacement.tick(tomorrow);
+  expect(startAuto).toHaveBeenCalledTimes(2);
+  expect(startAuto.mock.calls[1][0]).toMatchObject({targetVideos:1});
+  expect(startAuto.mock.calls[1][1]).toMatchObject({dayKey:productionWindow(tomorrow,{enabled:false,start:'23:00',end:'07:00'}).dayKey});
+  expect((await replacement.policy()).autoPublish).toBe(false);
 });

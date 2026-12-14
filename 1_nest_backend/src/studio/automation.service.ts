@@ -19,6 +19,7 @@ import {
 } from './automation-review.service';
 import {
   defaultAutomationPolicy,
+  isWaitingInInventory,
   type AutomationPolicy,
   type ProductionDay,
   type ProductionReservation,
@@ -28,6 +29,7 @@ import {
 import {
   ProductPipelineService,
   activeTtsRecovery,
+  automaticAiLedgerIds,
   autonomousProductRequest,
   seriousDraftDurationStatus,
   type AutonomousProductBatch,
@@ -41,16 +43,8 @@ import { assertRenderable } from './production-contract';
 import { probeNativeBrowserMonitor } from '../data-engine/browser-resource-guard';
 import { isBrowserInfrastructureFailure } from '../data-engine/browser-resource-policy';
 import type { AutomationInfrastructureRecovery } from './automation.types';
-
-const localTime = new Intl.DateTimeFormat('en-CA', {
-  timeZone: 'Asia/Ho_Chi_Minh',
-  year: 'numeric',
-  month: '2-digit',
-  day: '2-digit',
-  hour: '2-digit',
-  minute: '2-digit',
-  hourCycle: 'h23',
-});
+import {productionLocalClock, productionWindow} from './automation-window';
+export {productionWindow} from './automation-window';
 const active = (r: ProductionReservation) =>
   r.status === 'RESERVED' || r.status === 'RUNNING';
 const terminal = (b: AutonomousProductBatch) =>
@@ -94,37 +88,9 @@ function nextDiscovery(topics: string[], reservations: ProductionReservation[], 
 
 const clock = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
 
-export function productionWindow(
-  now: Date,
-  schedule: AutomationPolicy['schedule'],
-) {
-  const p = Object.fromEntries(
-    localTime.formatToParts(now).map((part) => [part.type, part.value]),
-  );
-  const today = p.year + '-' + p.month + '-' + p.day,
-    time = p.hour + ':' + p.minute;
-  if (!schedule.enabled) return { dayKey: today, open: true };
-  if (schedule.start === schedule.end)
-    throw Error('INVALID_AUTOMATION_SCHEDULE');
-  if (schedule.start < schedule.end)
-    return {
-      dayKey: today,
-      open: time >= schedule.start && time < schedule.end,
-    };
-  return {
-    dayKey:
-      time < schedule.end
-        ? new Date(Date.UTC(+p.year, +p.month - 1, +p.day - 1))
-            .toISOString()
-            .slice(0, 10)
-        : today,
-    open: time >= schedule.start || time < schedule.end,
-  };
-}
-
 function batchPilotWindow(now: Date, schedule: AutomationPolicy['schedule']) {
   const window = productionWindow(now, schedule);
-  const localClock = Object.fromEntries(localTime.formatToParts(now).map(part=>[part.type,part.value]));
+  const localClock = productionLocalClock(now);
   const nextDay = schedule.enabled && schedule.start<schedule.end && localClock.hour+':'+localClock.minute>=schedule.end;
   const dayKey = nextDay ? productionWindow(new Date(now.getTime()+86400000),schedule).dayKey : window.dayKey;
   const end = schedule.enabled ? schedule.end : '00:00';
@@ -198,10 +164,7 @@ export function productionUsage(day: ProductionDay) {
       },0),
     discoveryAttempts: batches.filter(freshDiscovery).length,
     rerenders: candidates.filter((r) => r.kind === 'RERENDER').length,
-    aiRequests: candidates.reduce(
-      (n, r) => n + (r.aiLedgerIds?.length ?? 0),
-      0,
-    ),
+    aiRequests: new Set(candidates.flatMap(row=>row.aiLedgerIds??[])).size,
   };
 }
 
@@ -324,7 +287,7 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
         const speechSession=process.env.STUDIO_AUTOMATION_DRAFT_SPEECH_SESSION;
         const recoverySession=mediaSession||speechSession;
         const budget=!!day&&productionUsage(day).newVideos<Math.min(3,policy.dailyVideoLimit)&&
-          (await this.videos()).filter(video=>video.reviewStatus!=='REJECTED').length<policy.maxPendingVideos;
+          (await this.videos()).filter(isWaitingInInventory).length<policy.maxPendingVideos;
         const allowed=saved&&day&&(retrySession?
           productionUsage(day).newVideos<Math.min(3,policy.dailyVideoLimit)&&
           (!!this.pipeline.savedEditorialTtsCandidate(saved)||saved.ttsWait?.sessionId===retrySession&&saved.ttsWait.status==='WAITING'):
@@ -404,7 +367,7 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
     const videos = await this.videos();
     const reviews = await this.reviews();
     return {
-      videoSlots: Math.max(0, policy.maxPendingVideos - videos.filter(video => video.reviewStatus !== 'REJECTED').length),
+      videoSlots: Math.max(0, policy.maxPendingVideos - videos.filter(isWaitingInInventory).length),
       exceptionReviewSlots: Math.max(0, policy.maxPendingReviews - countOpenExceptionReviews(reviews, videos)),
       remainingDailyVideos: Math.max(0, policy.dailyVideoLimit - completedToday),
     };
@@ -429,7 +392,7 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
       ...status,
       days,
       batches,
-      inference: this.pipeline.ai?.evaluator?.requestSummary?.(usageBatches.flatMap(batch=>batch.results.flatMap(row=>row.aiLedgerIds??[])))??null,
+      inference: this.pipeline.ai?.evaluator?.requestSummary?.(usageBatches.flatMap(batch=>automaticAiLedgerIds(batch)))??null,
       editorialFeedback: await this.store.list('feedback'),
       editorialTelemetry: batches
         .filter((batch) => batch.collected)
@@ -630,7 +593,7 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
         if((mediaMode||speechMode)&&canRun&&(mediaMode?this.pipeline.savedMediaRecoveryCandidate(batch,row):this.pipeline.savedSpeechRecoveryCandidate(batch,row))&&
           !this.pipeline.hasActiveAuto()&&!this.studio.hasHeavyWorker()&&
           productionUsage(day).newVideos<Math.min(3,policy.dailyVideoLimit)&&
-          (await this.videos()).filter(video=>video.reviewStatus!=='REJECTED').length<policy.maxPendingVideos&&
+          (await this.videos()).filter(isWaitingInInventory).length<policy.maxPendingVideos&&
           !(await this.reviews()).some(review=>review.sessionId===row.sessionId&&review.resolution?.decision==='REJECT')){
           await this.pipeline.resumeReviewed(batch.id,row.sourceUrl,false,undefined,{aiBatchLimit:0,reviewId:null,
             ...(mediaMode?{mediaRecovery:true}:{speechRecovery:true})});
@@ -654,7 +617,7 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
         } else if (status === 'WAITING_HUMAN') {
           review = await this.review.park(batch, row, undefined, policy.maxPendingReviews);
           const canResume=canRun && !!review && productionUsage(day).newVideos < (editorialBatch?Math.min(3,policy.dailyVideoLimit):policy.dailyVideoLimit) &&
-            (await this.videos()).filter(video=>video.reviewStatus!=='REJECTED').length < policy.maxPendingVideos &&
+            (await this.videos()).filter(isWaitingInInventory).length < policy.maxPendingVideos &&
             !this.pipeline.hasActiveAuto() && !this.studio.hasHeavyWorker();
           const newReading=editorialBatch&&review&&this.savedHumanReading(review,batch.id,row);
           if(editorialBatch&&!mediaMode&&!speechMode&&canResume&&review.type==='PRONUNCIATION'&&
@@ -665,7 +628,7 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
             const other=new Set([
               ...day.reservations.filter(slot=>!slot.dispatch&&slot.batchId!==batch.id).flatMap(slot=>slot.aiLedgerIds??[]),
               ...batches.filter(other=>other.id!==batch.id&&other.dispatch?.dayKey===day.dayKey)
-                .flatMap(other=>other.results.flatMap(result=>result.aiLedgerIds??[])),
+                .flatMap(other=>automaticAiLedgerIds(other)),
             ]).size;
             const aiBatchLimit=Math.min(batch.dispatch.aiRequestLimit,Math.max(0,policy.dailyAiRequestLimit-other));
             await this.pipeline.resumeReviewed(batch.id,row.sourceUrl,false,undefined,{
@@ -704,6 +667,7 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
             id: review.id,
             text: 'Review ' + review.shortId + ' · ' + review.type,
           });
+        const aiLedgerIds=[...new Set([...old?.aiLedgerIds??[],...automaticAiLedgerIds(batch,row.sourceUrl)])];
         const next: ProductionReservation = {
           id,
           requestId: slot.requestId,
@@ -719,7 +683,7 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
               : status,
           createdAt: old?.createdAt ?? slot.createdAt,
           finishedAt: batch.completedAt,
-          aiLedgerIds: row.aiLedgerIds,
+          ...(aiLedgerIds.length?{aiLedgerIds}:{}),
           ...(status === 'WAITING_HUMAN' && !review ? { error: 'EXCEPTION_REVIEW_CAPACITY' } : {}),
           ...(slot.dispatch?.recovery?.cacheOnly
             ? { cachedRecovery: true }
@@ -1139,6 +1103,23 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
     this.requireOwner();
     return this.store.serialize(() => this.review.decide(video, body, status));
   }
+  archive(key:string, body:{requestId:string;version:number}) {
+    this.requireOwner();
+    return this.store.serialize(async()=>{
+      const requestId=automationRequestId(body?.requestId);
+      const video=await this.review.video(key);
+      if(video.currentVersion!==body?.version)throw new ConflictException('STALE_REVISION');
+      if(video.archive)return video;
+      if(video.reviewStatus!=='APPROVED'||video.decision?.status!=='APPROVED'||video.decision.version!==video.currentVersion)
+        throw new ConflictException('APPROVED_VIDEO_REQUIRED');
+      const days=await this.store.list<ProductionDay>('days');
+      if(days.some(day=>day.reservations.some(slot=>slot.edit?.videoId===video.id&&active(slot))))
+        throw new ConflictException('VIDEO_REVISION_ACTIVE');
+      video.archive={version:video.currentVersion,requestId,at:new Date().toISOString()};
+      await this.store.put('videos',video.id,video);
+      return video;
+    });
+  }
   resolve(id: string, body: any) {
     this.requireOwner();
     return this.store.serialize(() => this.review.resolve(id, body));
@@ -1164,6 +1145,7 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
           throw new ConflictException('AUTOMATION_REQUEST_ID_CONFLICT');
         return existing;
       }
+      if (video.archive) throw new ConflictException('VIDEO_ARCHIVED');
       if (
         policy.mode !== 'ENABLED' ||
         !this.pipeline.productionLiveAuthorized()

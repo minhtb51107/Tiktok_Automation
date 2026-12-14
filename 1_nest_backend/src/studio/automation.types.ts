@@ -175,12 +175,15 @@ export interface ProducedVideo {
   versions: ProducedVideoVersion[];
   reviewStatus: 'PENDING' | 'APPROVED' | 'REJECTED';
   createdAt: string;
+  archive?: { version: number; requestId: string; at: string };
   decision?: {
     requestId: string;
     status: 'APPROVED' | 'REJECTED';
     version: number;
   };
 }
+export const isWaitingInInventory = (video: ProducedVideo) =>
+  video.reviewStatus !== 'REJECTED' && !video.archive;
 export interface AutomationOutbox {
   schemaVersion: 'automation-outbox/1';
   id: string;

@@ -1,8 +1,8 @@
 import { describe, expect, jest, test } from '@jest/globals';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
-import { HuggingFaceContentProvider, huggingFaceConfig } from './ai-provider';
+import { AiInferenceLedger, HuggingFaceContentProvider, huggingFaceConfig } from './ai-provider';
 
 const memoryLedger = () =>
   ({ append: jest.fn(), events: () => [], file: 'MEMORY' }) as any;
@@ -16,6 +16,71 @@ const response = {
 };
 
 describe('Hugging Face bounded provider', () => {
+  test.each([
+    ['HUGGINGFACE_REQUEST_BUDGET','1','AI_REQUEST_BUDGET_EXCEEDED'],
+    ['HUGGINGFACE_TOKEN_BUDGET','100','AI_TOKEN_BUDGET_EXCEEDED'],
+    ['HUGGINGFACE_COST_BUDGET_USD','0.0002','AI_COST_BUDGET_EXCEEDED'],
+  ])('%s persists across restart and admits a fresh production day',async (setting,limit,code)=>{
+    const dir=await mkdtemp(path.join(tmpdir(),'ai-ledger-day-'));
+    try{
+      const env={STUDIO_DATA_ROOT:dir,HUGGINGFACE_API_KEY:'FIXTURE_ONLY',[setting]:limit};
+      const send=jest.fn(async()=>response);
+      const restart=()=>new HuggingFaceContentProvider(env,(()=>({chatCompletion:send})) as any);
+      const request={system:'test',input:{},maxTokens:60,productionDayKey:'2026-12-14'};
+      await restart().completeJson(request);
+      await expect(restart().completeJson(request)).rejects.toThrow(code);
+      await restart().completeJson({...request,productionDayKey:'2026-12-15'});
+      expect(send).toHaveBeenCalledTimes(2);
+      expect(new AiInferenceLedger(env).events().filter(e=>e.status==='PENDING').map(e=>e.productionDayKey))
+        .toEqual(['2026-12-14','2026-12-15']);
+    }finally{await rm(dir,{recursive:true,force:true});}
+  });
+
+  test('treats a crash-left reservation as uncertain and never resends the same invocation',async()=>{
+    const dir=await mkdtemp(path.join(tmpdir(),'ai-ledger-interrupted-'));
+    try{
+      const env={STUDIO_DATA_ROOT:dir,HUGGINGFACE_API_KEY:'FIXTURE_ONLY'};
+      const ledger=new AiInferenceLedger(env);
+      const never=new Promise<typeof response>(()=>{});
+      let notify:()=>void;
+      const submitted=new Promise<void>(resolve=>{notify=resolve;});
+      const first=new HuggingFaceContentProvider(env,(()=>({chatCompletion:()=>{notify();return never;}})) as any);
+      const send=jest.fn(async()=>response);
+      const restart=new HuggingFaceContentProvider(env,(()=>({chatCompletion:send})) as any);
+      const request={system:'test',input:{},productionDayKey:'2026-12-14',invocationKey:'stable-candidate'};
+      void first.completeJson(request);
+      await submitted;
+      await expect(restart.completeJson({...request,invocationKey:'other'})).rejects.toThrow('AI_COST_TRACKING_UNAVAILABLE');
+      await expect(restart.completeJson({...request,productionDayKey:'2026-12-15'})).rejects.toThrow('AI_INVOCATION_ALREADY_SUBMITTED');
+      await restart.completeJson({...request,productionDayKey:'2026-12-15',invocationKey:'new-source'});
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(ledger.summary()).toMatchObject({requests:2,pending:1,costTrackingAvailable:false});
+    }finally{await rm(dir,{recursive:true,force:true});}
+  });
+
+  test('uses the shared overnight day for legacy debits and default invocations',async()=>{
+    const dir=await mkdtemp(path.join(tmpdir(),'ai-ledger-overnight-'));
+    try{
+      await mkdir(path.join(dir,'automation'));
+      await writeFile(path.join(dir,'automation','policy.json'),JSON.stringify({
+        schemaVersion:'automation-policy/1',schedule:{enabled:true,start:'23:00',end:'07:00'},
+      }));
+      const env={STUDIO_DATA_ROOT:dir,HUGGINGFACE_API_KEY:'FIXTURE_ONLY',HUGGINGFACE_REQUEST_BUDGET:'1'};
+      const ledger=new AiInferenceLedger(env);
+      ledger.append({schemaVersion:'ai-inference-ledger/1',ledgerId:'legacy',at:'2026-12-15T00:01:00+07:00',
+        status:'PENDING',requestedMaxTokens:20});
+      const send=jest.fn(async()=>response);
+      const provider=new HuggingFaceContentProvider(env,(()=>({chatCompletion:send})) as any);
+      jest.useFakeTimers({now:new Date('2026-12-15T05:00:00+07:00')});
+      expect(provider.metrics()).toMatchObject({requests:1,reservedOutputTokens:20,costTrackingAvailable:false});
+      await expect(provider.completeJson({system:'test',input:{}})).rejects.toThrow('AI_REQUEST_BUDGET_EXCEEDED');
+      jest.setSystemTime(new Date('2026-12-15T23:00:00+07:00'));
+      await provider.completeJson({system:'test',input:{}});
+      expect(ledger.events().filter(e=>e.status==='PENDING').map(e=>e.productionDayKey))
+        .toEqual([undefined,'2026-12-15']);
+      expect(send).toHaveBeenCalledTimes(1);
+    }finally{jest.useRealTimers();await rm(dir,{recursive:true,force:true});}
+  });
   test('safe config reports credential presence without exposing its value', () => {
     const env = {
       HUGGINGFACE_API_KEY: 'SECRET_TEST_VALUE',

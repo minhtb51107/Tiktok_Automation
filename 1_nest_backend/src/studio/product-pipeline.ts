@@ -28,6 +28,7 @@ import { validateDraftArtifact } from './production-artifact';
 import { snapshotHash } from './render-policy';
 import { canonicalPost } from '../data-engine/conversation-identity';
 import { AiInferenceLedger } from '../data-engine/ai-provider';
+import type { AiBudgetScope } from '../data-engine/ai-provider';
 import { draftSpeechEligibility, groupedPronunciationTargets, scopedMachineOverrides, replayGroupedPronunciation,
   validateGroupedPronunciation, GROUPED_PRONUNCIATION_PROMPT, DRAFT_PRONUNCIATION_VERSION, type MachinePronunciationReading } from './draft-pronunciation';
 import { DEEP_CONVERSATION_BUDGET } from '../data-engine/conversation-public';
@@ -295,6 +296,11 @@ const stages: ProductStage[] = [
   'EDITOR',
   'MP4',
 ];
+
+export function automaticAiLedgerIds(batch:AutonomousProductBatch, sourceUrl?:string) {
+  const rows=[...batch.results,...(batch.priorResults??[]).flatMap(attempt=>attempt.results)];
+  return [...new Set(rows.filter(row=>!sourceUrl||row.sourceUrl===sourceUrl).flatMap(row=>row.aiLedgerIds??[]))];
+}
 
 function threadsUrl(value: unknown) {
   if (typeof value !== 'string' || value.length > 500)
@@ -1139,7 +1145,7 @@ export class ProductPipelineService {
     // Limit both request size and attempts. Legacy saved-only recovery uses
     // its exact cached evidence and preserves the historical budget.
     const provider=this.ai?.provider, limit=Math.min(batch.dispatch?.aiRequestLimit??0,row.editorialRecovery?.aiBatchLimit??Infinity);
-    const spent=()=>batch.results.reduce((count,result)=>count+(result.aiLedgerIds?.length??0),0);
+    const spent=()=>automaticAiLedgerIds(batch).length;
     const config=targets.length&&provider?provider.config():null;
     const inputHash=snapshotHash({policy:DRAFT_PRONUNCIATION_VERSION,model:config?.model,route:config?.provider,targets});
     let attempt=record.protocolAttempts?.find(value=>value.version===DRAFT_PRONUNCIATION_VERSION);
@@ -1158,6 +1164,9 @@ export class ProductPipelineService {
       await this.saveAuto(batch);
       try {
         const response=await provider.completeJson({
+          productionDayKey:batch.dispatch?.dayKey,
+          invocationKey:inputHash,
+          priorLedgerIds:automaticAiLedgerIds(batch,row.sourceUrl),
           system:GROUPED_PRONUNCIATION_PROMPT,
           input:{task:DRAFT_PRONUNCIATION_VERSION,targets},maxTokens:800,temperature:0,
           signal:AbortSignal.timeout(Math.max(1,deadlineAt-Date.now())),
@@ -1497,8 +1506,14 @@ export class ProductPipelineService {
     const heuristic=stored?(await this.conversations.engine.collection(collectionId)).evaluation:imported.results[0]?.evaluation;
     const input={collectionId,collection,style:'SERIOUS' as const,heuristic};
     result.collectionId=collectionId;result.checkpoint='COLLECTED';batch.stage='SCORING';
-    const evaluator=this.ai.evaluator, spent=()=>batch.results.reduce((n,row)=>n+(row.aiLedgerIds?.length??0),0);
+    const evaluator=this.ai.evaluator, spent=()=>automaticAiLedgerIds(batch).length;
     const aiLimit=batch.dispatch?.aiRequestLimit??30, cacheOnly=batch.dispatch?.recovery?.cacheOnly===true;
+    const budgetScope:AiBudgetScope={productionDayKey:batch.dispatch?.dayKey,
+      priorLedgerIds:automaticAiLedgerIds(batch,result.sourceUrl)};
+    if(batch.dispatch?.recovery){
+      const original=await this.getAuto(batch.dispatch.recovery.batchId);
+      budgetScope.priorLedgerIds=[...budgetScope.priorLedgerIds??[],...automaticAiLedgerIds(original,result.sourceUrl)];
+    }
     const reserve=async(ledgerId:string)=>{
       await this.checkAuto(batch);
       if(cacheOnly||spent()>=aiLimit)throw Error('DAILY_AI_LIMIT_REACHED');
@@ -1514,7 +1529,7 @@ export class ProductPipelineService {
         rootTopicCorroborated:corroborated,providerAvailable:!cacheOnly&&spent()<aiLimit});
       remember(rootRoute);
       if(rootRoute.providerRequired){
-        const judged=await evaluator.rootTopic(collection.root.id,collection.root.originalText,batch.request.topic,true,reserve);
+        const judged=await evaluator.rootTopic(collection.root.id,collection.root.originalText,batch.request.topic,true,reserve,budgetScope);
         rootRoute=routeEvaluation(rootEvidence,{validated:rootVerdict(judged?.assessment.verdict)??'WAITING_HUMAN',cached:judged?.cached});
         // Keep the provider route as an audit reason after its validated decision.
         rootRoute.reasons.unshift('LLM_FALLBACK');
@@ -1548,7 +1563,7 @@ export class ProductPipelineService {
       }
       persistRoutes();await this.saveAuto(batch);
       assessment=old??await evaluator.evaluate(input,undefined,reserve,scope,{
-        remainingRequests:cacheOnly?0:Math.max(0,aiLimit-spent()),resumable:true});
+        remainingRequests:cacheOnly?0:Math.max(0,aiLimit-spent()),resumable:true,scope:budgetScope});
       const validated=new Map<string,AiCandidateAssessment>(assessment.candidates.map(row=>[row.sourceId,row]));
       if([...scope].some(id=>!validated.has(id)))throw Error('AI_SCHEMA_SOURCE_COVERAGE');
       result.editorial.completedReplyCoverage=true;
@@ -2005,7 +2020,7 @@ export class ProductPipelineService {
       try {
         if (job) {
           job.completedAt=new Date().toISOString();
-          try {job.inference=this.ai?.evaluator.requestSummary?.(job.results.flatMap(row=>row.aiLedgerIds??[]));}
+          try {job.inference=this.ai?.evaluator.requestSummary?.(automaticAiLedgerIds(job));}
           catch {job.errors.push('AI_LEDGER_SUMMARY_UNAVAILABLE');}
           await this.saveAuto(job);
         }

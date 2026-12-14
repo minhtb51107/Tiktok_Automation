@@ -75,6 +75,14 @@ export class AutomationController {
     this.authorize(req);
     return this.automation.decide(id, body, 'REJECTED');
   }
+  @Post('videos/:id/archive') archive(
+    @Req() req: Request,
+    @Param('id') id: string,
+    @Body() body: any,
+  ) {
+    this.authorize(req);
+    return this.automation.archive(id, body);
+  }
   @Post('videos/:id/revise') revise(
     @Req() req: Request,
     @Param('id') id: string,

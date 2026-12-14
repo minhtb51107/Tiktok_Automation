@@ -26,6 +26,68 @@ token to the administering client separately. Read `/status` for the current
 revision, save a topic and a pilot limit with `/policy`, then call `/start`.
 Use `/stop` to drain before shutting down the backend.
 
+## Daily operation on Windows
+
+Use a data root with an existing policy for three videos per production day,
+ten inventory slots and publishing disabled. The commands below are for a
+future run after authorized sources are available and the operator has
+confirmed the required permissions. The browser remains the default discovery
+provider. Daily mode uses the saved schedule, topic and budgets. It waits at
+the video, inventory and budget limits and can dispatch again on the next
+eligible production day or after an inventory slot is freed. It does not
+change the policy limits, clear a confirmed access blocker or restart a
+bounded pilot.
+
+Build once in the official workspace after a code update. Then run this in
+terminal A from the repository root.
+
+```powershell
+$root = 'D:\TikTokAutomationData\production\pilot-20261206'
+powershell.exe -NoProfile -File .\1_nest_backend\scripts\production-acceptance.ps1 -Action Start -BatchPilot -Daily -ConfirmAuthorizedSources -DataRoot $root
+```
+
+In terminal B, use the same Windows user, computer, data root and port as
+terminal A. The launcher reads the credential from its local state and
+decrypts it using Windows DPAPI. No bearer token on the command line or
+environment variable shared between terminals is needed. Use the same
+`-Port` in both terminals if you override the default.
+
+```powershell
+$root = 'D:\TikTokAutomationData\production\pilot-20261206'
+$launcher = '.\1_nest_backend\scripts\production-acceptance.ps1'
+powershell.exe -NoProfile -File $launcher -Action Status -BatchPilot -DataRoot $root
+powershell.exe -NoProfile -File $launcher -Action Inventory -BatchPilot -DataRoot $root
+powershell.exe -NoProfile -File $launcher -Action Approve -BatchPilot -DataRoot $root -VideoId $id -Version $version
+# After the approved version has been exported by the operator:
+powershell.exe -NoProfile -File $launcher -Action Archive -BatchPilot -DataRoot $root -VideoId $id -Version $version
+powershell.exe -NoProfile -File $launcher -Action Stop -BatchPilot -DataRoot $root
+```
+
+Set `$id` and `$version` from the inventory output. Archive is an
+explicit record that the current approved version has been exported. It
+releases an inventory slot, keeps the review approval, and preserves the
+artifact, previous versions and source history. It performs no publishing
+action. The HTTP equivalent is `POST /videos/:id/archive` with
+`{"requestId":"export-completed","version":1}` under the existing local
+bearer API. Stop asks the owned backend to drain and terminal A waits for
+active work to finish before stopping that backend.
+
+Provider caps are enforced against the persistent inference ledger. AUTO
+pins each request to its reserved Vietnam production day, including
+overnight windows. A linked debit is retained after interruption, and an
+operation with an uncertain or completed submission cannot automatically
+send the same request again. Compatible stored assessments remain usable.
+Provider-reported or configured-rate cost is charged once per request.
+Unknown cost for a potentially billable request blocks more spend in that
+day. A provider-confirmed admission rejection still consumes a request
+and its reserved output tokens. The next eligible day has a separate
+allocation; old entries and candidate checkpoints stay on disk.
+
+Verification used 81 targeted Jest cases and a successful Nest build.
+Inventory, approval, archive and stop also passed from separate Windows
+PowerShell processes against an isolated authenticated loopback fixture.
+Production stayed disabled during verification.
+
 ## Local HTTP administration
 
 Send Authorization: Bearer <automation-admin-token> to /api/studio/automation.

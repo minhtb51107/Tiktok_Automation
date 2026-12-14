@@ -7,7 +7,7 @@ import {
   automationKey,
   claimAutomationEndpoint,
 } from './automation.store';
-import type { AutomationOutbox } from './automation.types';
+import { isWaitingInInventory, type AutomationOutbox } from './automation.types';
 
 export function authorizedAutomationMessage(
   message: {
@@ -213,7 +213,7 @@ export class AutomationDiscordAdapter implements OnModuleInit, OnModuleDestroy {
         await reply(next.mode + ' · daily limit ' + next.dailyVideoLimit);
       } else if (cmd.name === '!danhsach') {
         const videos = (await this.automation.videos())
-          .filter((x) => x.reviewStatus !== 'REJECTED')
+          .filter(isWaitingInInventory)
           .slice(0, 15);
         const reviews = (await this.automation.reviews())
           .filter((x) => x.status === 'OPEN')

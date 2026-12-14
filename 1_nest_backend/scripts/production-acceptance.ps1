@@ -1,7 +1,7 @@
 # Run in a regular Windows PowerShell window, independently of any IDE.
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory)][ValidateSet('Start','Status','Stop','Check','CheckPort')][string]$Action,
+    [Parameter(Mandatory)][ValidateSet('Start','Status','Stop','Check','CheckPort','Inventory','Approve','Archive')][string]$Action,
     [string]$DataRoot = (Join-Path $env:TEMP 'production-auto-v121-saved-FAEjyj'),
     [string]$BatchId = '97ce64ca-8ee6-4cde-92e1-741130c97587',
     [string]$SessionId = '578a7376-0afc-41be-b032-3b593643d77b',
@@ -11,6 +11,10 @@ param(
     [switch]$RetryTimeout,
     [switch]$ContinueAdmission,
     [switch]$BatchPilot,
+    [switch]$Daily,
+    [switch]$ConfirmAuthorizedSources,
+    [string]$VideoId,
+    [int]$Version,
     [string]$ResumeEditorialBatch,
     [switch]$RetryEditorialTts,
     [switch]$RecoverDraftPronunciation,
@@ -59,6 +63,19 @@ if ($Action -eq 'CheckPort') {
     Write-Output "Loopback port 127.0.0.1:$Port is bindable."
     return
 }
+$inventoryAction=$Action -in @('Inventory','Approve','Archive')
+if ($Daily -and (!$ConfirmAuthorizedSources -or !$BatchPilot -or !$PSBoundParameters.ContainsKey('DataRoot') -or
+    $Action -ne 'Start' -or $ResumeEditorialBatch -or $ProbeDiscovery -or
+    @('Topics','VideoTarget','AttemptBudget','AiRequestBudget','UseSchedule','ScheduleStart','ScheduleEnd','MaxRunMinutes' |
+        Where-Object { $PSBoundParameters.ContainsKey($_) }).Count)) {
+    throw 'Daily requires Start, BatchPilot, ConfirmAuthorizedSources and an explicit existing DataRoot. It uses the saved production policy.'
+}
+if ($inventoryAction -and (!$BatchPilot -or !$PSBoundParameters.ContainsKey('DataRoot'))) {
+    throw 'Inventory commands require BatchPilot and an explicit existing DataRoot.'
+}
+if ($Action -in @('Approve','Archive') -and ($VideoId -notmatch '^[a-zA-Z0-9_-]{1,64}$' -or $Version -lt 1)) {
+    throw 'Supply VideoId and the exact current Version.'
+}
 if ($RecoverDraftMedia -and (!$ResumeEditorialBatch -or $RetryEditorialTts -or $RecoverDraftPronunciation -or $Action -ne 'Start' -or
     !$PSBoundParameters.ContainsKey('SessionId') -or $SessionId -notmatch '^[a-f0-9-]{36}$')) {
     throw 'RecoverDraftMedia requires Start, ResumeEditorialBatch and an explicit SessionId.'
@@ -91,6 +108,9 @@ if ($BatchPilot) {
         throw 'Saved editorial batch is missing from the requested data root.'
     }
     $marker = Join-Path $DataRoot '.standalone-batch-pilot-v1'
+    if ($Daily -and !(Test-Path -LiteralPath (Join-Path $DataRoot 'automation/policy.json') -PathType Leaf)) {
+        throw 'Daily requires an existing saved production policy.'
+    }
     if ($Action -in @('Start','Check') -and !(Test-Path -LiteralPath $DataRoot)) {
         $null=New-Item -ItemType Directory -Path $DataRoot
     }
@@ -271,16 +291,27 @@ function Get-PilotArtifacts($Batches,$Inventory) {
     }
 }
 
-if ($Action -in @('Status','Stop')) {
+if ($inventoryAction -or $Action -in @('Status','Stop')) {
     $state = if (Test-Path -LiteralPath $statePath) { Read-Json $statePath }
     $outcome = if (!$BatchPilot) { Read-Outcome }
     $live = $null
     $ownedBackend = Get-Owned $state
     if ($ownedBackend -and (Test-OwnedLoopbackListener $Port $ownedBackend.Id)) {
         $token = [Net.NetworkCredential]::new('', (ConvertTo-SecureString $state.credential)).Password
+        if ($inventoryAction) {
+            if ($Action -eq 'Inventory') { $result=@(Call-Api videos) }
+            else {
+                $result=Call-Api "videos/$VideoId/$($Action.ToLowerInvariant())" POST @{
+                    requestId=[guid]::NewGuid().ToString(); version=$Version
+                }
+            }
+            ConvertTo-Json -InputObject $result -Depth 12
+            return
+        }
         if ($Action -eq 'Stop') { $null = Request-Drain }
         $live = Call-Api status
     }
+    if ($inventoryAction) { throw 'Inventory commands require the owned backend and the same Windows user and machine that started it.' }
     if ($BatchPilot) {
         $mode=if(Test-Path -LiteralPath $policyPath){(Read-Json $policyPath).mode}else{'DISABLED'}
         [pscustomobject]@{runtimeOnline=($null -ne $live);api=$live;savedPolicy=$mode;dataRoot=$root
@@ -316,7 +347,13 @@ try {
     }
     $reattach = $BatchPilot -and $policy.mode -in @('ENABLED','DRAINING')
     if ($BatchPilot) {
-        if ($reattach) {
+        if ($Daily -and ($policy.dailyVideoLimit -ne 3 -or $policy.maxPendingVideos -ne 10 -or $policy.autoPublish -ne $false -or !$policy.topics.Count)) {
+            throw 'Daily requires a saved three-video policy with a ten-video inventory, a topic and autoPublish disabled.'
+        }
+        if ($Daily -and ($policy.mode -eq 'BLOCKED' -or ($reattach -and $policy.pilotWindow))) {
+            throw 'Resolve the existing production blocker or drain the bounded pilot before starting Daily.'
+        }
+        if ($reattach -and !$Daily) {
             if (!$ResumeEditorialBatch -and ($Action -ne 'Start' -or !$policy.pilotWindow -or $pilotPolicy.dailyVideoLimit -ne $policy.dailyVideoLimit -or
                 $pilotPolicy.dailyAttemptLimit -ne $policy.dailyAttemptLimit -or $pilotPolicy.dailyAiRequestLimit -ne $policy.dailyAiRequestLimit -or
                 $pilotPolicy.schedule.enabled -ne $policy.schedule.enabled -or $ScheduleStart -ne $policy.schedule.start -or
@@ -325,8 +362,9 @@ try {
             }
             if (!$ResumeEditorialBatch) { Assert-OrdinalTopics $pilotPolicy.topics $policy.topics 'existing pilot configuration' }
         }
-        $final.mode='BATCH_PILOT'
-        if ($ResumeEditorialBatch) { $final.savedEditorialBatch=$ResumeEditorialBatch; $final.configuration=$policy }
+        $final.mode=if($Daily){'DAILY'}else{'BATCH_PILOT'}
+        if ($Daily) { $final.configuration=$policy }
+        elseif ($ResumeEditorialBatch) { $final.savedEditorialBatch=$ResumeEditorialBatch; $final.configuration=$policy }
         else { $final.configuration=$pilotPolicy }
         $final.Remove('batchId'); $final.Remove('sessionId'); $final.Remove('sourceId')
         $final.artifactFailures=@()
@@ -371,7 +409,7 @@ try {
         STUDIO_AUTOMATION_EDITORIAL_TTS_SESSION=$(if($RetryEditorialTts){$SessionId}else{''})
         STUDIO_AUTOMATION_DRAFT_SPEECH_SESSION=$(if($RecoverDraftPronunciation){$SessionId}else{''})
         STUDIO_AUTOMATION_DRAFT_MEDIA_SESSION=$(if($RecoverDraftMedia){$SessionId}else{''})
-        STUDIO_AUTOMATION_BATCH_PILOT=$(if($BatchPilot -and !$ResumeEditorialBatch){'1'}else{'0'})
+        STUDIO_AUTOMATION_BATCH_PILOT=$(if($BatchPilot -and !$ResumeEditorialBatch -and !$Daily){'1'}else{'0'})
         STUDIO_AUTOMATION_PILOT_EXCLUDED_ROOTS=$(if($BatchPilot){$SourceId}else{''})
         HUGGINGFACE_LEDGER_PATH=(Join-Path $root 'ai-inference-ledger.jsonl')
         STUDIO_AUTOMATION_SAVED_BATCH_ID=$(if($ContinueAdmission){$BatchId}else{''})
@@ -379,6 +417,7 @@ try {
         STUDIO_DATA_QUALITY_LIVE_ENABLED=$(if($ProbeDiscovery){'1'}else{$liveEnabled})
         STUDIO_DATA04_LIVE_ENABLED=$liveEnabled
     }
+    if ($Daily) { $settings.STUDIO_DISCOVERY_PROVIDER='THREADS_PUBLIC_BROWSER' }
     $run = Join-Path $ops ('run-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '-' + [guid]::NewGuid().ToString('N').Substring(0,8))
     $null = New-Item -ItemType Directory -Path $run
     $writeReport = $true
@@ -468,7 +507,7 @@ try {
             $current=Call-Api status
             if ($current.policy.mode -eq 'BLOCKED') { $current=Request-Drain }
             $revision=$current.policy.revision
-            if (!$ResumeEditorialBatch) {
+            if (!$ResumeEditorialBatch -and !$Daily) {
                 $final.unicodeRoundtrip=Set-VerifiedPilotPolicy $pilotPolicy $revision
                 $revision=$final.unicodeRoundtrip.revision
             }
@@ -484,12 +523,13 @@ try {
                     $final.stopReason=if($current.blocker){$current.blocker}else{$current.policy.mode}
                     break
                 }
-                if ($current.blocker -in @('VIDEO_TARGET_REACHED','CANDIDATE_BUDGET_EXHAUSTED','AI_BUDGET_EXHAUSTED',
+                if (!$Daily -and $current.blocker -in @('VIDEO_TARGET_REACHED','CANDIDATE_BUDGET_EXHAUSTED','AI_BUDGET_EXHAUSTED',
                     'DISCOVERY_EXHAUSTED','DISCOVERY_FAILED','INVENTORY_FULL')) { $final.stopReason=$current.blocker; break }
             }
-            if ((Get-Date) -ge $deadline) { $final.stopReason='PILOT_TIME_LIMIT'; break }
+            if (!$Daily -and (Get-Date) -ge $deadline) { $final.stopReason='PILOT_TIME_LIMIT'; break }
             Start-Sleep -Seconds 2
         } while ($true)
+        if ($Daily) { $final.result=if($current.policy.mode -eq 'BLOCKED'){'DAILY_BLOCKED'}else{'DAILY_STOPPED'} }
         return
     }
     $unresolved = @($initialReport.batches | Where-Object {
@@ -569,11 +609,13 @@ try {
 } finally {
     try {
         if ($worker -and !$worker.HasExited -and $current.owned) {
-            $null=Request-Drain
-            do {
-                $current=Call-Api status
-                if ($current.active -or $current.policy.mode -ne 'DISABLED') { Start-Sleep -Seconds 2 }
-            } while (!$worker.HasExited -and ($current.active -or $current.policy.mode -ne 'DISABLED'))
+            if (!($Daily -and $current.policy.mode -eq 'BLOCKED' -and !$current.active)) {
+                $null=Request-Drain
+                do {
+                    $current=Call-Api status
+                    if ($current.active -or $current.policy.mode -ne 'DISABLED') { Start-Sleep -Seconds 2 }
+                } while (!$worker.HasExited -and ($current.active -or $current.policy.mode -ne 'DISABLED'))
+            }
             if (!$worker.HasExited) {
                 if ($null -ne $originalReviewLimit -and $current.policy.maxPendingReviews -eq 1) {
                     $null=Call-Api policy PATCH @{requestId=[guid]::NewGuid().ToString();revision=$current.policy.revision;policy=@{maxPendingReviews=$originalReviewLimit}}
@@ -596,7 +638,7 @@ try {
         try {
             if ($writeReport) {
                 $final.finishedAt=(Get-Date).ToString('o')
-                if ($BatchPilot -and $Action -eq 'Start') {
+                if ($BatchPilot -and $Action -eq 'Start' -and !$Daily) {
                     $batches=@($final.applicationReport.batches)
                     if (!$final.applicationReport) {
                         $batches=@(Get-ChildItem -LiteralPath (Join-Path $root 'product-jobs/autonomous') -Filter '*.json' -File -ErrorAction SilentlyContinue |

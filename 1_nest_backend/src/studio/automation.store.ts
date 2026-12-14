@@ -178,7 +178,10 @@ export class AutomationStore {
         bucket === 'videos' &&
         (!Array.isArray(row.versions) ||
           !row.versions.some((v) => v?.version === row.currentVersion) ||
-          !['PENDING', 'APPROVED', 'REJECTED'].includes(row.reviewStatus))
+          !['PENDING', 'APPROVED', 'REJECTED'].includes(row.reviewStatus) ||
+          (row.archive !== undefined &&
+            (row.reviewStatus !== 'APPROVED' || row.archive?.version !== row.currentVersion ||
+              typeof row.archive.requestId !== 'string' || !Number.isFinite(Date.parse(row.archive.at)))))
       )
         throw Error('AUTOMATION_CORRUPT_STATE');
       if (

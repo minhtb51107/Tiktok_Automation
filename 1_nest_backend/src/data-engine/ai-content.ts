@@ -23,7 +23,7 @@ import type {
   AiUsage,
 } from './ai-contracts';
 import { AI_CONTENT_VERSION } from './ai-contracts';
-import type { ContentAiProvider } from './ai-provider';
+import type { AiBudgetScope, ContentAiProvider } from './ai-provider';
 
 const cleanJson = (value: string) =>
   JSON.parse(
@@ -572,6 +572,7 @@ export class AiContentEvaluator {
     topic: string,
     allowProvider: boolean,
     beforeInvocation?: (ledgerId: string) => Promise<void>,
+    scope?: AiBudgetScope,
   ) {
     const text = sourceText.slice(0, 8000);
     const legacySystem =
@@ -616,6 +617,8 @@ export class AiContentEvaluator {
       input: { sourceId, segments:evidenceSegments(text), topic },
       maxTokens: Math.min(600, cfg.maxTokens),
       beforeInvocation,
+      ...scope,
+      ...(scope?{invocationKey:id}:{}),
     });
     const assessment = validateCompletion(this.provider, response, () =>
       (() => {
@@ -637,7 +640,7 @@ export class AiContentEvaluator {
     signal?: AbortSignal,
     beforeInvocation?: (ledgerId: string) => Promise<void>,
     eligibleReplyIds?: ReadonlySet<string>,
-    budget?: { remainingRequests: number; resumable: boolean },
+    budget?: { remainingRequests: number; resumable: boolean; scope?:AiBudgetScope },
   ): Promise<AiContentAssessment> {
     const prepared = this.assessmentInput(input, eligibleReplyIds);
     const { candidates, root, ids, cfg, system, inputHash, id } = prepared;
@@ -699,6 +702,8 @@ export class AiContentEvaluator {
             maxTokens: cfg.maxTokens,
             beforeInvocation,
             signal,
+            ...budget?.scope,
+            ...(budget?.scope?{invocationKey:entry.checkpointId}:{}),
           });
         } catch (error) {
           const code = (error as Error).message;

@@ -11,14 +11,22 @@ import {
 } from 'node:fs';
 import * as path from 'node:path';
 import type { AiCompletion, AiProviderConfig, AiUsage } from './ai-contracts';
+import { productionWindow } from '../studio/automation-window';
+import type { AutomationPolicy } from '../studio/automation.types';
 
-export interface AiJsonRequest {
+export interface AiBudgetScope {
+  productionDayKey?: string;
+  priorLedgerIds?: readonly string[];
+}
+
+export interface AiJsonRequest extends AiBudgetScope {
   beforeInvocation?: (ledgerId: string) => Promise<void>;
   system: string;
   input: unknown;
   maxTokens?: number;
   temperature?: number;
   signal?: AbortSignal;
+  invocationKey?: string;
 }
 export interface AiRequestSummary {
   requests: number;
@@ -69,6 +77,8 @@ export interface AiInferenceLedgerEvent {
   provider?: string;
   inputHash?: string;
   requestedMaxTokens?: number;
+  productionDayKey?: string;
+  invocationKey?: string;
   providerRequestId?: string | null;
   usage?: AiUsage;
   latencyMs?: number;
@@ -271,7 +281,11 @@ export class AiInferenceLedger {
       const usageEvent = [...events]
         .reverse()
         .find((event) => event.usage !== undefined);
-      if (!usageEvent) continue;
+      if (!usageEvent) {
+        if(events.some(event=>event.status==='PENDING')&&!providerDeclined(events))
+          costTrackingAvailable=false;
+        continue;
+      }
       if (usageEvent.usage?.estimatedCostUsd === null)
         costTrackingAvailable = false;
       else reportedCostUsd += usageEvent.usage!.estimatedCostUsd!;
@@ -293,6 +307,21 @@ export class AiInferenceLedger {
       costTrackingAvailable,
     };
   }
+}
+
+const admissions = new Map<string, Promise<unknown>>();
+function serializeAdmission<T>(file:string, work:()=>Promise<T>):Promise<T> {
+  const next=(admissions.get(file)??Promise.resolve()).then(work);
+  const tail=next.catch(()=>undefined);
+  admissions.set(file,tail);
+  return next.finally(()=>{
+    if(admissions.get(file)===tail)admissions.delete(file);
+  });
+}
+
+function providerDeclined(events:AiInferenceLedgerEvent[]) {
+  return !events.some(event=>event.status==='PROVIDER_SUCCEEDED'||event.usage) &&
+    events.some(event=>event.status==='PROVIDER_FAILED'&&[400,401,402,403,404,429].includes(event.httpStatus??0));
 }
 
 export async function safeProviderDiagnostic(error: any) {
@@ -328,10 +357,6 @@ export async function safeProviderDiagnostic(error: any) {
 
 export class HuggingFaceContentProvider implements ContentAiProvider {
   readonly name = 'HUGGING_FACE' as const;
-  private requests = 0;
-  private tokens = 0;
-  private costUsd = 0;
-  private costUnknown = false;
   private ledger: AiInferenceLedger;
   constructor(
     private env: NodeJS.ProcessEnv = process.env,
@@ -349,12 +374,43 @@ export class HuggingFaceContentProvider implements ContentAiProvider {
     return safe;
   }
   metrics() {
-    return {
-      requests: this.requests,
-      reservedOutputTokens: this.tokens,
-      reportedCostUsd: Number(this.costUsd.toFixed(8)),
-      costTrackingAvailable: !this.costUnknown,
-    };
+    const schedule=this.schedule();
+    return this.dailyUsage(this.requestsById(), productionWindow(new Date(),schedule).dayKey,schedule);
+  }
+  private schedule():AutomationPolicy['schedule'] {
+    const policy=path.resolve(this.env.STUDIO_DATA_ROOT||'.studio-data','automation/policy.json');
+    if(!existsSync(policy)) return {enabled:false,start:'23:00',end:'07:00'};
+    const value=JSON.parse(readFileSync(policy,'utf8')) as AutomationPolicy;
+    const clock=/^(?:[01]\d|2[0-3]):[0-5]\d$/u;
+    if(value.schemaVersion!=='automation-policy/1'||typeof value.schedule?.enabled!=='boolean'||
+      !clock.test(value.schedule.start)||!clock.test(value.schedule.end))
+      throw Error('AI_BUDGET_POLICY_UNAVAILABLE');
+    return value.schedule;
+  }
+  private requestsById() {
+    const rows=new Map<string,AiInferenceLedgerEvent[]>();
+    for(const event of this.ledger.events()){
+      const request=rows.get(event.ledgerId)??[];
+      request.push(event);
+      rows.set(event.ledgerId,request);
+    }
+    return rows;
+  }
+  private dailyUsage(rows:ReturnType<HuggingFaceContentProvider['requestsById']>,day:string,schedule:AutomationPolicy['schedule']) {
+    let requests=0, reservedOutputTokens=0, reportedCostUsd=0, costTrackingAvailable=true;
+    for(const events of rows.values()){
+      const pending=events.find(event=>event.status==='PENDING');
+      if(!pending)continue;
+      const eventDay=pending.productionDayKey??productionWindow(new Date(pending.at),schedule).dayKey;
+      if(eventDay!==day)continue;
+      requests++;
+      if(token(pending.requestedMaxTokens)===null)throw Error('AI_LEDGER_INVALID_RESERVATION');
+      reservedOutputTokens+=pending.requestedMaxTokens!;
+      const cost=[...events].reverse().find(event=>event.usage)?.usage?.estimatedCostUsd;
+      if(typeof cost==='number'&&Number.isFinite(cost)&&cost>=0)reportedCostUsd+=cost;
+      else if(!providerDeclined(events))costTrackingAvailable=false;
+    }
+    return {requests,reservedOutputTokens,reportedCostUsd:Number(reportedCostUsd.toFixed(8)),costTrackingAvailable};
   }
   requestSummary(ids: string[]): AiRequestSummary {
     const selected = new Set(ids),
@@ -404,14 +460,7 @@ export class HuggingFaceContentProvider implements ContentAiProvider {
     const cfg = huggingFaceConfig(this.env),
       key = this.env.HUGGINGFACE_API_KEY?.trim();
     if (!key) throw Error('AI_BLOCKED_AUTH');
-    if (this.requests >= cfg.requestBudget)
-      throw Error('AI_REQUEST_BUDGET_EXCEEDED');
-    if (this.costUnknown) throw Error('AI_COST_TRACKING_UNAVAILABLE');
-    if (this.costUsd >= cfg.costBudgetUsd)
-      throw Error('AI_COST_BUDGET_EXCEEDED');
     const max = Math.min(request.maxTokens ?? cfg.maxTokens, cfg.maxTokens);
-    if (this.tokens + max > cfg.tokenBudget)
-      throw Error('AI_TOKEN_BUDGET_EXCEEDED');
     const ledgerId = randomUUID(),
       inputHash = createHash('sha256')
         .update(
@@ -423,19 +472,35 @@ export class HuggingFaceContentProvider implements ContentAiProvider {
           }),
         )
         .digest('hex');
-    await request.beforeInvocation?.(ledgerId);
-    this.ledger.append({
-      schemaVersion: 'ai-inference-ledger/1',
-      ledgerId,
-      at: new Date().toISOString(),
-      status: 'PENDING',
-      model: cfg.model,
-      provider: cfg.provider,
-      inputHash,
-      requestedMaxTokens: max,
+    const invocationKey=request.invocationKey&&createHash('sha256').update(JSON.stringify([
+      request.invocationKey,inputHash,cfg.model,cfg.provider,cfg.reasoningMode,
+    ])).digest('hex');
+    const day=await serializeAdmission(this.ledger.file,async()=>{
+      const schedule=this.schedule(), now=new Date();
+      const productionDayKey=request.productionDayKey??productionWindow(now,schedule).dayKey;
+      if(!/^\d{4}-\d{2}-\d{2}$/u.test(productionDayKey))throw Error('AI_INVALID_PRODUCTION_DAY');
+      const rows=this.requestsById();
+      for(const events of rows.values()){
+        const pending=events.find(event=>event.status==='PENDING');
+        if(!pending)continue;
+        const matches=invocationKey&&pending.invocationKey===invocationKey ||
+          request.priorLedgerIds?.includes(pending.ledgerId)&&!pending.invocationKey&&
+          pending.inputHash===inputHash&&pending.model===cfg.model&&pending.provider===cfg.provider;
+        if(matches&&!providerDeclined(events))throw Error('AI_INVOCATION_ALREADY_SUBMITTED');
+      }
+      const usage=this.dailyUsage(rows,productionDayKey,schedule);
+      if(usage.requests>=cfg.requestBudget)throw Error('AI_REQUEST_BUDGET_EXCEEDED');
+      if(!usage.costTrackingAvailable)throw Error('AI_COST_TRACKING_UNAVAILABLE');
+      if(usage.reportedCostUsd>=cfg.costBudgetUsd)throw Error('AI_COST_BUDGET_EXCEEDED');
+      if(usage.reservedOutputTokens+max>cfg.tokenBudget)throw Error('AI_TOKEN_BUDGET_EXCEEDED');
+      if(request.signal?.aborted)throw request.signal.reason;
+      await request.beforeInvocation?.(ledgerId);
+      this.ledger.append({
+        schemaVersion:'ai-inference-ledger/1',ledgerId,at:new Date().toISOString(),status:'PENDING',
+        model:cfg.model,provider:cfg.provider,inputHash,requestedMaxTokens:max,productionDayKey,invocationKey,
+      });
+      return {productionDayKey,schedule};
     });
-    this.requests++;
-    this.tokens += max;
     const timeout = AbortSignal.timeout(cfg.timeoutMs),
       signal = request.signal
         ? AbortSignal.any([request.signal, timeout])
@@ -472,8 +537,6 @@ export class HuggingFaceContentProvider implements ContentAiProvider {
       );
       observedProviderRequestId =
         typeof response.id === 'string' ? response.id : null;
-      if (observedUsage.estimatedCostUsd === null) this.costUnknown = true;
-      else this.costUsd += observedUsage.estimatedCostUsd;
       const message = response.choices?.[0]?.message as any,
         content = message?.content,
         reasoningPresent =
@@ -507,7 +570,7 @@ export class HuggingFaceContentProvider implements ContentAiProvider {
         usage: completion.usage,
         latencyMs: completion.latencyMs,
       });
-      if (this.costUsd > cfg.costBudgetUsd)
+      if (this.dailyUsage(this.requestsById(),day.productionDayKey,day.schedule).reportedCostUsd > cfg.costBudgetUsd)
         throw Error('AI_COST_BUDGET_EXCEEDED');
       return completion;
     } catch (error: any) {
