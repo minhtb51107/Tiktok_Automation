@@ -19,6 +19,8 @@ import { EditorialStudioService } from '../data-engine/editorial.controller';
 import type { EditorialPlan, EditorialSection } from '../data-engine/editorial-contracts';
 import { observedContextViews } from '../data-engine/conversation-context';
 import { ContentQualityService } from '../data-engine/content-quality.controller';
+import type { DiscoveryProviderId } from '../data-engine/content-discovery';
+import { tinySearchCollectionAuthorized } from '../data-engine/tinysearch';
 import { cascadeConversation, classifyReplyPromotion, promotionalIntent } from '../data-engine/content-selection';
 import type { ThreadCollection, ConversationReview } from '../data-engine/conversation-contracts';
 import { assertRenderable, currentNarration, sourceBlockers } from './production-contract';
@@ -188,6 +190,7 @@ export interface AutonomousProductBatch {
   stage: AutonomousProductStage;
   stageEvents?: Array<{at:string;stage:AutonomousProductStage;status:AutonomousProductBatch['status']}>;
   discoveryRunId: string | null;
+  discoveryProvider?: DiscoveryProviderId;
   collected?: { discoveredRoots: number; collectedReplies: number; collectedRoots?:number;
     discoveredSourceIds?:string[]; collectedSourceIds?:string[]; attemptedRootIds?:string[]; execution?:'LIVE'|'SYNTHETIC' };
   inference?: import('../data-engine/ai-provider').AiRequestSummary;
@@ -558,9 +561,16 @@ export class ProductPipelineService {
     return result;
   }
   hasActiveAuto() { return this.autoRunning.size !== 0; }
+  private automaticDiscoveryProvider() {
+    return this.quality?.engine?.providerId??'THREADS_PUBLIC_BROWSER';
+  }
+  private requirePinnedDiscovery(job:AutonomousProductBatch) {
+    if((job.discoveryProvider??'THREADS_PUBLIC_BROWSER')!==this.automaticDiscoveryProvider())
+      throw new ConflictException('QUALITY_DISCOVERY_PROVIDER_CONFLICT');
+  }
   productionLiveAuthorized() {
     return ['STUDIO_PRODUCT_AUTOMATION_LIVE_ENABLED','STUDIO_DATA_QUALITY_LIVE_ENABLED','STUDIO_DATA04_LIVE_ENABLED']
-      .every(key => process.env[key] === '1');
+      .every(key => process.env[key] === '1') && this.quality?.collectionEnabled?.()!==false;
   }
 
   constructor(
@@ -659,7 +669,7 @@ export class ProductPipelineService {
       const job: AutonomousProductBatch = {
         schemaVersion: 'product-auto-batch/1', id: randomUUID(), requestKey, request,
         dispatchRequestId, dispatch, status: 'QUEUED', stage: 'DISCOVERING',
-        discoveryRunId: null, results: [], errors: [], cancelRequested: false,
+        discoveryRunId: null, discoveryProvider: this.automaticDiscoveryProvider(), results: [], errors: [], cancelRequested: false,
         startedAt: null, completedAt: null, createdAt: now, updatedAt: now,
       };
       await this.saveAuto(job);
@@ -700,6 +710,7 @@ export class ProductPipelineService {
       if (scheduled)job.restartAttempts=(job.restartAttempts??0)+1;
       const editorialResume=process.env.STUDIO_AUTOMATION_EDITORIAL_RESUME_BATCH===id&&
         job.results.some(row=>row.editorialRecovery?.outcome==='QUEUED'&&row.sourceUrl===job.resumeCandidateUrl);
+      if(!editorialResume&&!job.dispatch?.recovery)this.requirePinnedDiscovery(job);
       if ((!this.productionLiveAuthorized()&&!editorialResume) || job.status === 'BLOCKED')
         throw new BadRequestException('A new LIVE authorization is required');
       if (this.hasActiveAuto() || this.studio.hasHeavyWorker()) throw new ConflictException('RESOURCE_BLOCKED');
@@ -1593,6 +1604,8 @@ export class ProductPipelineService {
 
   async savedAssessmentCandidate(batch: AutonomousProductBatch, result: AutonomousVideoResult, now = Date.now()) {
     if (!result.collectionId || result.sessionId || result.reviewDeferral) return null;
+    const sourceId=canonicalPost(result.sourceUrl)?.id;
+    if(this.automaticDiscoveryProvider()==='TINYSEARCH'&&(!sourceId||!tinySearchCollectionAuthorized(sourceId)))return null;
     const budgetBlocked=['AI_BUDGET_EXHAUSTED','AI_FAILED'].includes(result.status) &&
       result.warnings.some(code=>code==='DAILY_AI_LIMIT_REACHED'||/^AI_(REQUEST|TOKEN|COST)_BUDGET_EXCEEDED$/.test(code));
     const cacheOnly=!!result.assessmentId&&!result.editorial&&
@@ -1898,6 +1911,7 @@ export class ProductPipelineService {
           job.collected={discoveredRoots:0,collectedReplies:collections[0].replies.length};
         } else {
           if (!this.quality) throw Error('AUTONOMOUS_DISCOVERY_UNAVAILABLE');
+          this.requirePinnedDiscovery(job);
           const previousRoots=job.discoveryRunId?[]:(await this.listAuto()).filter(row=>row.id!==id)
             .flatMap(row=>row.collected?.attemptedRootIds??row.results.map(result=>canonicalPost(result.sourceUrl)?.id));
           const acceptedRoots=process.env.STUDIO_AUTOMATION_BATCH_PILOT==='1'?
@@ -1911,6 +1925,8 @@ export class ProductPipelineService {
               ...(excludeRootIds.length?{excludeRootIds}:{}),
             }));
           job.discoveryRunId=run.id;
+          if((run.discoveryProvider??'THREADS_PUBLIC_BROWSER')!==this.automaticDiscoveryProvider())
+            throw new ConflictException('QUALITY_DISCOVERY_PROVIDER_CONFLICT');
           if (run.status==='RUNNING') {
             if(job.discoveryResumeAttempted)throw Error('DISCOVERY_INTERRUPTED');
             job.discoveryResumeAttempted=true;
@@ -1941,6 +1957,8 @@ export class ProductPipelineService {
           .flatMap(row => row.results.map(result => canonicalPost(result.sourceUrl)?.id).filter(Boolean)));
         for (const [index,collection] of collections.entries()) {
           await this.checkAuto(job);
+          if(this.automaticDiscoveryProvider()==='TINYSEARCH'&&!tinySearchCollectionAuthorized(collection.root.id))
+            throw Error('TINYSEARCH_ACCESS_BLOCKED_COLLECTION_APPROVAL');
           if(job.resumeCandidateUrl&&job.resumeCandidateUrl!==collection.root.url)continue;
           if (!job.resumeCandidateUrl&&job.results.filter(row=>row.status==='COMPLETED').length>=job.request.targetVideos) break;
           const key = canonicalPost(collection.root.url)?.id;

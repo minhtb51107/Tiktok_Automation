@@ -200,7 +200,7 @@ test('a later batch skips known root IDs before enrichment and counts new attemp
   const request={requestId:'later-batch',style:'SERIOUS',topic:'công việc',keywords:['công việc'],maxPosts:10,maxEnrich:1,
     maxRunMs:60000,excludeRootIds:[old.root.id]};
   const run=await e.start(request);
-  expect(run.candidates).toHaveLength(2);
+  expect(run.candidates.map(row=>row.url)).toEqual([fresh.root.url]);
   expect(calls).toEqual([fresh.root.url]);
   expect((await e.get(run.id)).attemptedRootIds).toEqual([fresh.root.id]);
   await e.start(request);

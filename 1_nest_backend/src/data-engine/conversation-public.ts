@@ -986,6 +986,7 @@ export async function discoverConversations(
   keyword: string,
   audit?: (event: PublicAccessAudit) => void,
   limit = 6,
+  excludeRootIds?: ReadonlySet<string>,
 ): Promise<PopularityCandidate[]> {
   if (!Number.isInteger(limit) || limit < 1 || limit > 30)
     throw Error('CONVERSATION_INVALID_LIMIT');
@@ -997,8 +998,9 @@ export async function discoverConversations(
       async (page, structured, recordSearch) => {
       const observed = await page.evaluate(observePublicDocument),
         now = new Date().toISOString(),
-        seen = new Set<string>(),
+        seen = new Set(excludeRootIds),
         out: PopularityCandidate[] = [];
+      let previouslySeen = false;
       for (const row of observed.rows) {
         const identities = (row.subjectUrl ? [row.subjectUrl] : [])
             .map(canonicalPost)
@@ -1006,7 +1008,8 @@ export async function discoverConversations(
           unique = [...new Set(identities.map((x) => x.url))];
         // Ambiguous container may include context cards: keep URLs but never attribute their counters.
         for (const identity of identities) {
-          if (seen.has(identity.id) || out.length >= limit) continue;
+          if (seen.has(identity.id)) { previouslySeen = true; continue; }
+          if (out.length >= limit) continue;
           seen.add(identity.id);
           const fields = labelledCounts(row.controls, now),
             value = (k: string) =>
@@ -1050,6 +1053,7 @@ export async function discoverConversations(
       };
       recordSearch(evidence);
       if (!out.length) {
+        if (previouslySeen) throw Error('CONVERSATION_NO_NEW_CANDIDATES');
         const outcome = inspectPublicDiscovery(evidence);
         throw Error(
           outcome === 'NO_RESULTS'

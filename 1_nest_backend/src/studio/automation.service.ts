@@ -614,12 +614,13 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
         if(freshDiscovery(slot)){
           slot.discoveryErrors=batch.errors;
           slot.discoveryOutcome=batch.collected?.attemptedRootIds?.length?'RESULTS':
-            (batch.errors.length===0&&batch.collected || batch.errors.includes('DISCOVERY_NO_RESULTS_AT_DISCOVERY'))?'EMPTY':'FAILED';
+            (batch.errors.length===0&&batch.collected || batch.errors.some(error=>
+              /^DISCOVERY_(?:NO_RESULTS|NO_NEW_CANDIDATES)_AT_DISCOVERY$/u.test(error)))?'EMPTY':'FAILED';
         }
         slot.error = [
           ...batch.errors,
           ...batch.results.flatMap((r) => r.warnings),
-        ].find((e) => /ACCESS|LOGIN|CAPTCHA|429|AI_.*BUDGET|RESOURCE/.test(e));
+        ].find((e) => /ACCESS|LOGIN|CAPTCHA|429|TINYSEARCH_(?:QUOTA_EXHAUSTED|HTTP_40[13])|AI_.*BUDGET|RESOURCE/.test(e));
         dirty = true;
       }
       if (slot.batchId !== batch.id) throw Error('AUTOMATION_BATCH_MISMATCH');
@@ -1034,7 +1035,7 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
         )
         .slice(-3);
       if (
-        failures.some((row) => /ACCESS|LOGIN|CAPTCHA/.test(row.error ?? '')) ||
+        failures.some((row) => /ACCESS|LOGIN|CAPTCHA|TINYSEARCH_(?:QUOTA_EXHAUSTED|HTTP_(?:401|403|429))/.test(row.error ?? '')) ||
         (failures.length === 3 &&
           failures.every((row) => row.status === 'FAILED' && row.error))
       ) {

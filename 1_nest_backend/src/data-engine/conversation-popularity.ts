@@ -1,5 +1,6 @@
 import { hash } from './rules';
 import { normalize, tokens } from './rules';
+import { canonicalPost } from './conversation-identity';
 import type {
   MetricScore,
   PublicPost,
@@ -392,22 +393,23 @@ export function rankCandidates(
   });
   const status = sufficient
     ? ('SUFFICIENT' as const)
-    : eligible.some((x) => x.metric?.score !== null)
+    : eligible.some((x) => (x.metric?.score ?? null) !== null)
       ? ('PARTIAL' as const)
       : ('UNKNOWN' as const);
   const diverseSelected: typeof eligible = [],
-    remaining = [...eligible];
+    remaining = [...eligible],
+    selectedAuthors = new Set<string>();
+  const authorOf = (row:typeof eligible[number]) =>
+    (row.candidate.post?.author.handle ?? canonicalPost(row.candidate.url)?.handle)?.toLowerCase();
   while (diverseSelected.length < limit && remaining.length) {
-    const nextIndex = remaining.findIndex(
-      (row) =>
-        row.candidate.post &&
-        !diverseSelected.some(
-          (selected) =>
-            selected.candidate.post?.author.handle ===
-            row.candidate.post!.author.handle,
-        ),
-    );
-    diverseSelected.push(...remaining.splice(nextIndex < 0 ? 0 : nextIndex, 1));
+    const nextIndex = remaining.findIndex(row => {
+      const handle = authorOf(row);
+      return !!handle && !selectedAuthors.has(handle);
+    });
+    const [next] = remaining.splice(nextIndex < 0 ? 0 : nextIndex, 1);
+    diverseSelected.push(next);
+    const handle = authorOf(next);
+    if (handle) selectedAuthors.add(handle);
   }
   return {
     status,

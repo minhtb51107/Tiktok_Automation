@@ -157,13 +157,18 @@ it('reserves before dispatch, reconciles a crash, and drains without new work', 
   expect(start).toHaveBeenCalledTimes(2);
 });
 
-it('blocks automatic discovery after a soft access restriction without rotating keywords', async () => {
+it.each([
+  ['CONVERSATION_ACCESS_EMPTY','DISCOVERY_ACCESS_EMPTY_AT_DISCOVERY'],
+  ['TINYSEARCH_HTTP_401','DISCOVERY_AUTHENTICATION_FAILURE_AT_DISCOVERY'],
+  ['TINYSEARCH_HTTP_429','DISCOVERY_RATE_LIMIT_AT_DISCOVERY'],
+  ['TINYSEARCH_QUOTA_EXHAUSTED','DISCOVERY_QUOTA_EXHAUSTED_AT_DISCOVERY'],
+])('blocks automatic discovery for %s without rotating keywords', async (code,diagnosis) => {
   const db = store(), date = new Date('2026-11-26T16:20:00Z');
   await db.savePolicy({...defaultAutomationPolicy(),mode:'ENABLED',topics:['công việc','học tiếng Anh']});
   const batches: any[] = [];
   const startAuto = jest.fn(async (input: any) => {
     const batch = {id:'restricted', dispatchRequestId:input.requestId, status:'BLOCKED',
-      errors:['CONVERSATION_ACCESS_EMPTY','DISCOVERY_ACCESS_EMPTY_AT_DISCOVERY'],
+      errors:[code,diagnosis],
       results:[], completedAt:date.toISOString()};
     batches.push(batch);
     return batch;
@@ -326,7 +331,7 @@ it('uses explicit request identity across days and prevents concurrent batch IDs
     null,
     null,
     null,
-    {} as any,
+    {engine:{providerId:'THREADS_PUBLIC_BROWSER'}} as any,
   );
   Object.assign(pipeline, {
     root,
@@ -340,6 +345,7 @@ it('uses explicit request identity across days and prevents concurrent batch IDs
     dayKey: '2026-11-26',
   };
   const a = await pipeline.startAuto(input, dispatch);
+  expect(a.discoveryProvider).toBe('THREADS_PUBLIC_BROWSER');
   expect((await pipeline.startAuto(input, dispatch)).id).toBe(a.id);
   await expect(
     pipeline.startAuto({ ...input, topic: 'concert' }, dispatch),

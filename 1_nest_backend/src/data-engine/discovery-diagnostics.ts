@@ -1,16 +1,20 @@
 /** Fixed diagnostic labels only: never persist raw errors, tokens or paging URLs. */
 export type DiscoveryOutcome = 'ACCESS_EMPTY' | 'RESOURCE_GUARD_STOP' |
-  'PARSER_FAILURE' | 'NO_RESULTS' | 'RATE_LIMIT' | 'TIMEOUT' | 'NETWORK' | 'UNKNOWN' | 'RESULTS';
+  'PARSER_FAILURE' | 'NO_RESULTS' | 'NO_NEW_CANDIDATES' | 'AUTHENTICATION_FAILURE' |
+  'QUOTA_EXHAUSTED' | 'RATE_LIMIT' | 'TIMEOUT' | 'NETWORK' | 'UNKNOWN' | 'RESULTS';
 
 export function discoveryFailure(error: unknown): DiscoveryOutcome {
   const e = error as {message?: string; kind?: string; httpStatus?: number};
   const code = typeof e?.message === 'string' ? e.message : '';
+  if (code==='TINYSEARCH_QUOTA_EXHAUSTED') return 'QUOTA_EXHAUSTED';
+  if (/^TINYSEARCH_(?:HTTP_401|ACCESS_BLOCKED_MISSING_KEY)$/u.test(code)) return 'AUTHENTICATION_FAILURE';
+  if (/^(?:TINYSEARCH|CONVERSATION)_NO_NEW_CANDIDATES$/u.test(code)) return 'NO_NEW_CANDIDATES';
   if (/RESOURCE_BELOW|RESOURCE_GUARD/.test(code)) return 'RESOURCE_GUARD_STOP';
-  if (/NAVIGATION_TIMEOUT/.test(code)) return 'TIMEOUT';
-  if (/NAVIGATION_NETWORK_ERROR/.test(code)) return 'NETWORK';
+  if (/NAVIGATION_TIMEOUT|TINYSEARCH_TIMEOUT/.test(code)) return 'TIMEOUT';
+  if (/NAVIGATION_NETWORK_ERROR|TINYSEARCH_NETWORK_ERROR/.test(code)) return 'NETWORK';
   if (e?.kind === 'RATE_LIMITED' || e?.httpStatus === 429 || /HTTP_429/.test(code)) return 'RATE_LIMIT';
-  if (e?.kind === 'INVALID_RESPONSE' || /CONVERSATION_PARSER_FAILURE/.test(code)) return 'PARSER_FAILURE';
-  if (/CONVERSATION_NO_RESULTS/.test(code)) return 'NO_RESULTS';
+  if (e?.kind === 'INVALID_RESPONSE' || /CONVERSATION_PARSER_FAILURE|TINYSEARCH_MALFORMED_RESPONSE/.test(code)) return 'PARSER_FAILURE';
+  if (/CONVERSATION_NO_RESULTS|TINYSEARCH_NO_RESULTS/.test(code)) return 'NO_RESULTS';
   if (/CONVERSATION_ACCESS_EMPTY|ACCESS_BLOCKED|HTTP_40[13]/.test(code) || ['BLOCKED_AUTH','BLOCKED_PERMISSION'].includes(e?.kind ?? '')) return 'ACCESS_EMPTY';
   // NO_PUBLIC_CANDIDATES alone cannot distinguish an empty page, changed DOM or access wall.
   return 'UNKNOWN';
