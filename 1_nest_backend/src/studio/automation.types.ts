@@ -9,8 +9,10 @@ export interface AutomationPolicy {
   timezone: 'Asia/Ho_Chi_Minh';
   schedule: { enabled: boolean; start: string; end: string };
   topics: string[];
+  productionMode: 'INVENTORY' | 'DAILY_TARGET';
   dailyVideoLimit: number;
   dailyAttemptLimit: number;
+  dailyDiscoveryLimit: number;
   dailyRerenderLimit: number;
   dailyAiRequestLimit: number;
   maxPendingVideos: number;
@@ -30,8 +32,10 @@ export const defaultAutomationPolicy = (): AutomationPolicy => ({
   timezone: 'Asia/Ho_Chi_Minh',
   schedule: { enabled: true, start: '23:00', end: '07:00' },
   topics: [],
+  productionMode: 'INVENTORY',
   dailyVideoLimit: 3,
   dailyAttemptLimit: 15,
+  dailyDiscoveryLimit: 6,
   dailyRerenderLimit: 3,
   dailyAiRequestLimit: 30,
   maxPendingVideos: 10,

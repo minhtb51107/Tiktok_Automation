@@ -879,7 +879,16 @@ it.each(['EMPTY','UNKNOWN'] as const)('bounds %s discovery independently of cand
   const state=await db.day('2026-11-26',date.toISOString());
   expect(productionUsage(state)).toMatchObject({attempts:0,discoveryAttempts:queries.length,aiRequests:0});
   expect(state.reservations[0].discoveryErrors).toEqual(errors);
-  expect((await service.status()).blocker).toBe(outcome==='EMPTY'?'DISCOVERY_EXHAUSTED':'DISCOVERY_FAILED');
+  expect((await service.status()).blocker).toBe(outcome==='EMPTY'?'DISCOVERY_RECOVERY_COOLDOWN':'DISCOVERY_FAILED');
+  if(outcome==='EMPTY'){
+    const revision=(await service.policy()).revision;
+    await service.configure({requestId:'increase-discovery',revision,policy:{dailyDiscoveryLimit:4}},'PATCH');
+    await service.tick(new Date(+date+16*60000));
+    await service.tick(new Date(+date+17*60000));
+    expect(dispatch).toHaveBeenCalledTimes(4);
+    expect(productionUsage(await db.day('2026-11-26',date.toISOString())).discoveryAttempts).toBe(4);
+    expect((await service.status()).blocker).toBe('DISCOVERY_EXHAUSTED');
+  }
 });
 
 it('requires exact item scope before saving a reviewed reading shared by two contexts', async()=>{
@@ -1003,7 +1012,7 @@ it('reserves video slots at a full exception queue, then reconciles three comple
   const service=new AutomationService(db,review,pipeline as any,studio as any);
   Object.assign(service,{owned:true,runtimePreflight:async()=>true});
   await db.savePolicy({...defaultAutomationPolicy(),mode:'ENABLED',schedule:{enabled:false,start:'23:00',end:'07:00'},
-    topics:['kinh nghiệm'],maxPendingReviews:10,maxPendingVideos:10});
+    topics:['kinh nghiệm'],productionMode:'DAILY_TARGET',maxPendingReviews:10,maxPendingVideos:10});
   for(let i=0;i<10;i++){
     await review.park({id:'older'} as any,{sessionId:'pending-'+i,
       sourceUrl:'https://www.threads.com/@author/post/PENDING'+i,warnings:['REVIEW_BEFORE_RENDER']} as any);
@@ -1031,7 +1040,7 @@ it('reserves video slots at a full exception queue, then reconciles three comple
   expect(productionUsage(day)).toMatchObject({newVideos:3,waiting:1,aiRequests:1});
   expect(day.reservations.find(row=>row.sessionId==='deferred')).toMatchObject({error:'EXCEPTION_REVIEW_CAPACITY',status:'WAITING_HUMAN'});
   expect((await restarted.reviews()).filter(row=>row.status==='OPEN')).toHaveLength(13);
-  expect((await restarted.status()).capacity).toEqual({videoSlots:7,exceptionReviewSlots:0,remainingDailyVideos:0});
+  expect((await restarted.status()).capacity).toEqual({inventoryUsed:3,videoSlots:7,exceptionReviewSlots:0,remainingDailyVideos:0});
   expect((await restarted.status()).blocker).toBe('VIDEO_TARGET_REACHED');
   expect(startAuto).toHaveBeenCalledTimes(1);
   for(let i=0;i<7;i++){
@@ -1067,4 +1076,74 @@ it('reserves video slots at a full exception queue, then reconciles three comple
   expect(startAuto.mock.calls[1][0]).toMatchObject({targetVideos:1});
   expect(startAuto.mock.calls[1][1]).toMatchObject({dayKey:productionWindow(tomorrow,{enabled:false,start:'23:00',end:'07:00'}).dayKey});
   expect((await replacement.policy()).autoPublish).toBe(false);
+});
+
+it('fills 8 free slots across batches, refills released slots and accepts live target changes',async()=>{
+  const db=store(), now=new Date(), schedule={enabled:false,start:'23:00',end:'07:00'};
+  const stamp=now.toISOString(), dayKey=productionWindow(now,schedule).dayKey;
+  const {productionMode,dailyDiscoveryLimit,...legacy}=defaultAutomationPolicy();
+  await db.savePolicy({...legacy,mode:'ENABLED',topics:['công việc'],schedule,dailyAttemptLimit:50} as any);
+  const saveFixtureVideo=async(rootSourceId:string, reviewStatus='PENDING')=>{
+    const id=automationKey('video',rootSourceId), sessionId='session-'+rootSourceId, renderJobId='render-'+rootSourceId;
+    await db.put('videos',id,{schemaVersion:'automation-video/1',id,shortId:id.slice(0,12),sessionId,rootSourceId,
+      currentVersion:1,reviewStatus,versions:[{version:1,sessionRevision:1,renderJobId,selectedSourceIds:[rootSourceId]}]});
+    return {id,sessionId,renderJobId};
+  };
+  const first=await saveFixtureVideo('OLD1'), second=await saveFixtureVideo('OLD2');
+  const studio={hasHeavyWorker:()=>false,load:async()=>({revision:1,items:[]})};
+  let unavailable=false, next=0;
+  const batches:any[]=[];
+  const startAuto=jest.fn(async (body:any,dispatch:any)=>{
+    const results=[];
+    for(let i=0;i<body.targetVideos;i++){
+      const rootId='NEW'+next++, saved=await saveFixtureVideo(rootId);
+      results.push({...saved,sourceUrl:'https://www.threads.com/@author/post/'+rootId,status:'COMPLETED',warnings:[],
+        artifact:{sha256:'fixture'}});
+    }
+    const batch={id:'batch-'+batches.length,dispatchRequestId:body.requestId,dispatch,status:'COMPLETED',completedAt:stamp,
+      errors:[],results,collected:{attemptedRootIds:results.map(row=>row.sourceUrl.split('/').pop())}};
+    batches.push(batch);
+    return batch;
+  });
+  const pipeline={listAuto:async()=>batches,hasActiveAuto:()=>false,productionLiveAuthorized:()=>true,startAuto,
+    savedAssessmentCandidate:async()=>null,aiAvailability:()=>unavailable?{code:'AI_PROVIDER_QUOTA_EXHAUSTED',nextProbeAt:null}:null};
+  const restart=()=>{
+    const service=new AutomationService(store(),new AutomationReviewService(store(),studio as any),pipeline as any,studio as any);
+    Object.assign(service,{owned:true,runtimePreflight:async()=>true});
+    return service;
+  };
+  const service=restart();
+  expect((await db.policy()).productionMode).toBeUndefined();
+  expect((await service.status()).productionTarget).toEqual({mode:'INVENTORY',dailyLimit:null,remainingVideos:8});
+  for(let i=0;i<4;i++)await service.tick(now);
+  expect(startAuto.mock.calls.map(([body])=>body.targetVideos)).toEqual([3,3,2]);
+  expect((await service.status()).blocker).toBe('INVENTORY_FULL');
+  await service.decide(first.id,{requestId:'approve',version:1},'APPROVED');
+  await service.archive(first.id,{requestId:'archive',version:1});
+  await service.tick(now);
+  await service.decide(second.id,{requestId:'reject',version:1},'REJECTED');
+  await service.tick(now);
+  expect(startAuto.mock.calls.map(([body])=>body.targetVideos)).toEqual([3,3,2,1,1]);
+  await service.configure({requestId:'raise-capacity',revision:0,policy:{maxPendingVideos:12,dailyDiscoveryLimit:9}},'PATCH');
+  await service.tick(now);
+  await service.tick(now);
+  expect(startAuto.mock.calls[5][0].targetVideos).toBe(2);
+  expect(productionUsage(await db.day(dayKey,stamp))).toMatchObject({attempts:12,newVideos:12,discoveryAttempts:6});
+  await service.configure({requestId:'daily-target',revision:1,policy:{maxPendingVideos:20,dailyVideoLimit:12}},'PATCH');
+  await service.tick(now);
+  expect((await service.status()).blocker).toBe('VIDEO_TARGET_REACHED');
+  const request={requestId:'produce-more',revision:2,policy:{dailyAttemptLimit:60},additionalVideos:2};
+  expect(await service.configure(request,'PATCH')).toMatchObject({productionMode:'DAILY_TARGET',dailyVideoLimit:14});
+  const restarted=restart();
+  expect(await restarted.configure(request,'PATCH')).toMatchObject({dailyVideoLimit:14,revision:3});
+  unavailable=true;
+  await restarted.tick(now);
+  expect(startAuto).toHaveBeenCalledTimes(6);
+  expect((await restarted.status()).blocker).toBe('AI_PROVIDER_QUOTA_EXHAUSTED');
+  unavailable=false;
+  await restarted.tick(now);
+  await restarted.tick(now);
+  expect(startAuto.mock.calls[6][0].targetVideos).toBe(2);
+  expect(productionUsage(await db.day(dayKey,stamp))).toMatchObject({attempts:14,newVideos:14,discoveryAttempts:7});
+  expect((await restarted.status()).blocker).toBe('VIDEO_TARGET_REACHED');
 });

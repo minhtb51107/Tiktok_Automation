@@ -28,15 +28,14 @@ Use `/stop` to drain before shutting down the backend.
 
 ## Daily operation on Windows
 
-Use a data root with an existing policy for three videos per production day,
-ten inventory slots and publishing disabled. The commands below are for a
-future run after authorized sources are available and the operator has
-confirmed the required permissions. The browser remains the default discovery
-provider. Daily mode uses the saved schedule, topic and budgets. It waits at
-the video, inventory and budget limits and can dispatch again on the next
-eligible production day or after an inventory slot is freed. It does not
-change the policy limits, clear a confirmed access blocker or restart a
-bounded pilot.
+Use a data root with an existing policy, a topic and publishing disabled.
+The commands below are for a future run after authorized sources are
+available and the operator has confirmed the required permissions. The browser
+remains the default discovery provider. Ongoing production fills the configured
+inventory by default. Legacy policies without an explicit production mode
+use this default for ongoing production. Bounded pilots retain their daily
+target. Setting a daily target explicitly selects `DAILY_TARGET`; selecting
+`INVENTORY` keeps the saved number available for a later switch.
 
 Build once in the official workspace after a code update. Then run this in
 terminal A from the repository root.
@@ -57,11 +56,30 @@ $root = 'D:\TikTokAutomationData\production\pilot-20261206'
 $launcher = '.\1_nest_backend\scripts\production-acceptance.ps1'
 powershell.exe -NoProfile -File $launcher -Action Status -BatchPilot -DataRoot $root
 powershell.exe -NoProfile -File $launcher -Action Inventory -BatchPilot -DataRoot $root
+powershell.exe -NoProfile -File $launcher -Action Configure -BatchPilot -DataRoot $root -ProductionMode INVENTORY -InventoryCapacity 12 -AttemptBudget 25 -DiscoveryBudget 8
+powershell.exe -NoProfile -File $launcher -Action Configure -BatchPilot -DataRoot $root -ProductionMode DAILY_TARGET -VideoTarget 5
+powershell.exe -NoProfile -File $launcher -Action Produce -BatchPilot -DataRoot $root -AdditionalVideos 2
 powershell.exe -NoProfile -File $launcher -Action Approve -BatchPilot -DataRoot $root -VideoId $id -Version $version
 # After the approved version has been exported by the operator:
 powershell.exe -NoProfile -File $launcher -Action Archive -BatchPilot -DataRoot $root -VideoId $id -Version $version
 powershell.exe -NoProfile -File $launcher -Action Stop -BatchPilot -DataRoot $root
 ```
+
+`Configure` applies settings to subsequent reservations. An admitted batch
+keeps its reservation. `Produce` adds to the selected target, using current
+inventory occupancy or today's completions as the floor when they exceed the
+saved target. In inventory mode it increases capacity. In daily-target mode
+inventory capacity remains a separate limit. Both commands work against the
+owned running backend. The scheduler uses the new settings on its next tick
+within the configured schedule. Previously charged usage, provider quotas,
+spend limits, source restrictions and resource policy continue to apply.
+
+The HTTP equivalent is `PATCH /policy` with the current `revision`, a unique
+`requestId` and a `policy` object. Writable production fields include
+`productionMode`, `maxPendingVideos`, `dailyVideoLimit`, `dailyAttemptLimit`
+and `dailyDiscoveryLimit`. For example
+`{"requestId":"produce-more-1","revision":4,"policy":{},"additionalVideos":2}`
+extends the active target on an enabled ongoing runtime.
 
 Set `$id` and `$version` from the inventory output. Archive is an
 explicit record that the current approved version has been exported. It
@@ -327,10 +345,12 @@ Pass the same `-DataRoot` to each operation when using an alternate dedicated
 directory. The earlier failed pilot and the accepted video remain in their
 existing roots. The source of the accepted video is excluded from discovery.
 
-Discovery has six fresh dispatches per production window, independent of
-candidate attempts. Confirmed empty results can advance through two relevant
-query variants. An unclassified discovery failure can get one same-query
-retry after 60 seconds. Access protection and native browser faults use
+Discovery has a configurable fresh-dispatch allocation per production window,
+independent of candidate attempts, with a default of six. Confirmed empty
+results can advance through two relevant query variants. After all variants
+are empty, another round can start after 15 minutes if allocation remains.
+An unclassified discovery failure can get one same-query retry after 60
+seconds. Access protection and native browser faults use
 their existing guards. The report distinguishes discovery exhaustion,
 candidate and AI budget exhaustion, and the video target.
 

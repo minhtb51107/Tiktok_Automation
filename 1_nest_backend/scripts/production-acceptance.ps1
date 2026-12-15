@@ -1,7 +1,7 @@
 # Run in a regular Windows PowerShell window, independently of any IDE.
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory)][ValidateSet('Start','Status','Stop','Check','CheckPort','Inventory','Approve','Archive','Reject','Monitor')][string]$Action,
+    [Parameter(Mandatory)][ValidateSet('Start','Status','Stop','Check','CheckPort','Inventory','Approve','Archive','Reject','Monitor','Configure','Produce')][string]$Action,
     [string]$DataRoot = (Join-Path $env:TEMP 'production-auto-v121-saved-FAEjyj'),
     [string]$BatchId = '97ce64ca-8ee6-4cde-92e1-741130c97587',
     [string]$SessionId = '578a7376-0afc-41be-b032-3b593643d77b',
@@ -24,8 +24,12 @@ param(
     [switch]$RecoverDraftMedia,
     [switch]$ProbeDiscovery,
     [ValidateNotNullOrEmpty()][string]$Topics = 'kinh nghi'+[char]0x1EC7+'m '+[char]0x0111+'i l'+[char]0x00E0+'m',
-    [ValidateRange(1,3)][int]$VideoTarget = 3,
-    [ValidateRange(1,15)][int]$AttemptBudget = 15,
+    [ValidateRange(1,100)][int]$VideoTarget = 3,
+    [ValidateRange(1,100)][int]$AttemptBudget = 15,
+    [ValidateSet('INVENTORY','DAILY_TARGET')][string]$ProductionMode,
+    [ValidateRange(1,100)][int]$InventoryCapacity,
+    [ValidateRange(1,100)][int]$DiscoveryBudget,
+    [ValidateRange(1,100)][int]$AdditionalVideos = 1,
     [ValidateRange(1,120)][int]$AiRequestBudget = 120,
     [switch]$UseSchedule,
     [ValidatePattern('^(?:[01]\d|2[0-3]):[0-5]\d$')][string]$ScheduleStart = '23:00',
@@ -67,6 +71,17 @@ if ($Action -eq 'CheckPort') {
     return
 }
 $inventoryAction=$Action -in @('Inventory','Approve','Archive','Reject')
+$policyAction=$Action -in @('Configure','Produce')
+$policyPatch=@{}
+if ($policyAction) {
+    foreach($field in @{
+        VideoTarget='dailyVideoLimit';AttemptBudget='dailyAttemptLimit';ProductionMode='productionMode'
+        InventoryCapacity='maxPendingVideos';DiscoveryBudget='dailyDiscoveryLimit'
+    }.GetEnumerator()) {
+        if($PSBoundParameters.ContainsKey($field.Key)){$policyPatch[$field.Value]=$PSBoundParameters[$field.Key]}
+    }
+    if ($Action -eq 'Configure' -and !$policyPatch.Count) { throw 'Provide at least one policy option to Configure.' }
+}
 if ($Action -eq 'Monitor' -and !$PSBoundParameters.ContainsKey('DataRoot')) { throw 'Monitor requires an explicit existing DataRoot.' }
 if ($Action -eq 'Reject' -and !$ConfirmReject) { throw 'Review the video and pass -ConfirmReject to reject the exact version.' }
 if ($Daily -and (!$ConfirmAuthorizedSources -or !$BatchPilot -or !$PSBoundParameters.ContainsKey('DataRoot') -or
@@ -75,8 +90,11 @@ if ($Daily -and (!$ConfirmAuthorizedSources -or !$BatchPilot -or !$PSBoundParame
         Where-Object { $PSBoundParameters.ContainsKey($_) }).Count)) {
     throw 'Daily requires Start, BatchPilot, ConfirmAuthorizedSources and an explicit existing DataRoot. It uses the saved production policy.'
 }
-if ($inventoryAction -and (!$BatchPilot -or !$PSBoundParameters.ContainsKey('DataRoot'))) {
-    throw 'Inventory commands require BatchPilot and an explicit existing DataRoot.'
+if (($inventoryAction -or $policyAction) -and (!$BatchPilot -or !$PSBoundParameters.ContainsKey('DataRoot'))) {
+    throw 'Inventory and policy commands require BatchPilot and an explicit existing DataRoot.'
+}
+if (!$Daily -and $BatchPilot -and $Action -in @('Start','Check') -and ($VideoTarget -gt 3 -or $AttemptBudget -gt 15)) {
+    throw 'Bounded pilot limits are 3 videos and 15 candidate attempts. Configure an owned Daily runtime for ongoing production.'
 }
 if ($Action -in @('Approve','Archive','Reject') -and ($VideoId -notmatch '^[a-zA-Z0-9_-]{1,64}$' -or $Version -lt 1)) {
     throw 'Supply VideoId and the exact current Version.'
@@ -134,7 +152,7 @@ if ($BatchPilot) {
     }
     $pilotPolicy=@{
         topics=@($Topics.Split(',') | ForEach-Object { $_.Trim() } | Where-Object { $_ } | Select-Object -Unique)
-        dailyVideoLimit=$VideoTarget; dailyAttemptLimit=$AttemptBudget; dailyAiRequestLimit=$AiRequestBudget
+        productionMode='DAILY_TARGET'; dailyVideoLimit=$VideoTarget; dailyAttemptLimit=$AttemptBudget; dailyAiRequestLimit=$AiRequestBudget
         schedule=@{enabled=$UseSchedule.IsPresent;start=$ScheduleStart;end=$ScheduleEnd}
         renderPreset='1080P60'; approvalPolicy='EXCEPTION_ONLY'; dailyRerenderLimit=0
     }
@@ -305,13 +323,24 @@ if ($Action -eq 'Monitor') {
     return
 }
 
-if ($inventoryAction -or $Action -in @('Status','Stop')) {
+if ($inventoryAction -or $policyAction -or $Action -in @('Status','Stop')) {
     $state = if (Test-Path -LiteralPath $statePath) { Read-Json $statePath }
+    if ($policyAction -and $state -and !$PSBoundParameters.ContainsKey('Port') -and $state.port -ge 1024 -and $state.port -le 65535) {
+        $Port=[int]$state.port
+        $api="http://127.0.0.1:$Port/api/studio/automation"
+    }
     $outcome = if (!$BatchPilot) { Read-Outcome }
     $live = $null
     $ownedBackend = Get-Owned $state
     if ($ownedBackend -and (Test-OwnedLoopbackListener $Port $ownedBackend.Id)) {
         $token = [Net.NetworkCredential]::new('', (ConvertTo-SecureString $state.credential)).Password
+        if ($policyAction) {
+            $current=Call-Api policy
+            $mutation=@{requestId=[guid]::NewGuid().ToString();revision=$current.revision;policy=$policyPatch}
+            if($Action -eq 'Produce'){$mutation.additionalVideos=$AdditionalVideos}
+            Call-Api policy PATCH $mutation | ConvertTo-Json -Depth 12
+            return
+        }
         if ($inventoryAction) {
             if ($Action -eq 'Inventory') { $result=@(Call-Api videos) }
             else {
@@ -325,7 +354,7 @@ if ($inventoryAction -or $Action -in @('Status','Stop')) {
         if ($Action -eq 'Stop') { $null = Request-Drain }
         $live = Call-Api status
     }
-    if ($inventoryAction) { throw 'Inventory commands require the owned backend and the same Windows user and machine that started it.' }
+    if ($inventoryAction -or $policyAction) { throw 'Inventory and policy commands require the owned backend and the same Windows user and machine that started it.' }
     if ($BatchPilot) {
         $mode=if(Test-Path -LiteralPath $policyPath){(Read-Json $policyPath).mode}else{'DISABLED'}
         [pscustomobject]@{runtimeOnline=($null -ne $live);api=$live;savedPolicy=$mode;dataRoot=$root
@@ -361,8 +390,8 @@ try {
     }
     $reattach = $BatchPilot -and $policy.mode -in @('ENABLED','DRAINING')
     if ($BatchPilot) {
-        if ($Daily -and ($policy.dailyVideoLimit -ne 3 -or $policy.maxPendingVideos -ne 10 -or $policy.autoPublish -ne $false -or !$policy.topics.Count)) {
-            throw 'Daily requires a saved three-video policy with a ten-video inventory, a topic and autoPublish disabled.'
+        if ($Daily -and ($policy.autoPublish -ne $false -or !$policy.topics.Count)) {
+            throw 'Daily requires a saved policy with a topic and autoPublish disabled.'
         }
         if ($Daily -and ($policy.mode -eq 'BLOCKED' -or ($reattach -and $policy.pilotWindow))) {
             throw 'Resolve the existing production blocker or drain the bounded pilot before starting Daily.'

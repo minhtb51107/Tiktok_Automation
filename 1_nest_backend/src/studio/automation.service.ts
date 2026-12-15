@@ -50,8 +50,8 @@ const active = (r: ProductionReservation) =>
   r.status === 'RESERVED' || r.status === 'RUNNING';
 const terminal = (b: AutonomousProductBatch) =>
   !['QUEUED', 'RUNNING'].includes(b.status);
-const DISCOVERY_BATCH_LIMIT = 6;
 const DISCOVERY_RECOVERY_DELAY_MS = 60000;
+const EMPTY_DISCOVERY_COOLDOWN_MS = 15 * 60000;
 const freshDiscovery = (row: ProductionReservation) => row.dispatch && !row.dispatch.recovery;
 
 function discoveryKeywords(topic: string) {
@@ -59,10 +59,11 @@ function discoveryKeywords(topic: string) {
   return [...new Set([topic,...variants.filter(query=>query.length<=120)])].slice(0,3);
 }
 
-function nextDiscovery(topics: string[], reservations: ProductionReservation[], now: Date) {
+function nextDiscovery(topics: string[], reservations: ProductionReservation[], limit: number, now: Date) {
   const fresh = reservations.filter(freshDiscovery);
-  if (fresh.length >= DISCOVERY_BATCH_LIMIT) return {blocker:'DISCOVERY_EXHAUSTED'} as const;
-  let failed = false, coolingDown = false;
+  if (fresh.length >= limit) return {blocker:'DISCOVERY_EXHAUSTED'} as const;
+  let failed = false;
+  let nextProbeAt = Infinity;
   for (let offset=0; offset<topics.length; offset++) {
     const topic=topics[(fresh.length+offset)%topics.length];
     const history=fresh.filter(row=>row.dispatch.topic===topic);
@@ -74,17 +75,31 @@ function nextDiscovery(topics: string[], reservations: ProductionReservation[], 
         failed=true;
         continue;
       }
-      if(Date.parse(last.finishedAt??'')+DISCOVERY_RECOVERY_DELAY_MS>now.getTime()){
-        coolingDown=true;
+      const retryAt = Date.parse(last.finishedAt??'') + DISCOVERY_RECOVERY_DELAY_MS;
+      if(retryAt>now.getTime()){
+        nextProbeAt=Math.min(nextProbeAt,retryAt);
         continue;
       }
       return {topic,keyword};
     }
-    const empty=new Set(history.filter(row=>row.discoveryOutcome==='EMPTY').map(row=>row.dispatch.discoveryKeyword??topic));
-    const next=last?.discoveryOutcome==='RESULTS'?keyword:discoveryKeywords(topic).find(query=>!empty.has(query));
+    if(last?.discoveryOutcome==='RESULTS') return {topic,keyword};
+    const variants=discoveryKeywords(topic);
+    const empty=new Set<string>();
+    for(const row of history.filter(row=>row.discoveryOutcome==='EMPTY')){
+      const query=row.dispatch.discoveryKeyword??topic;
+      if(!variants.includes(query))continue;
+      if(empty.size===variants.length)empty.clear();
+      empty.add(query);
+    }
+    const next=variants.find(query=>!empty.has(query));
     if(next) return {topic,keyword:next};
+    const retryAt=Date.parse(last.finishedAt??'')+EMPTY_DISCOVERY_COOLDOWN_MS;
+    if(retryAt<=now.getTime())return {topic,keyword:topic};
+    if(Number.isFinite(retryAt))nextProbeAt=Math.min(nextProbeAt,retryAt);
   }
-  return {blocker:coolingDown?'DISCOVERY_RECOVERY_COOLDOWN':failed?'DISCOVERY_FAILED':'DISCOVERY_EXHAUSTED'} as const;
+  return Number.isFinite(nextProbeAt)
+    ? {blocker:'DISCOVERY_RECOVERY_COOLDOWN',nextProbeAt:new Date(nextProbeAt).toISOString()} as const
+    : {blocker:failed?'DISCOVERY_FAILED':'DISCOVERY_EXHAUSTED'} as const;
 }
 
 const clock = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
@@ -101,8 +116,9 @@ function batchPilotWindow(now: Date, schedule: AutomationPolicy['schedule']) {
 
 export function validateAutomationPolicy(value: AutomationPolicy) {
   const ranges: Record<string, number> = {
-    dailyVideoLimit: 10,
+    dailyVideoLimit: 100,
     dailyAttemptLimit: 100,
+    dailyDiscoveryLimit: 100,
     dailyRerenderLimit: 100,
     dailyAiRequestLimit: 1000,
     maxPendingVideos: 100,
@@ -113,6 +129,7 @@ export function validateAutomationPolicy(value: AutomationPolicy) {
     !Number.isSafeInteger(value.revision) ||
     value.revision < 0 ||
     !['DISABLED', 'ENABLED', 'DRAINING', 'BLOCKED'].includes(value.mode) ||
+    !['INVENTORY','DAILY_TARGET'].includes(value.productionMode) ||
     value.timezone !== 'Asia/Ho_Chi_Minh' ||
     typeof value.schedule?.enabled !== 'boolean' ||
     !clock.test(value.schedule.start) ||
@@ -141,6 +158,10 @@ export function validateAutomationPolicy(value: AutomationPolicy) {
   )
     throw new BadRequestException('INVALID_AUTOMATION_POLICY');
   return value;
+}
+
+function dailyTarget(policy: AutomationPolicy) {
+  return policy.productionMode==='DAILY_TARGET' || policy.pilotWindow ? policy.dailyVideoLimit : null;
 }
 
 export function productionUsage(day: ProductionDay) {
@@ -176,6 +197,7 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
   private stopped = false;
   private running: Promise<void>;
   private blocker: string | null = null;
+  private discoveryRetryAt: string | null = null;
   constructor(
     readonly store: AutomationStore,
     readonly review: AutomationReviewService,
@@ -221,7 +243,12 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
       throw new ForbiddenException('AUTHORIZATION_REQUIRED');
   }
   async policy() {
-    return validateAutomationPolicy(await this.store.policy());
+    const stored=await this.store.policy();
+    return validateAutomationPolicy({
+      ...stored,
+      ...(stored.productionMode===undefined ? {productionMode:stored.pilotWindow?'DAILY_TARGET':'INVENTORY'} : {}),
+      ...(stored.dailyDiscoveryLimit===undefined ? {dailyDiscoveryLimit:defaultAutomationPolicy().dailyDiscoveryLimit} : {}),
+    });
   }
 
   configure(body: any, action: 'PATCH' | 'START' | 'STOP') {
@@ -240,9 +267,11 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
          typeof recovery.failedAt!=='string'||!Number.isFinite(Date.parse(recovery.failedAt))))
         throw new BadRequestException(continuation!==undefined?'INVALID_TTS_ADMISSION_CONTINUATION':'INVALID_TTS_TIMEOUT_RECOVERY');
       const patch = action === 'PATCH' ? body?.policy : undefined,
+        additional = action === 'PATCH' ? body?.additionalVideos : undefined,
         digest = recovery ? automationKey(action,body.revision,continuation?'continueTtsAdmission':'retryTtsTimeout',recovery) : body?.retryTtsAdmission===true&&action==='START'
           ? automationKey(action,body?.revision,patch,'retryTtsAdmission')
-          : automationKey(action, body?.revision, patch);
+          : additional===undefined ? automationKey(action, body?.revision, patch)
+            : automationKey(action,body?.revision,patch,additional);
       if (policy.requestId === requestId) {
         if (policy.mutationKey !== digest)
           throw new ConflictException('AUTOMATION_REQUEST_ID_CONFLICT');
@@ -254,7 +283,9 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
         'schedule',
         'topics',
         'dailyVideoLimit',
+        'productionMode',
         'dailyAttemptLimit',
+        'dailyDiscoveryLimit',
         'dailyRerenderLimit',
         'dailyAiRequestLimit',
         'maxPendingVideos',
@@ -272,6 +303,12 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
         throw new BadRequestException('INVALID_AUTOMATION_POLICY');
       if (patch?.schedule && policy.mode !== 'DISABLED')
         throw new ConflictException('AUTOMATION_MUST_BE_DISABLED');
+      if(additional!==undefined && (!Number.isSafeInteger(additional)||additional<1||additional>100))
+        throw new BadRequestException('INVALID_ADDITIONAL_VIDEO_TARGET');
+      if(additional!==undefined && (policy.mode!=='ENABLED'||policy.pilotWindow||savedOnly||editorialBatch||
+        process.env.STUDIO_AUTOMATION_BATCH_PILOT==='1'||
+        !this.pipeline.productionLiveAuthorized()))
+        throw new ConflictException('ADDITIONAL_PRODUCTION_REQUIRES_ENABLED_DAILY_RUNTIME');
       if (
         action === 'START' &&
         (editorialBatch ? !!recovery||body.retryTtsAdmission===true : savedOnly ? continuation?.batchId!==savedOnly :
@@ -312,16 +349,29 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
               ? 'DRAINING'
               : 'DISABLED'
             : policy.mode;
-      const next = validateAutomationPolicy({
+      const next = {
         ...policy,
         ...patch,
+        ...(patch?.dailyVideoLimit!==undefined&&patch.productionMode===undefined ? {productionMode:'DAILY_TARGET'} : {}),
         mode,
         revision: policy.revision + 1,
         requestId,
         mutationKey: digest,
         ...(action==='START' ? {pilotWindow:process.env.STUDIO_AUTOMATION_BATCH_PILOT==='1'
           ? batchPilotWindow(new Date(),policy.schedule) : undefined} : {}),
-      });
+      } as AutomationPolicy;
+      validateAutomationPolicy(next);
+      if(additional!==undefined){
+        if(next.productionMode==='DAILY_TARGET'){
+          const now=new Date(), window=productionWindow(now,next.schedule);
+          const usage=productionUsage(await this.store.day(window.dayKey,now.toISOString()));
+          next.dailyVideoLimit=Math.max(next.dailyVideoLimit,usage.newVideos)+additional;
+        }else{
+          const occupied=(await this.videos()).filter(isWaitingInInventory).length;
+          next.maxPendingVideos=Math.max(next.maxPendingVideos,occupied)+additional;
+        }
+        validateAutomationPolicy(next);
+      }
       if(recovery){
         if(!['DISABLED','BLOCKED'].includes(policy.mode))throw new ConflictException('TTS_RECOVERY_REQUIRES_IDLE_POLICY');
         const dayReservations=(await this.store.list<ProductionDay>('days')).flatMap(day=>day.reservations);
@@ -360,18 +410,24 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
       aiAvailability: this.pipeline.aiAvailability?.() ?? null,
       blocker: this.blocker,
       capacity,
-      usage: { newVideos, waiting, attempts, discoveryAttempts, discoveryLimit:DISCOVERY_BATCH_LIMIT, rerenders, aiRequests,
+      productionTarget: {mode:dailyTarget(policy)===null?'INVENTORY':'DAILY_TARGET',dailyLimit:dailyTarget(policy),
+        remainingVideos:Math.min(capacity.videoSlots,capacity.remainingDailyVideos??Infinity)},
+      discoveryRetryAt:this.discoveryRetryAt,
+      usage: { newVideos, waiting, attempts, discoveryAttempts, discoveryLimit:policy.dailyDiscoveryLimit, rerenders, aiRequests,
         deferredExceptionReviews: day.reservations.filter(row=>row.error==='EXCEPTION_REVIEW_CAPACITY').length },
       discoveryPlan: policy.topics.map(topic=>({topic,keywords:autonomousProductRequest({topic},topic).keywords})),
     };
   }
   private async capacity(policy: AutomationPolicy, completedToday: number) {
     const videos = await this.videos();
+    const target=dailyTarget(policy);
     const reviews = await this.reviews();
+    const inventoryUsed=videos.filter(isWaitingInInventory).length;
     return {
-      videoSlots: Math.max(0, policy.maxPendingVideos - videos.filter(isWaitingInInventory).length),
+      inventoryUsed,
+      videoSlots: Math.max(0, policy.maxPendingVideos - inventoryUsed),
       exceptionReviewSlots: Math.max(0, policy.maxPendingReviews - countOpenExceptionReviews(reviews, videos)),
-      remainingDailyVideos: Math.max(0, policy.dailyVideoLimit - completedToday),
+      remainingDailyVideos: target===null?null:Math.max(0,target-completedToday),
     };
   }
   async report() {
@@ -618,7 +674,7 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
           review = await this.review.park(batch, row, video);
         } else if (status === 'WAITING_HUMAN') {
           review = await this.review.park(batch, row, undefined, policy.maxPendingReviews);
-          const canResume=canRun && !!review && productionUsage(day).newVideos < (editorialBatch?Math.min(3,policy.dailyVideoLimit):policy.dailyVideoLimit) &&
+          const canResume=canRun && !!review && productionUsage(day).newVideos < (editorialBatch?Math.min(3,policy.dailyVideoLimit):dailyTarget(policy)??Infinity) &&
             (await this.videos()).filter(isWaitingInInventory).length < policy.maxPendingVideos &&
             !this.pipeline.hasActiveAuto() && !this.studio.hasHeavyWorker();
           const newReading=editorialBatch&&review&&this.savedHumanReading(review,batch.id,row);
@@ -890,6 +946,7 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
     this.requireOwner();
     return this.store.serialize(async () => {
       let policy = await this.policy();
+      this.discoveryRetryAt=null;
       const window = productionWindow(now, policy.schedule);
       const days = await this.store.list<ProductionDay>('days');
       const batches = await this.pipeline.listAuto();
@@ -990,8 +1047,11 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
         !!ttsWait ||
         this.pipeline.hasActiveAuto() ||
         this.studio.hasHeavyWorker()
-      )
+      ){
+        if(policy.mode==='ENABLED'&&!window.open&&!this.pipeline.hasActiveAuto()&&infrastructureReady&&!ttsWait)
+          this.blocker='OUTSIDE_SCHEDULE';
         return;
+      }
       const day =
         days.find((x) => x.dayKey === window.dayKey) ??
         (await this.store.day(window.dayKey, now.toISOString()));
@@ -1038,10 +1098,10 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
         return;
       }
       const slots = await this.capacity(policy, usage.newVideos);
-      const capacity = Math.min(3, slots.remainingDailyVideos, slots.videoSlots);
+      const capacity = Math.min(3, slots.remainingDailyVideos??Infinity, slots.videoSlots);
       const attempts = Math.min(10, policy.dailyAttemptLimit - usage.attempts);
       const aiLimit = policy.dailyAiRequestLimit - usage.aiRequests;
-      if (usage.newVideos >= policy.dailyVideoLimit) {
+      if (slots.remainingDailyVideos===0) {
         this.blocker = 'VIDEO_TARGET_REACHED';
         return;
       }
@@ -1061,9 +1121,10 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
         this.blocker = attempts <= 0 ? 'CANDIDATE_BUDGET_EXHAUSTED' : 'AI_BUDGET_EXHAUSTED';
         return;
       }
-      const discovery=saved?null:nextDiscovery(policy.topics,day.reservations,now);
+      const discovery=saved?null:nextDiscovery(policy.topics,day.reservations,policy.dailyDiscoveryLimit,now);
       if(discovery?.blocker){
         this.blocker=discovery.blocker;
+        this.discoveryRetryAt='nextProbeAt' in discovery?discovery.nextProbeAt:null;
         return;
       }
       if (!policy.topics.length || !(await this.runtimePreflight())) {

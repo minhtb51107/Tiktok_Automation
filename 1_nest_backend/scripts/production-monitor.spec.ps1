@@ -33,7 +33,7 @@ try {
     $view=@{
         online=$true;started=$now.AddMinutes(-18);status=$status;policy=$status.policy;day='2026-12-15';topic='kinh nghiệm đi làm'
         usage=@{newVideos=2;attempts=5;discoveryAttempts=1;discoveryLimit=6;aiRequests=14}
-        inventory=11;ledger=@{requests=14;tokens=12400;cost=0.0042};resource=@{at=$now;ram=1420;commit=6200;disk=24.3}
+        inventory=11;dailyLimit=5;remainingVideos=1;ledger=@{requests=14;tokens=12400;cost=0.0042};resource=@{at=$now;ram=1420;commit=6200;disk=24.3}
         now=$now;updated=$now;stages=@(Get-MonitorStages $status @{stage='RENDERING';status='RUNNING'} $null $null $false)
         stageStart=$now.AddSeconds(-37);sourceStart=$now.AddSeconds(-95);sourceId='DV0gmS_iVqc';handle='@an.bamii'
         title='13/03/2026 Kinh nghiệm đi làm từ năm nhất tự tin ứng tuyển vị trí năm 4'
@@ -43,6 +43,10 @@ try {
     Assert ($frame.Contains('ĐANG SẢN XUẤT') -and $frame.Contains('00:00:37') -and !$frame.Contains('ETA') -and !$frame.Contains('%')) 'Indeterminate stage has elapsed only, no fake ETA/%'
     Assert (!$frame.Contains('DỮ LIỆU MÔ PHỎNG')) 'Real view has no simulation watermark'
     Assert ($frame.Contains('2/5') -and $frame.Contains('11/12') -and $frame.Contains('còn 1 chỗ')) 'Bars and slots use actual policy limits'
+    $view.dailyLimit=$null
+    $inventoryFrame=(Get-MonitorFrame $view 1 98).text -join ' '
+    Assert ($inventoryFrame.Contains('Lấp kho') -and !$inventoryFrame.Contains('2/5') -and $inventoryFrame.Contains('11/12')) 'Inventory mode has no daily video target'
+    $view.dailyLimit=5
     Assert ($frame.Contains('@an.bamii (DV0gmS_iVqc)') -and $frame.Contains('Kinh nghiệm đi làm từ năm nhất') -and !$frame.Contains('13/03/2026 Kinh nghiệm')) 'Active candidate shows clean post summary without raw date prefix'
     Assert ($frame.Contains('Tìm thấy 12 → Thu thập 7 → Đánh giá 5 → Loại bỏ 2 → TTS 2 → Render 1 → Nhập kho 2')) 'All 7 funnel stages displayed cleanly'
     Assert ($frame.Contains('Tổng bài gốc và bình luận hợp lệ chưa đủ 60–90 giây') -and !$frame.Contains('NO_DURATION_FEASIBLE_SOURCE_SUBSET')) 'HOME uses Vietnamese reasons without raw technical codes'

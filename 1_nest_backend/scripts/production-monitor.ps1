@@ -31,6 +31,7 @@ $script:monitorBlockers = @{
     CONVERSATION_RESOURCE_GUARD_STOP_COMMIT = 'Lượt thu thập đã dừng vì bộ nhớ ảo dự phòng xuống dưới ngưỡng bảo vệ.'
     DISCOVERY_EXHAUSTED = 'Đã dùng hết số lượt tìm nguồn cho phép trong ngày.'
     DISCOVERY_RECOVERY_COOLDOWN = 'Đang tạm nghỉ ngắn trước khi thử tìm nguồn lại.'
+    OUTSIDE_SCHEDULE = 'Đang ngoài khung giờ sản xuất đã cấu hình.'
     AI_BUDGET_EXHAUSTED = 'Đã dùng hết ngân sách yêu cầu AI của hôm nay.'
     AI_PROVIDER_COOLDOWN = 'Nhà cung cấp AI đang giới hạn tốc độ — đang chờ tự động kết nối lại.'
     AI_PROVIDER_QUOTA_EXHAUSTED = 'Tài khoản nhà cung cấp AI đã hết hạn mức sử dụng.'
@@ -59,7 +60,7 @@ $script:monitorActions = @{
     CONVERSATION_RESOURCE_GUARD_STOP_PHYSICAL = 'Đóng bớt trình duyệt hoặc ứng dụng chiếm RAM để tránh vượt ngưỡng bảo vệ 256 MiB.'
     CONVERSATION_RESOURCE_GUARD_STOP_COMMIT = 'Giải phóng bộ nhớ hệ thống trước khi chạy lại lượt thu thập.'
     DISCOVERY_FAILED = 'Kiểm tra lại kết nối mạng hoặc trạng thái truy cập nguồn, nhấn [R] để xem chẩn đoán.'
-    DISCOVERY_EXHAUSTED = 'Chờ sang ngày sản xuất mới để mở lại lượt tìm kiếm, hoặc bổ sung chủ đề trong chính sách khi tắt backend.'
+    DISCOVERY_EXHAUSTED = 'Chờ sang ngày sản xuất mới hoặc tăng số lượt tìm nguồn trong chính sách.'
     DISCOVERY_RECOVERY_COOLDOWN = 'Đang chờ tự động thử lại, không cần thao tác.'
     SOURCE_COOLDOWN = 'Giữ tiến trình mở, hệ thống sẽ tự tiếp tục sau khi hết thời gian hạ nhiệt nguồn.'
     RESOURCE_BLOCKED = 'Giải phóng thêm RAM (tối thiểu >256 MiB) hoặc dung lượng ổ đĩa (tối thiểu >3 GiB).'
@@ -693,7 +694,8 @@ function Get-MonitorSnapshot([string]$Root,$Status,$State,$Started,$Now) {
     $usage=$Status.usage
     if (!$usage -and $day) { $usage=Get-MonitorOfflineUsage $day }
     $inventory=$null
-    if ($Status -and $null -ne $Status.capacity.videoSlots) { $inventory=$policy.maxPendingVideos-$Status.capacity.videoSlots }
+    if ($Status -and $null -ne $Status.capacity.inventoryUsed) { $inventory=$Status.capacity.inventoryUsed }
+    elseif ($Status -and $null -ne $Status.capacity.videoSlots) { $inventory=$policy.maxPendingVideos-$Status.capacity.videoSlots }
     else {
         # Lightweight count from small automation/videos/*.json (~1 KB each) without reading session files on HOME.
         $inventory=@(Get-ChildItem -LiteralPath (Join-Path $Root 'automation/videos') -Filter '*.json' -File -ErrorAction SilentlyContinue |
@@ -718,18 +720,29 @@ function Get-MonitorSnapshot([string]$Root,$Status,$State,$Started,$Now) {
             $historicalError=@(@($row.warnings)+@($batch.errors) | Where-Object {$_ -match '^[A-Z][A-Z0-9_]{3,100}$'} | Select-Object -First 1)[0]
         }
     }
+    $dailyLimit=if($Status.productionTarget){$Status.productionTarget.dailyLimit}
+        elseif($policy.productionMode -eq 'DAILY_TARGET' -or $policy.pilotWindow -or
+            (!$policy.productionMode -and $null -ne $Status.capacity.remainingDailyVideos)){$policy.dailyVideoLimit}
+    $remaining=$Status.productionTarget.remainingVideos
+    if($null -eq $remaining -and $null -ne $inventory -and $policy){
+        $remaining=[Math]::Max(0,$policy.maxPendingVideos-$inventory)
+        if($null -ne $dailyLimit -and $null -ne $usage.newVideos){
+            $remaining=[Math]::Min($remaining,[Math]::Max(0,$dailyLimit-$usage.newVideos))
+        }
+    }
     $offlineConstraints=@()
     if (!$online -and !$Started) {
         if ($aiAvail -and $aiAvail.code) { $offlineConstraints += $aiAvail.code }
         if ($policy -and $usage -and $null -ne $usage.attempts -and $usage.attempts -ge $policy.dailyAttemptLimit) { $offlineConstraints += 'CANDIDATE_BUDGET_EXHAUSTED' }
         if ($policy -and $null -ne $inventory -and $inventory -ge $policy.maxPendingVideos) { $offlineConstraints += 'INVENTORY_FULL' }
-        if ($policy -and $usage -and $null -ne $usage.newVideos -and $usage.newVideos -ge $policy.dailyVideoLimit) { $offlineConstraints += 'VIDEO_TARGET_REACHED' }
+        if ($null -ne $dailyLimit -and $null -ne $usage.newVideos -and $usage.newVideos -ge $dailyLimit) { $offlineConstraints += 'VIDEO_TARGET_REACHED' }
     }
 
     $topic=if($Status.active -or $wait.status -eq 'WAITING'){$batch.request.topic}
     if (!$topic) { $topic=$policy.topics -join ', ' }
     $retry=if ($wait.status -eq 'WAITING') {$wait.nextProbeAt}
     if (!$retry -and $aiAvail -and $aiAvail.nextProbeAt) { $retry=$aiAvail.nextProbeAt }
+    if (!$retry -and $blocker -eq 'DISCOVERY_RECOVERY_COOLDOWN') { $retry=$Status.discoveryRetryAt }
     if (!$retry -and $Status.infrastructure.nextProbeAt) {
         $probe=Get-MonitorLocalTime $Status.infrastructure.nextProbeAt
         if($probe -gt $Now){$retry=$probe}
@@ -767,6 +780,7 @@ function Get-MonitorSnapshot([string]$Root,$Status,$State,$Started,$Now) {
     @{
         now=$Now; status=$Status; policy=$policy; online=$online; started=$Started
         topic=$topic; day=$dayKey; usage=$usage; inventory=$inventory; inventorySummary=$null
+        dailyLimit=$dailyLimit; remainingVideos=$remaining
         ledger=$ledger; aiAvailability=$aiAvail; resource=(Get-MonitorResources $Root $Now)
         blocker=$blocker; historicalError=$historicalError; offlineConstraints=$offlineConstraints
         retry=$retry; nextWindow=$nextWindow; lastSessionAt=$lastSessionAt
@@ -1017,10 +1031,17 @@ function Get-MonitorFrame($View,[int]$FrameNumber,[int]$BoxWidth=98) {
     # ── PANEL 2: MỤC TIÊU, KHO, NGÂN SÁCH, TÀI NGUYÊN & PHỄU ──
     $boxTitle=if($View.online){'TIẾN ĐỘ HÔM NAY, KHO VIDEO, TÀI NGUYÊN & PHỄU'}else{"SỐ LIỆU ĐÃ LƯU NGÀY $($View.day) & TÀI NGUYÊN MÁY"}
     & $add (New-MonitorBoxTop $boxTitle $w 'DarkCyan' 'Cyan')
-    $vFill=if($View.usage.newVideos -ge $View.policy.dailyVideoLimit -and $View.policy.dailyVideoLimit -gt 0){'Cyan'}else{'Green'}
+    $target=if($null -ne $View.dailyLimit){"Mục tiêu ngày: $($View.dailyLimit) video"}else{'Lấp kho'}
+    & $add (New-MonitorBoxRow @(
+        @{text='Chế độ: ';color='DarkGray'},@{text=$target;color='Cyan'},
+        @{text="  ·  Còn theo mục tiêu và kho: $(Format-MonitorCount $View.remainingVideos) video";color='Gray'}
+    ) $w 'DarkCyan')
+    $vFill=if($View.dailyLimit -gt 0 -and $View.usage.newVideos -ge $View.dailyLimit){'Cyan'}else{'Green'}
     $invFill=if($null -ne $View.inventory -and $View.policy.maxPendingVideos -gt 0 -and $View.inventory -ge $View.policy.maxPendingVideos){'Red'}elseif($null -ne $View.inventory -and $View.policy.maxPendingVideos -gt 0 -and $View.inventory -ge [math]::Ceiling($View.policy.maxPendingVideos*0.8)){'Yellow'}else{'Cyan'}
     $invFree=if($null -ne $View.inventory -and $View.policy.maxPendingVideos -gt 0){[math]::Max(0,$View.policy.maxPendingVideos-$View.inventory)}else{$null}
-    $barRow=@(@{text='Video hôm nay:  ';color='DarkGray'}) + (Format-MonitorBarSpans $View.usage.newVideos $View.policy.dailyVideoLimit 16 $vFill) +
+    $today=if($null -ne $View.dailyLimit){Format-MonitorBarSpans $View.usage.newVideos $View.dailyLimit 16 $vFill}
+        else{@{text=(Format-MonitorCount $View.usage.newVideos);color='Green'}}
+    $barRow=@(@{text='Video hôm nay:  ';color='DarkGray'}) + $today +
         @(@{text='     Kho video: ';color='DarkGray'}) + (Format-MonitorBarSpans $View.inventory $View.policy.maxPendingVideos 16 $invFill) +
         $(if($null -ne $invFree){@(@{text=" (còn $invFree chỗ)";color=$(if($invFree -eq 0){'Red'}else{'DarkGray'})})}else{@()})
     & $add (New-MonitorBoxRow $barRow $w 'DarkCyan')
@@ -1032,7 +1053,7 @@ function Get-MonitorFrame($View,[int]$FrameNumber,[int]$BoxWidth=98) {
     & $add (New-MonitorBoxRow @(
         @{text='Ngân sách ngày: ';color='DarkGray'},
         @{text='Ứng viên ';color='Gray'},@{text="$(Format-MonitorCount $View.usage.attempts)/$(Format-MonitorCount $View.policy.dailyAttemptLimit)";color=$attColor},
-        @{text='  ·  Tìm nguồn ';color='Gray'},@{text="$(Format-MonitorCount $View.usage.discoveryAttempts)/$(Format-MonitorCount $(if($View.usage.discoveryLimit){$View.usage.discoveryLimit}else{6}))";color='White'},
+        @{text='  ·  Tìm nguồn ';color='Gray'},@{text="$(Format-MonitorCount $View.usage.discoveryAttempts)/$(Format-MonitorCount $(if($View.usage.discoveryLimit){$View.usage.discoveryLimit}else{$View.policy.dailyDiscoveryLimit}))";color='White'},
         @{text='  ·  AI ';color='Gray'},@{text="$(Format-MonitorCount $reqs)/$(Format-MonitorCount $View.policy.dailyAiRequestLimit)";color=$aiColor},
         @{text='  ·  Token ';color='Gray'},@{text=(Format-MonitorCount $View.ledger.tokens);color='White'},
         @{text='  ·  ';color='Gray'},@{text=$costText;color='White'}
@@ -1260,7 +1281,7 @@ function Get-MonitorDetail($View,[string]$Page,$Inventory,[string]$Root,[int]$Bo
             & $add (New-MonitorBoxTop "BÁO CÁO & CHẨN ĐOÁN KỸ THUẬT — NGÀY $($View.day)" $w 'DarkCyan' 'Cyan')
             $reqs=if($null -ne $View.ledger.requests){$View.ledger.requests}else{$View.usage.aiRequests}
             & $add (New-MonitorBoxRow @(
-                @{text='Video hôm nay: ';color='DarkGray'},@{text="$(Format-MonitorCount $View.usage.newVideos)/$(Format-MonitorCount $View.policy.dailyVideoLimit)  ·  ";color='Green'},
+                @{text='Video hôm nay: ';color='DarkGray'},@{text="$(Format-MonitorCount $View.usage.newVideos)$(if($null -ne $View.dailyLimit){"/$($View.dailyLimit)"})  ·  ";color='Green'},
                 @{text='Ứng viên: ';color='DarkGray'},@{text="$(Format-MonitorCount $View.usage.attempts)/$(Format-MonitorCount $View.policy.dailyAttemptLimit)  ·  ";color='White'},
                 @{text='AI: ';color='DarkGray'},@{text="$(Format-MonitorCount $reqs)/$(Format-MonitorCount $View.policy.dailyAiRequestLimit)  ·  ";color='White'},
                 @{text='Token: ';color='DarkGray'},@{text="$(Format-MonitorCount $View.ledger.tokens)  ·  ";color='White'},
