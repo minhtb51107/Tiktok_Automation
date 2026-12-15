@@ -22,7 +22,9 @@ describe('Hugging Face bounded provider', () => {
       const at=new Date('2026-12-15T00:05:00+07:00');
       jest.useFakeTimers({now:at});
       const env={STUDIO_DATA_ROOT:dir,HUGGINGFACE_API_KEY:'FIXTURE_ONLY'};
+      let calls=0;
       const send=jest.fn(async()=>{
+        if(++calls===3&&!quota)return response;
         throw {httpResponse:new Response(JSON.stringify({code:quota?'insufficient_quota':'rate_limited'}),{
           status:429,headers:quota?{}:{'Retry-After':'120'},
         })};
@@ -30,7 +32,7 @@ describe('Hugging Face bounded provider', () => {
       const restart=()=>new HuggingFaceContentProvider(env,(()=>({chatCompletion:send})) as any);
       const request={system:'test',input:{},maxTokens:10,invocationKey:'first-root'};
       await expect(restart().completeJson(request)).rejects.toThrow('AI_RATE_LIMITED');
-      expect(restart().availability()).toEqual(quota
+      expect(restart().availability()).toMatchObject(quota
         ? {code:'AI_PROVIDER_QUOTA_EXHAUSTED',nextProbeAt:null}
         : {code:'AI_PROVIDER_COOLDOWN',nextProbeAt:new Date(+at+120000).toISOString()});
       jest.setSystemTime(new Date(+at+90000));
@@ -39,12 +41,69 @@ describe('Hugging Face bounded provider', () => {
       expect(send).toHaveBeenCalledTimes(1);
       jest.setSystemTime(new Date(+at+121000));
       if(!quota) await expect(restart().completeJson(request)).rejects.toThrow('AI_RATE_LIMITED');
-      jest.setSystemTime(new Date(+at+400000));
-      await expect(restart().completeJson(request)).rejects
-        .toThrow(quota?'AI_PROVIDER_QUOTA_EXHAUSTED':'AI_PROVIDER_RETRY_LIMIT');
-      expect(send).toHaveBeenCalledTimes(quota?1:2);
-      expect(new AiInferenceLedger(env).events().filter(e=>e.status==='PENDING')).toHaveLength(quota?1:2);
+      jest.setSystemTime(new Date(+at+220000));
+      await expect(restart().completeJson(request)).rejects.toThrow(quota?'AI_PROVIDER_QUOTA_EXHAUSTED':'AI_PROVIDER_COOLDOWN');
+      if(!quota){
+        jest.setSystemTime(new Date(+at+241000));
+        await expect(restart().completeJson(request)).resolves.toMatchObject({content:'{"ok":true}'});
+        expect(restart().recoveryStatus()).toBeNull();
+        await expect(restart().completeJson(request)).rejects.toThrow('AI_INVOCATION_ALREADY_SUBMITTED');
+      }
+      expect(send).toHaveBeenCalledTimes(quota?1:3);
+      expect(new AiInferenceLedger(env).events().filter(e=>e.status==='PENDING')).toHaveLength(quota?1:3);
     } finally {jest.useRealTimers();await rm(dir,{recursive:true,force:true});}
+  });
+
+  test('backs off across midnight and caps repeated transient failures at thirty minutes',async()=>{
+    const dir=await mkdtemp(path.join(tmpdir(),'ai-ledger-backoff-'));
+    try{
+      let now=Date.parse('2026-12-15T23:58:00+07:00');
+      jest.useFakeTimers({now});
+      const env={STUDIO_DATA_ROOT:dir,HUGGINGFACE_API_KEY:'FIXTURE_ONLY'};
+      const send=jest.fn(async()=>{throw {httpResponse:new Response(null,{status:429})};});
+      const restart=()=>new HuggingFaceContentProvider(env,(()=>({chatCompletion:send})) as any);
+      const request={system:'test',input:{},maxTokens:10,invocationKey:'same-declined-request'};
+      for(const delay of [60,120,240,480,960,1800,1800]){
+        await expect(restart().completeJson(request)).rejects.toThrow('AI_RATE_LIMITED');
+        const until=now+delay*1000;
+        expect(restart().availability()).toMatchObject({code:'AI_PROVIDER_COOLDOWN',reason:'BACKOFF',nextProbeAt:new Date(until).toISOString()});
+        jest.setSystemTime(until-1);
+        await expect(restart().completeJson(request)).rejects.toThrow('AI_PROVIDER_COOLDOWN');
+        jest.setSystemTime(until);
+        expect(restart().recoveryStatus().probeReady).toBe(true);
+        now=until;
+      }
+      expect(send).toHaveBeenCalledTimes(7);
+    }finally{jest.useRealTimers();await rm(dir,{recursive:true,force:true});}
+  });
+
+  test('allows one persisted probe in flight and backs off after a non-429 probe failure',async()=>{
+    const dir=await mkdtemp(path.join(tmpdir(),'ai-ledger-probe-'));
+    try{
+      const now=Date.parse('2026-12-15T04:00:00+07:00');
+      jest.useFakeTimers({now});
+      const env={STUDIO_DATA_ROOT:dir,HUGGINGFACE_API_KEY:'FIXTURE_ONLY'};
+      let rejectProbe:(reason:unknown)=>void, submitted:()=>void;
+      const started=new Promise<void>(resolve=>{submitted=resolve;});
+      const send=jest.fn(async()=>{
+        if(send.mock.calls.length===1)throw {httpResponse:new Response(null,{status:429})};
+        return new Promise<typeof response>((_,reject)=>{rejectProbe=reject;submitted();});
+      });
+      const restart=()=>new HuggingFaceContentProvider(env,(()=>({chatCompletion:send})) as any);
+      const request={system:'test',input:{},maxTokens:10,invocationKey:'same-declined-request'};
+      await expect(restart().completeJson(request)).rejects.toThrow('AI_RATE_LIMITED');
+      jest.setSystemTime(now+60000);
+      const probing=restart().completeJson(request);
+      await started;
+      expect(restart().availability()).toMatchObject({code:'AI_PROVIDER_PROBING',reason:'PROBE_IN_FLIGHT'});
+      await expect(restart().completeJson({...request,invocationKey:'other-request'})).rejects.toThrow('AI_PROVIDER_PROBING');
+      rejectProbe({name:'TimeoutError'});
+      await expect(probing).rejects.toThrow('AI_TIMEOUT');
+      expect(restart().availability()).toMatchObject({reason:'BACKOFF',nextProbeAt:new Date(now+180000).toISOString()});
+      jest.setSystemTime(now+180000);
+      await expect(restart().completeJson(request)).rejects.toThrow('AI_INVOCATION_ALREADY_SUBMITTED');
+      expect(send).toHaveBeenCalledTimes(2);
+    }finally{jest.useRealTimers();await rm(dir,{recursive:true,force:true});}
   });
 
   test.each([

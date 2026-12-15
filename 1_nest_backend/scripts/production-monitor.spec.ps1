@@ -106,6 +106,16 @@ try {
     Assert ($budget.requests -eq 1 -and $budget.tokens -eq 150 -and $budget.cost -eq 0.001) 'Overnight ledger scope'
     $budget=Get-MonitorLedger $root '2026-12-15' @{enabled=$true;start='23:00';end='07:00'} $now
     Assert ($budget.requests -eq 1 -and $null -eq $budget.tokens -and $null -eq $budget.cost) 'In-flight usage stays unknown'
+    [IO.File]::WriteAllLines($ledgerPath,[string[]]@(
+        '{"ledgerId":"429a","status":"PENDING","provider":"auto","productionDayKey":"2026-12-15"}',
+        '{"ledgerId":"429a","status":"PROVIDER_FAILED","httpStatus":429,"at":"2026-12-15T23:58:00+07:00"}',
+        '{"ledgerId":"429b","status":"PENDING","provider":"auto","productionDayKey":"2026-12-15","probeDeadlineAt":"2026-12-16T00:00:00+07:00"}',
+        '{"ledgerId":"429b","status":"PROVIDER_FAILED","httpStatus":429,"at":"2026-12-15T23:59:00+07:00"}'
+    ))
+    $afterMidnight=[DateTimeOffset]::Parse('2026-12-16T00:00:30+07:00')
+    $recovery=(Get-MonitorLedger $root '2026-12-16' @{enabled=$false} $afterMidnight).availability
+    Assert ($recovery.code -eq 'AI_PROVIDER_COOLDOWN' -and $recovery.reason -eq 'BACKOFF' -and !$recovery.probeReady -and
+        (Format-MonitorTime $recovery.nextProbeAt).Contains('00:01:00')) 'Offline provider backoff survives midnight and reports actual retry time'
     Assert ($null -eq (Read-MonitorConnection @{port=80} 0 'status')) 'Reject invalid owned listener port'
     Assert ($null -eq (Read-MonitorConnection @{port=14000} 15000 'status')) 'Respect explicit port'
     Assert ($null -eq (Read-MonitorConnection @{port=14000} 14000 'stop')) 'Reject mutation route'

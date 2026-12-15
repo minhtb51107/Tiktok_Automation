@@ -355,13 +355,20 @@ their existing guards. The report distinguishes discovery exhaustion,
 candidate and AI budget exhaustion, and the video target.
 
 An inference HTTP 429 stops the current AI-dependent batch at its saved
-checkpoint. The inference ledger preserves the provider's Retry-After, when
-supplied, and the dashboard shows the cooldown from the status API. A first
-temporary rejection waits at least 60 seconds. One failed or uncertain trial
-then blocks further automatic trials for that production day. Explicit quota
-exhaustion waits for the supplied restart time or a new production day. Existing
-request, token and spend limits still apply. Requests already accepted or with
-uncertain delivery retain their original invocation identity.
+checkpoint. The inference ledger preserves the provider's Retry-After.
+Without a provider time, the cooldown starts at one minute, doubles after
+each failed probe and caps at 30 minutes. Technical cooldown and daily usage
+are independent. The first eligible production request after cooldown is the
+single probe. Success clears recovery state. An uncertain submission retains
+its invocation identity and its budget debit. If the provider explicitly
+reports exhausted quota without a reset time, the dashboard shows the quota
+blocker with no scheduled retry. Request, token and spend limits still apply.
+
+Use `-Action RetryAI -BatchPilot -DataRoot $root` in the existing launcher,
+or authenticated `POST /retry-ai` under the automation API. The action wakes
+the existing scheduler when a probe is due, and returns the saved reason and
+retry time when it has to wait. The probe uses eligible production work and
+its normal schedule, authorization, resource and budget checks.
 
 Completed captures are checkpointed before Editorial even when a later root
 hits the browser resource guard. The original acquisition charge remains in

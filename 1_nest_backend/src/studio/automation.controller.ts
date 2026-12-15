@@ -51,6 +51,10 @@ export class AutomationController {
     this.authorize(req);
     return this.automation.configure(body, 'STOP');
   }
+  @Post('retry-ai') retryAi(@Req() req: Request) {
+    this.authorize(req);
+    return this.automation.retryAi();
+  }
   @Get('videos') videos(@Req() req: Request) {
     this.authorize(req);
     return this.automation.videos();

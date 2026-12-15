@@ -50,6 +50,25 @@ function store() {
   return Object.assign(new AutomationStore(), { root });
 }
 
+it('RetryAI wakes only the existing scheduler when a provider probe is due',async()=>{
+  const db=store();
+  await db.savePolicy({...defaultAutomationPolicy(),mode:'ENABLED'});
+  const status={code:'AI_PROVIDER_COOLDOWN',nextProbeAt:'2026-12-16T00:10:00+07:00',probeReady:false};
+  const startAuto=jest.fn(), schedule=jest.fn();
+  const studio={hasHeavyWorker:()=>true};
+  const service=new AutomationService(db,new AutomationReviewService(db,studio as any),{
+    ai:{provider:{recoveryStatus:()=>status}},startAuto,
+  } as any,studio as any);
+  Object.assign(service,{owned:true,schedule});
+  expect(await service.retryAi()).toMatchObject({status:'WAITING',recovery:status});
+  expect(schedule).not.toHaveBeenCalled();
+  status.probeReady=true;
+  expect(await service.retryAi()).toMatchObject({status:'PROBE_REQUESTED'});
+  expect(schedule).toHaveBeenCalledWith(0);
+  expect(startAuto).not.toHaveBeenCalled();
+  expect((await db.policy()).revision).toBe(0);
+});
+
 it('assigns pre- and post-midnight to the same Vietnam overnight window', () => {
   const s = defaultAutomationPolicy().schedule;
   expect(productionWindow(new Date('2026-11-26T16:10:00Z'), s)).toEqual({

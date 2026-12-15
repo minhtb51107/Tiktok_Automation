@@ -1,7 +1,7 @@
 # Run in a regular Windows PowerShell window, independently of any IDE.
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory)][ValidateSet('Start','Status','Stop','Check','CheckPort','Inventory','Approve','Archive','Reject','Monitor','Configure','Produce')][string]$Action,
+    [Parameter(Mandatory)][ValidateSet('Start','Status','Stop','Check','CheckPort','Inventory','Approve','Archive','Reject','Monitor','Configure','Produce','RetryAI')][string]$Action,
     [string]$DataRoot = (Join-Path $env:TEMP 'production-auto-v121-saved-FAEjyj'),
     [string]$BatchId = '97ce64ca-8ee6-4cde-92e1-741130c97587',
     [string]$SessionId = '578a7376-0afc-41be-b032-3b593643d77b',
@@ -71,7 +71,7 @@ if ($Action -eq 'CheckPort') {
     return
 }
 $inventoryAction=$Action -in @('Inventory','Approve','Archive','Reject')
-$policyAction=$Action -in @('Configure','Produce')
+$policyAction=$Action -in @('Configure','Produce','RetryAI')
 $policyPatch=@{}
 if ($policyAction) {
     foreach($field in @{
@@ -334,6 +334,10 @@ if ($inventoryAction -or $policyAction -or $Action -in @('Status','Stop')) {
     $ownedBackend = Get-Owned $state
     if ($ownedBackend -and (Test-OwnedLoopbackListener $Port $ownedBackend.Id)) {
         $token = [Net.NetworkCredential]::new('', (ConvertTo-SecureString $state.credential)).Password
+        if ($Action -eq 'RetryAI') {
+            Call-Api 'retry-ai' POST | ConvertTo-Json -Depth 12
+            return
+        }
         if ($policyAction) {
             $current=Call-Api policy
             $mutation=@{requestId=[guid]::NewGuid().ToString();revision=$current.revision;policy=$policyPatch}

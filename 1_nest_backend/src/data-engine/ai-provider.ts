@@ -40,6 +40,7 @@ export interface ContentAiProvider {
   requestSummary?(ids: string[]): AiRequestSummary;
   completeJson(request: AiJsonRequest): Promise<AiCompletion>;
   availability?(now?: Date): AiProviderAvailability | null;
+  recoveryStatus?(now?: Date): AiProviderAvailability | null;
   recordValidationOutcome?(
     ledgerId: string,
     outcome: 'VALIDATED' | 'VALIDATION_FAILED',
@@ -64,8 +65,10 @@ export interface ContentAiProvider {
   };
 }
 export interface AiProviderAvailability {
-  code: 'AI_PROVIDER_COOLDOWN' | 'AI_PROVIDER_QUOTA_EXHAUSTED' | 'AI_PROVIDER_RETRY_LIMIT';
+  code: 'AI_PROVIDER_COOLDOWN' | 'AI_PROVIDER_QUOTA_EXHAUSTED' | 'AI_PROVIDER_PROBING';
   nextProbeAt: string | null;
+  reason: 'RETRY_AFTER' | 'BACKOFF' | 'QUOTA' | 'PROBE_IN_FLIGHT' | 'PROBE_UNCONFIRMED';
+  probeReady: boolean;
 }
 
 export interface AiInferenceLedgerEvent {
@@ -91,6 +94,7 @@ export interface AiInferenceLedgerEvent {
   httpStatus?: number | null;
   retryAfterAt?: string;
   quotaExhausted?: boolean;
+  probeDeadlineAt?: string;
   diagnostic?: string | null;
   sanitizedModelOutput?: string;
 }
@@ -332,11 +336,13 @@ function providerDeclined(events:AiInferenceLedgerEvent[]) {
       ([400,401,402,403,404,429].includes(event.httpStatus??0)||event.failureCategory==='AI_RATE_LIMITED'));
 }
 export const isAiAvailabilityFailure = (code: string) =>
-  /^AI_(?:RATE_LIMITED|PROVIDER_(?:COOLDOWN|QUOTA_EXHAUSTED|RETRY_LIMIT))$/.test(code);
+  /^AI_(?:RATE_LIMITED|PROVIDER_(?:COOLDOWN|QUOTA_EXHAUSTED|PROBING|RETRY_LIMIT))$/.test(code);
+
+const probeBackoffMs = (failures: number) => Math.min(30 * 60_000, 60_000 * 2 ** Math.min(5, failures - 1));
 
 function retryAfterAt(error: any, now: number) {
   const headers = (error?.httpResponse ?? error?.response)?.headers;
-  const value = typeof headers?.get === 'function' ? headers.get('Retry-After') : headers?.['retry-after'];
+  const value = typeof headers?.get === 'function' ? headers.get('Retry-After') : headers?.['retry-after'] ?? headers?.['Retry-After'];
   if (typeof value !== 'string' || !value.trim()) return undefined;
   const timestamp = /^\d+$/.test(value.trim()) ? now + Number(value) * 1000 : Date.parse(value);
   return Number.isFinite(timestamp) && timestamp >= now && timestamp <= 8.64e15
@@ -416,40 +422,50 @@ export class HuggingFaceContentProvider implements ContentAiProvider {
     return rows;
   }
   availability(now = new Date()): AiProviderAvailability | null {
-    return this.providerAvailability(this.requestsById(), now, this.schedule());
+    const recovery=this.recoveryStatus(now);
+    return recovery?.probeReady ? null : recovery;
   }
-  private providerAvailability(rows: Map<string, AiInferenceLedgerEvent[]>, now: Date,
-    schedule: AutomationPolicy['schedule']): AiProviderAvailability | null {
-    const cfg = this.config();
-    const day = productionWindow(now, schedule).dayKey;
+  recoveryStatus(now = new Date()): AiProviderAvailability | null {
+    return this.providerRecovery(this.requestsById(), now, this.config().provider);
+  }
+  private providerRecovery(rows: Map<string, AiInferenceLedgerEvent[]>, now: Date, route: string): AiProviderAvailability | null {
     let failures = 0;
     let last: AiInferenceLedgerEvent | undefined;
-    let trialSubmitted = false;
+    let pendingProbe: AiInferenceLedgerEvent | undefined;
     for (const events of rows.values()) {
       const pending = events.find(event => event.status === 'PENDING');
-      if (!pending || pending.provider !== cfg.provider) continue;
+      if (!pending || pending.provider !== route) continue;
       if (events.some(event => event.status === 'PROVIDER_SUCCEEDED')) {
-        last = undefined; failures = 0; trialSubmitted = false;
+        last = undefined; failures = 0; pendingProbe = undefined;
         continue;
       }
       const failure = events.find(event => event.status === 'PROVIDER_FAILED' &&
-        (event.httpStatus === 429 || event.failureCategory === 'AI_RATE_LIMITED'));
-      if (!failure) {
-        if (last && !providerDeclined(events)) trialSubmitted = true;
-        continue;
+        (pending.probeDeadlineAt || event.httpStatus === 429 || event.failureCategory === 'AI_RATE_LIMITED'));
+      if (failure) {
+        failures++;
+        last=failure;
+        pendingProbe=undefined;
+      } else if (last && pending.probeDeadlineAt) {
+        failures++;
+        pendingProbe=pending;
       }
-      last = failure;
-      if (productionWindow(new Date(failure.at), schedule).dayKey === day) failures++;
     }
     if (!last) return null;
+    if (pendingProbe) {
+      const deadline=Date.parse(pendingProbe.probeDeadlineAt);
+      const until=deadline+probeBackoffMs(failures);
+      return {code:now.getTime()<deadline?'AI_PROVIDER_PROBING':'AI_PROVIDER_COOLDOWN',
+        reason:now.getTime()<deadline?'PROBE_IN_FLIGHT':'PROBE_UNCONFIRMED',
+        nextProbeAt:new Date(until).toISOString(),probeReady:now.getTime()>=until};
+    }
     const explicit = Date.parse(last.retryAfterAt ?? '');
-    const until = Math.max(Date.parse(last.at) + 60_000, Number.isFinite(explicit) ? explicit : 0);
-    const currentIncident = productionWindow(new Date(last.at), schedule).dayKey === day;
-    if (currentIncident && (failures >= 2 || trialSubmitted))
-      return {code:last.quotaExhausted?'AI_PROVIDER_QUOTA_EXHAUSTED':'AI_PROVIDER_RETRY_LIMIT',nextProbeAt:null};
-    if (last.quotaExhausted && (Number.isFinite(explicit) ? explicit > now.getTime() : currentIncident))
-      return {code:'AI_PROVIDER_QUOTA_EXHAUSTED',nextProbeAt: Number.isFinite(explicit) ? new Date(until).toISOString() : null};
-    return until > now.getTime() ? {code:'AI_PROVIDER_COOLDOWN',nextProbeAt:new Date(until).toISOString()} : null;
+    const quota=last.quotaExhausted || last.httpStatus===402;
+    const until=Number.isFinite(explicit) ? Math.max(explicit,Date.parse(last.at)+1000)
+      : quota ? null : Date.parse(last.at)+probeBackoffMs(failures);
+    return {code:quota?'AI_PROVIDER_QUOTA_EXHAUSTED':'AI_PROVIDER_COOLDOWN',
+      reason:quota?'QUOTA':Number.isFinite(explicit)?'RETRY_AFTER':'BACKOFF',
+      nextProbeAt:until===null ? null : new Date(until).toISOString(),
+      probeReady:until!==null&&now.getTime()>=until};
   }
   private dailyUsage(rows:ReturnType<HuggingFaceContentProvider['requestsById']>,day:string,schedule:AutomationPolicy['schedule']) {
     let requests=0, reservedOutputTokens=0, reportedCostUsd=0, costTrackingAvailable=true;
@@ -535,8 +551,8 @@ export class HuggingFaceContentProvider implements ContentAiProvider {
       const productionDayKey=request.productionDayKey??productionWindow(now,schedule).dayKey;
       if(!/^\d{4}-\d{2}-\d{2}$/u.test(productionDayKey))throw Error('AI_INVALID_PRODUCTION_DAY');
       const rows=this.requestsById();
-      const availability=this.providerAvailability(rows,now,schedule);
-      if(availability)throw Error(availability.code);
+      const recovery=this.providerRecovery(rows,now,cfg.provider);
+      if(recovery&&!recovery.probeReady)throw Error(recovery.code);
       for(const events of rows.values()){
         const pending=events.find(event=>event.status==='PENDING');
         if(!pending)continue;
@@ -555,8 +571,9 @@ export class HuggingFaceContentProvider implements ContentAiProvider {
       this.ledger.append({
         schemaVersion:'ai-inference-ledger/1',ledgerId,at:new Date().toISOString(),status:'PENDING',
         model:cfg.model,provider:cfg.provider,inputHash,requestedMaxTokens:max,productionDayKey,invocationKey,
+        ...(recovery ? {probeDeadlineAt:new Date(Date.now()+cfg.timeoutMs).toISOString()} : {}),
       });
-      return {productionDayKey,schedule};
+      return {productionDayKey,schedule,probing:Boolean(recovery)};
     });
     const timeout = AbortSignal.timeout(cfg.timeoutMs),
       signal = request.signal
@@ -646,7 +663,7 @@ export class HuggingFaceContentProvider implements ContentAiProvider {
             error?.status,
         ) || null;
       const rateLimit = code === 'AI_RATE_LIMITED' && !observedUsage;
-      const retryAfter = rateLimit ? retryAfterAt(error, Date.now()) : undefined;
+      const retryAfter = rateLimit || day.probing ? retryAfterAt(error, Date.now()) : undefined;
       const quotaExhausted = rateLimit && /\b(?:quota[_ -]exceeded|insufficient[_ -]quota|quota (?:is )?exhausted|out of credits|credit balance exhausted)\b/i.test(providerDiagnostic ?? '');
       this.ledger.append({
         schemaVersion: 'ai-inference-ledger/1',

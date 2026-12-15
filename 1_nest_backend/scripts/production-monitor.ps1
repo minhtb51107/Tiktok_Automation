@@ -35,7 +35,7 @@ $script:monitorBlockers = @{
     AI_BUDGET_EXHAUSTED = 'Đã dùng hết ngân sách yêu cầu AI của hôm nay.'
     AI_PROVIDER_COOLDOWN = 'Nhà cung cấp AI đang giới hạn tốc độ — đang chờ tự động kết nối lại.'
     AI_PROVIDER_QUOTA_EXHAUSTED = 'Tài khoản nhà cung cấp AI đã hết hạn mức sử dụng.'
-    AI_PROVIDER_RETRY_LIMIT = 'AI bị giới hạn tốc độ nhiều lần — đã tạm dừng thử lại đến hết ngày sản xuất.'
+    AI_PROVIDER_PROBING = 'Đang thử một yêu cầu AI qua luồng sản xuất hiện tại.'
     CANDIDATE_BUDGET_EXHAUSTED = 'Đã dùng hết số lượt xử lý ứng viên cho phép hôm nay.'
     RESOURCE_BLOCKED = 'Máy chưa đủ RAM hoặc dung lượng ổ đĩa trống để bắt đầu lượt mới.'
     SOURCE_COOLDOWN = 'Nguồn nội dung đang giới hạn lượt truy cập — đang chờ hạ nhiệt.'
@@ -53,7 +53,7 @@ $script:monitorActions = @{
     CANDIDATE_BUDGET_EXHAUSTED = 'Hệ thống tự động mở lại lượt mới vào đầu ngày sản xuất kế tiếp. Nhấn [R] để xem chi tiết lý do các ứng viên bị loại.'
     AI_BUDGET_EXHAUSTED = 'Hệ thống tự động mở lại ngân sách AI vào đầu ngày sản xuất kế tiếp. Nhấn [R] để xem mức tiêu thụ token và chi phí.'
     AI_PROVIDER_COOLDOWN = 'Không cần thao tác thủ công — giữ tiến trình mở để hệ thống tự thử kết nối lại khi hết thời gian chờ.'
-    AI_PROVIDER_RETRY_LIMIT = 'Kiểm tra hạn mức/tốc độ tài khoản Hugging Face trên web, sau đó chờ sang ngày sản xuất mới để hệ thống tự mở lại.'
+    AI_PROVIDER_PROBING = 'Chờ kết quả yêu cầu đang chạy.'
     AI_PROVIDER_QUOTA_EXHAUSTED = 'Kiểm tra số dư/hạn mức nhà cung cấp AI trước khi chạy tiếp hoặc chờ đến mốc cấp lại hạn mức.'
     TTS_RESOURCE_WAIT = 'Đóng bớt ứng dụng nặng không cần thiết để giải phóng RAM; hệ thống sẽ tự kiểm tra lại theo lịch.'
     TTS_RESOURCE_BLOCKED = 'Giải phóng thêm RAM vật lý/bộ nhớ ảo rồi khởi động lại lượt phục hồi khi máy ổn định.'
@@ -81,7 +81,8 @@ $script:monitorReasons = @{
     AI_RATE_LIMITED = 'Bị giới hạn tốc độ từ nhà cung cấp AI'
     AI_PROVIDER_COOLDOWN = 'Tạm hoãn do nhà cung cấp AI đang giới hạn tốc độ'
     AI_PROVIDER_QUOTA_EXHAUSTED = 'Nhà cung cấp AI báo hết hạn mức'
-    AI_PROVIDER_RETRY_LIMIT = 'Đã hết lượt tự thử lại AI trong ngày'
+    AI_PROVIDER_RETRY_LIMIT = 'Bản ghi dùng chính sách thử lại cũ'
+    AI_PROVIDER_PROBING = 'Đang kiểm tra kết nối AI'
     AI_PROVIDER_FAILED = 'Lỗi gọi nhà cung cấp AI khi chấm nội dung'
     AI_FAILED = 'Không thể hoàn tất bước chấm điểm AI'
     AI_SCHEMA_INVALID = 'Phản hồi AI không đúng định dạng kiểm định'
@@ -271,42 +272,44 @@ function Get-MonitorLedger([string]$Root,[string]$Day,$Schedule,$Now=$null) {
                 if ($null -eq $u -or $null -eq $u.totalTokens) { $unknownTokens=$true } else { $tokens += $u.totalTokens }
                 if ($null -eq $u -or $null -eq $u.estimatedCostUsd) { $unknownCost=$true } else { $cost += $u.estimatedCostUsd }
             }
-            # Mirror HuggingFaceContentProvider.providerAvailability() offline using saved ledger only.
-            $failures=0; $last=$null; $trialSubmitted=$false; $rateLimitedToday=0
+            # Use the most recently used route when the backend is offline.
+            $route=($byId.Values | ForEach-Object { $_ | Where-Object status -eq 'PENDING' } | Select-Object -Last 1).provider
+            $failures=0; $last=$null; $probe=$null; $rateLimitedToday=0
             foreach($events in $byId.Values) {
-                $hasOk=$false; $fail429=$null; $declined=$false
+                $start=$events | Where-Object status -eq 'PENDING' | Select-Object -First 1
+                $hasOk=$false; $failed=$null
                 foreach($ev in $events) {
-                    if ($ev.status -eq 'PROVIDER_SUCCEEDED' -or $ev.usage) { $hasOk=$true }
-                    if ($ev.status -eq 'PROVIDER_FAILED' -and ($ev.httpStatus -eq 429 -or $ev.failureCategory -eq 'AI_RATE_LIMITED')) {
-                        $fail429=$ev
-                    }
-                    if ($ev.status -eq 'PROVIDER_FAILED' -and ($ev.httpStatus -in @(400,401,402,403,404,429) -or $ev.failureCategory -eq 'AI_RATE_LIMITED')) {
-                        $declined=$true
+                    if ($ev.status -eq 'PROVIDER_SUCCEEDED') { $hasOk=$true }
+                    if ($ev.status -eq 'PROVIDER_FAILED') {
+                        $limited=$ev.httpStatus -eq 429 -or $ev.failureCategory -eq 'AI_RATE_LIMITED'
+                        if ($limited -and (Get-MonitorDayKey $ev.at $Schedule) -eq $Day) { $rateLimitedToday++ }
+                        if ($limited -or $start.probeDeadlineAt) { $failed=$ev }
                     }
                 }
-                if ($hasOk) { $last=$null; $failures=0; $trialSubmitted=$false; continue }
-                if (!$fail429) {
-                    if ($last -and !$declined) { $trialSubmitted=$true }
-                    continue
-                }
-                $last=$fail429
-                if ((Get-MonitorDayKey $fail429.at $Schedule) -eq $Day) { $failures++; $rateLimitedToday++ }
+                if (!$start -or $start.provider -ne $route) { continue }
+                if ($hasOk) { $last=$null; $failures=0; $probe=$null; continue }
+                if ($failed) { $last=$failed; $failures++; $probe=$null }
+                elseif ($last -and $start.probeDeadlineAt) { $probe=$start; $failures++ }
             }
             $avail=$null
             if ($last -and $Now) {
                 $nowDto=Get-MonitorLocalTime $Now
                 $lastAt=Get-MonitorLocalTime $last.at
                 $explicit=Get-MonitorLocalTime $last.retryAfterAt
-                $until=if($lastAt){$lastAt.AddSeconds(60)}else{$null}
-                if ($explicit -and (!$until -or $explicit -gt $until)) { $until=$explicit }
-                $currentIncident=((Get-MonitorDayKey $last.at $Schedule) -eq $Day)
-                if ($currentIncident -and ($failures -ge 2 -or $trialSubmitted)) {
-                    $avail=@{code=$(if($last.quotaExhausted){'AI_PROVIDER_QUOTA_EXHAUSTED'}else{'AI_PROVIDER_RETRY_LIMIT'});nextProbeAt=$null}
-                } elseif ($last.quotaExhausted -and ($explicit -and $explicit -gt $nowDto -or !$explicit -and $currentIncident)) {
-                    $avail=@{code='AI_PROVIDER_QUOTA_EXHAUSTED';nextProbeAt=$(if($explicit){$until.ToString('o')}else{$null})}
-                } elseif ($until -and $until -gt $nowDto) {
-                    $avail=@{code='AI_PROVIDER_COOLDOWN';nextProbeAt=$until.ToString('o')}
+                $delay=[Math]::Min(1800.0,60*[Math]::Pow(2,[Math]::Min(5,$failures-1)))
+                $deadline=Get-MonitorLocalTime $probe.probeDeadlineAt
+                $reason='BACKOFF'; $code='AI_PROVIDER_COOLDOWN'; $until=$null
+                if ($deadline) {
+                    $until=$deadline.AddSeconds($delay)
+                    $reason=if($nowDto -lt $deadline){$code='AI_PROVIDER_PROBING';'PROBE_IN_FLIGHT'}else{'PROBE_UNCONFIRMED'}
+                } elseif ($explicit) {
+                    $reason='RETRY_AFTER'
+                    $until=if($explicit -lt $lastAt.AddSeconds(1)){$lastAt.AddSeconds(1)}else{$explicit}
+                } elseif (!$last.quotaExhausted -and $last.httpStatus -ne 402) {
+                    $until=$lastAt.AddSeconds($delay)
                 }
+                if (!$deadline -and ($last.quotaExhausted -or $last.httpStatus -eq 402)) { $code='AI_PROVIDER_QUOTA_EXHAUSTED'; $reason='QUOTA' }
+                $avail=@{code=$code;reason=$reason;nextProbeAt=$(if($until){$until.ToString('o')});probeReady=[bool]($until -and $until -le $nowDto)}
             }
             $value=@{
                 requests=$pending.Count
@@ -703,7 +706,8 @@ function Get-MonitorSnapshot([string]$Root,$Status,$State,$Started,$Now) {
     }
 
     # Distinguish LIVE blocker from historical last-session error!
-    $aiAvail=if($online){$Status.aiAvailability}else{$ledger.availability}
+    $aiRecovery=if($online){if($Status.aiRecovery){$Status.aiRecovery}else{$Status.aiAvailability}}else{$ledger.availability}
+    $aiAvail=if($aiRecovery -and !$aiRecovery.probeReady){$aiRecovery}
     $blocker=$null
     $historicalError=$null
     if ($online) {
@@ -741,7 +745,7 @@ function Get-MonitorSnapshot([string]$Root,$Status,$State,$Started,$Now) {
     $topic=if($Status.active -or $wait.status -eq 'WAITING'){$batch.request.topic}
     if (!$topic) { $topic=$policy.topics -join ', ' }
     $retry=if ($wait.status -eq 'WAITING') {$wait.nextProbeAt}
-    if (!$retry -and $aiAvail -and $aiAvail.nextProbeAt) { $retry=$aiAvail.nextProbeAt }
+    if (!$retry -and $aiRecovery.nextProbeAt) { $retry=$aiRecovery.nextProbeAt }
     if (!$retry -and $blocker -eq 'DISCOVERY_RECOVERY_COOLDOWN') { $retry=$Status.discoveryRetryAt }
     if (!$retry -and $Status.infrastructure.nextProbeAt) {
         $probe=Get-MonitorLocalTime $Status.infrastructure.nextProbeAt
@@ -754,9 +758,7 @@ function Get-MonitorSnapshot([string]$Root,$Status,$State,$Started,$Now) {
     $nextWindow=$null
     if ($Status.window -and $Status.window.open -eq $false -and $policy.schedule.enabled -and $policy.schedule.start -match '^\d\d:\d\d$') {
         $nextWindow=Get-MonitorNextDayReset $Now $policy.schedule
-    } elseif ($blocker -in @('VIDEO_TARGET_REACHED','CANDIDATE_BUDGET_EXHAUSTED','AI_BUDGET_EXHAUSTED','DISCOVERY_EXHAUSTED','AI_PROVIDER_RETRY_LIMIT') -or
-        ($blocker -eq 'AI_PROVIDER_QUOTA_EXHAUSTED' -and !$retry) -or
-        ($offlineConstraints -contains 'AI_PROVIDER_RETRY_LIMIT') -or
+    } elseif ($blocker -in @('VIDEO_TARGET_REACHED','CANDIDATE_BUDGET_EXHAUSTED','AI_BUDGET_EXHAUSTED','DISCOVERY_EXHAUSTED') -or
         ($offlineConstraints -contains 'CANDIDATE_BUDGET_EXHAUSTED')) {
         $nextWindow=Get-MonitorNextDayReset $Now $policy.schedule
     }
@@ -781,7 +783,7 @@ function Get-MonitorSnapshot([string]$Root,$Status,$State,$Started,$Now) {
         now=$Now; status=$Status; policy=$policy; online=$online; started=$Started
         topic=$topic; day=$dayKey; usage=$usage; inventory=$inventory; inventorySummary=$null
         dailyLimit=$dailyLimit; remainingVideos=$remaining
-        ledger=$ledger; aiAvailability=$aiAvail; resource=(Get-MonitorResources $Root $Now)
+        ledger=$ledger; aiAvailability=$aiAvail; aiRecovery=$aiRecovery; resource=(Get-MonitorResources $Root $Now)
         blocker=$blocker; historicalError=$historicalError; offlineConstraints=$offlineConstraints
         retry=$retry; nextWindow=$nextWindow; lastSessionAt=$lastSessionAt
         batch=$batch; latestBatchId=$batch.id; latestBatchStatus=$batch.status; latestBatchStage=$batch.stage
@@ -921,7 +923,7 @@ function Get-MonitorStateBadge($View) {
     if ($View.blocker -eq 'VIDEO_TARGET_REACHED') {
         return @{label='ĐẠT MỤC TIÊU';pill=' ✓ ĐẠT MỤC TIÊU NGÀY ';fg='Black';bg='Cyan';border='DarkCyan';tone='Cyan'}
     }
-    if ($View.blocker -in @('AI_PROVIDER_COOLDOWN','AI_PROVIDER_RETRY_LIMIT','AI_PROVIDER_QUOTA_EXHAUSTED','TTS_RESOURCE_WAIT','DISCOVERY_RECOVERY_COOLDOWN','SOURCE_COOLDOWN')) {
+    if ($View.blocker -in @('AI_PROVIDER_COOLDOWN','AI_PROVIDER_PROBING','AI_PROVIDER_QUOTA_EXHAUSTED','TTS_RESOURCE_WAIT','DISCOVERY_RECOVERY_COOLDOWN','SOURCE_COOLDOWN')) {
         return @{label='TẠM CHỜ';pill=' ⏳ TẠM CHỜ TỰ ĐỘNG ';fg='Black';bg='Yellow';border='DarkYellow';tone='Yellow'}
     }
     if ($View.blocker -in @('CANDIDATE_BUDGET_EXHAUSTED','AI_BUDGET_EXHAUSTED','DISCOVERY_EXHAUSTED')) {
@@ -984,9 +986,7 @@ function Get-MonitorFrame($View,[int]$FrameNumber,[int]$BoxWidth=98) {
         if ($View.offlineConstraints -contains 'INVENTORY_FULL') {
             $condParts += "Kho đang đầy ($($View.inventory)/$($View.policy.maxPendingVideos)) — cần xuất/lưu trữ hoặc loại bớt video."
         }
-        if ($View.offlineConstraints -contains 'AI_PROVIDER_RETRY_LIMIT') {
-            $condParts += 'Nhà cung cấp AI đã chạm giới hạn thử lại trong ngày (tự mở lại khi sang ngày sản xuất mới).'
-        } elseif ($View.offlineConstraints -contains 'AI_PROVIDER_COOLDOWN') {
+        if ($View.offlineConstraints -contains 'AI_PROVIDER_COOLDOWN') {
             $condParts += "Nhà cung cấp AI đang tạm chờ đến $(Format-MonitorTime $View.retry)."
         } elseif ($View.offlineConstraints -contains 'AI_PROVIDER_QUOTA_EXHAUSTED') {
             $condParts += 'Tài khoản nhà cung cấp AI đã báo hết hạn mức.'
@@ -1032,6 +1032,20 @@ function Get-MonitorFrame($View,[int]$FrameNumber,[int]$BoxWidth=98) {
     $boxTitle=if($View.online){'TIẾN ĐỘ HÔM NAY, KHO VIDEO, TÀI NGUYÊN & PHỄU'}else{"SỐ LIỆU ĐÃ LƯU NGÀY $($View.day) & TÀI NGUYÊN MÁY"}
     & $add (New-MonitorBoxTop $boxTitle $w 'DarkCyan' 'Cyan')
     $target=if($null -ne $View.dailyLimit){"Mục tiêu ngày: $($View.dailyLimit) video"}else{'Lấp kho'}
+    if($View.aiRecovery){
+        $aiReason=switch($View.aiRecovery.reason){
+            'RETRY_AFTER'{'Theo thời gian chờ nhà cung cấp yêu cầu'}
+            'BACKOFF'{'Tăng thời gian chờ sau lỗi liên tiếp'}
+            'PROBE_IN_FLIGHT'{'Đang chờ kết quả yêu cầu kiểm tra'}
+            'PROBE_UNCONFIRMED'{'Chưa có kết quả xác nhận của yêu cầu trước'}
+            'QUOTA'{'Nhà cung cấp báo hết hạn mức'}
+            default{'Nhà cung cấp yêu cầu chờ'}
+        }
+        $aiWhen=if($View.aiRecovery.probeReady){'Có thể thử khi đủ điều kiện'}
+            elseif($View.aiRecovery.nextProbeAt){"Thử sớm nhất $(Format-MonitorTime $View.aiRecovery.nextProbeAt)"}
+            else{'Chưa có lịch mở lại từ nhà cung cấp'}
+        & $add (New-MonitorBoxWrapped 'Phục hồi AI: ' "$aiReason · $aiWhen" $w 'DarkGray' 'Yellow' 'DarkCyan')
+    }
     & $add (New-MonitorBoxRow @(
         @{text='Chế độ: ';color='DarkGray'},@{text=$target;color='Cyan'},
         @{text="  ·  Còn theo mục tiêu và kho: $(Format-MonitorCount $View.remainingVideos) video";color='Gray'}

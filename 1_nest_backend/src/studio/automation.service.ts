@@ -251,6 +251,22 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
     });
   }
 
+  async retryAi() {
+    this.requireOwner();
+    const policy=await this.policy();
+    if(policy.mode!=='ENABLED') throw new ConflictException('AUTOMATION_NOT_ENABLED');
+    const recovery=this.pipeline.ai?.provider?.recoveryStatus?.() ?? null;
+    if(!recovery)return {status:'NO_RETRY_PENDING',recovery};
+    if(!recovery.probeReady)return {status:'WAITING',recovery};
+    // Wake the existing scheduler. The next eligible real inference is the
+    // probe and must still pass the normal runtime and provider admissions.
+    if(!this.running){
+      clearTimeout(this.timeout);
+      this.schedule(0);
+    }
+    return {status:'PROBE_REQUESTED',recovery};
+  }
+
   configure(body: any, action: 'PATCH' | 'START' | 'STOP') {
     this.requireOwner();
     return this.store.serialize(async () => {
@@ -408,6 +424,7 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
       ),
       active: this.pipeline.hasActiveAuto(),
       aiAvailability: this.pipeline.aiAvailability?.() ?? null,
+      aiRecovery: this.pipeline.ai?.provider?.recoveryStatus?.() ?? null,
       blocker: this.blocker,
       capacity,
       productionTarget: {mode:dailyTarget(policy)===null?'INVENTORY':'DAILY_TARGET',dailyLimit:dailyTarget(policy),
@@ -918,12 +935,14 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
         const key = canonicalPost(row.sourceUrl)?.id;
         if (!key || considered.has(key)) continue;
         considered.add(key);
+        const latestRecovery=day.reservations.slice().reverse().find(
+          slot=>slot.dispatch?.recovery?.collectionId===row.collectionId,
+        );
         if (
           !row.collectionId ||
+          (latestRecovery && !(latestRecovery.batchId===batch.id && row.warnings.some(isAiAvailabilityFailure))) ||
           day.reservations.some(
             (slot) =>
-              (slot.dispatch?.recovery?.collectionId === row.collectionId &&
-                !(slot.batchId === batch.id && row.warnings.some(isAiAvailabilityFailure))) ||
               slot.candidateKey === key && slot.error === 'EXCEPTION_REVIEW_CAPACITY',
           )
         )
