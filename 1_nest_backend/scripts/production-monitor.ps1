@@ -1,36 +1,128 @@
 ﻿# Dot-sourced by the launcher. Read-only terminal presentation and checkpoint reads.
 $script:monitorCache = @{}
-$script:monitorPhases = @('Tìm kiếm bài viết','Thu thập bài viết và bình luận','Đánh giá nội dung','Chuẩn hóa lời thoại',
-    'Tạo giọng đọc Kokoro','Render video','Kiểm định MP4','Lưu vào kho')
+$script:monitorPhases = @(
+    'Tìm kiếm bài viết',
+    'Thu thập bài viết & bình luận',
+    'Đánh giá nội dung',
+    'Chuẩn hóa lời thoại',
+    'Tạo giọng đọc Kokoro',
+    'Render video',
+    'Kiểm định MP4',
+    'Lưu vào kho'
+)
+$script:monitorShortPhases = @(
+    'Tìm kiếm',
+    'Thu thập',
+    'Đánh giá',
+    'Lời thoại',
+    'Giọng đọc',
+    'Render',
+    'Kiểm định',
+    'Nhập kho'
+)
+
 $script:monitorBlockers = @{
-    INVENTORY_FULL='Kho đã đầy, đang chờ bạn lấy video ra.'
-    VIDEO_TARGET_REACHED='Đã hoàn thành mục tiêu hôm nay.'
-    TTS_RESOURCE_WAIT='Đang chờ máy có đủ RAM để tạo giọng đọc.'
-    TTS_RESOURCE_BLOCKED='Tạo giọng đọc đang bị chặn do giới hạn tài nguyên.'
-    DISCOVERY_FAILED='Chưa tìm được nguồn phù hợp trong lượt tìm kiếm hiện tại.'
-    CONVERSATION_RESOURCE_GUARD_STOP_PHYSICAL='Lượt thu thập đã dừng do RAM khả dụng xuống dưới ngưỡng bảo vệ.'
-    CONVERSATION_RESOURCE_GUARD_STOP_COMMIT='Lượt thu thập đã dừng do bộ nhớ commit dự phòng xuống dưới ngưỡng bảo vệ.'
-    DISCOVERY_EXHAUSTED='Đã hết lượt tìm nguồn trong cửa sổ này.'
-    DISCOVERY_RECOVERY_COOLDOWN='Đang chờ trước khi thử tìm nguồn lại.'
-    AI_BUDGET_EXHAUSTED='Đã sử dụng hết ngân sách AI hôm nay.'
-    AI_PROVIDER_COOLDOWN='Nhà cung cấp AI giới hạn tốc độ. Đang chờ trước khi kết nối lại.'
-    AI_PROVIDER_QUOTA_EXHAUSTED='Hạn mức của nhà cung cấp AI đã hết.'
-    AI_PROVIDER_RETRY_LIMIT='Đã hết lượt tự động kết nối lại với nhà cung cấp AI hôm nay.'
-    CANDIDATE_BUDGET_EXHAUSTED='Đã hết lượt xử lý ứng viên hôm nay.'
-    RESOURCE_BLOCKED='Máy chưa đủ tài nguyên để bắt đầu lượt mới.'
-    SOURCE_COOLDOWN='Nguồn đang giới hạn lượt truy cập.'
-    ACCESS_OR_REPEATED_SYSTEM_FAILURE='Nguồn bị hạn chế truy cập hoặc lỗi lặp lại.'
-    PILOT_WINDOW_ENDED='Cửa sổ sản xuất đã kết thúc.'
-    DRAINING='Đang hoàn tất công việc trước khi dừng nhận việc mới.'
-    PRONUNCIATION_REVIEW_REQUIRED='Cần kiểm tra cách đọc.'
-    CONTENT_NOT_ENOUGH='Nội dung chưa đủ để tạo video.'
-    API_UNAVAILABLE='Chưa đọc được trạng thái từ backend.'
+    INVENTORY_FULL = 'Kho video đã đầy — hệ thống tạm dừng sản xuất chờ bạn lấy bớt video ra.'
+    VIDEO_TARGET_REACHED = 'Đã hoàn thành đủ mục tiêu video của hôm nay.'
+    TTS_RESOURCE_WAIT = 'RAM máy đang thấp — đang chờ đủ bộ nhớ để tạo giọng đọc Kokoro.'
+    TTS_RESOURCE_BLOCKED = 'Tạo giọng đọc đang bị chặn do giới hạn tài nguyên bộ nhớ.'
+    DISCOVERY_FAILED = 'Chưa lấy được bài viết mới từ nguồn trong lượt tìm vừa rồi.'
+    CONVERSATION_RESOURCE_GUARD_STOP_PHYSICAL = 'Lượt thu thập đã dừng khẩn cấp vì RAM khả dụng xuống dưới ngưỡng bảo vệ (256 MiB).'
+    CONVERSATION_RESOURCE_GUARD_STOP_COMMIT = 'Lượt thu thập đã dừng vì bộ nhớ ảo dự phòng xuống dưới ngưỡng bảo vệ.'
+    DISCOVERY_EXHAUSTED = 'Đã dùng hết số lượt tìm nguồn cho phép trong ngày.'
+    DISCOVERY_RECOVERY_COOLDOWN = 'Đang tạm nghỉ ngắn trước khi thử tìm nguồn lại.'
+    AI_BUDGET_EXHAUSTED = 'Đã dùng hết ngân sách yêu cầu AI của hôm nay.'
+    AI_PROVIDER_COOLDOWN = 'Nhà cung cấp AI đang giới hạn tốc độ — đang chờ tự động kết nối lại.'
+    AI_PROVIDER_QUOTA_EXHAUSTED = 'Tài khoản nhà cung cấp AI đã hết hạn mức sử dụng.'
+    AI_PROVIDER_RETRY_LIMIT = 'AI bị giới hạn tốc độ nhiều lần — đã tạm dừng thử lại đến hết ngày sản xuất.'
+    CANDIDATE_BUDGET_EXHAUSTED = 'Đã dùng hết số lượt xử lý ứng viên cho phép hôm nay.'
+    RESOURCE_BLOCKED = 'Máy chưa đủ RAM hoặc dung lượng ổ đĩa trống để bắt đầu lượt mới.'
+    SOURCE_COOLDOWN = 'Nguồn nội dung đang giới hạn lượt truy cập — đang chờ hạ nhiệt.'
+    ACCESS_OR_REPEATED_SYSTEM_FAILURE = 'Nguồn bị hạn chế truy cập hoặc hệ thống gặp lỗi kỹ thuật lặp lại.'
+    PILOT_WINDOW_ENDED = 'Cửa sổ chạy thử đã kết thúc theo cấu hình.'
+    DRAINING = 'Đang hoàn tất nốt công việc dở dang trước khi dừng hẳn.'
+    PRONUNCIATION_REVIEW_REQUIRED = 'Có ứng viên cần duyệt thủ công cách đọc từ viết tắt.'
+    CONTENT_NOT_ENOUGH = 'Nội dung bài viết chưa đủ thời lượng để tạo video.'
+    API_UNAVAILABLE = 'Backend đang chạy nhưng tạm thời chưa phản hồi API quản trị.'
 }
+
+$script:monitorActions = @{
+    INVENTORY_FULL = 'Nhấn [I] mở kho video, sau đó duyệt/lưu trữ (Archive) video đã xuất hoặc loại bỏ (Reject) video không dùng để mở lại chỗ trống.'
+    VIDEO_TARGET_REACHED = 'Không cần thao tác. Giữ tiến trình mở để tự động sản xuất tiếp vào đầu ngày sản xuất kế tiếp, hoặc nhấn [I] kiểm tra kho video.'
+    CANDIDATE_BUDGET_EXHAUSTED = 'Hệ thống tự động mở lại lượt mới vào đầu ngày sản xuất kế tiếp. Nhấn [R] để xem chi tiết lý do các ứng viên bị loại.'
+    AI_BUDGET_EXHAUSTED = 'Hệ thống tự động mở lại ngân sách AI vào đầu ngày sản xuất kế tiếp. Nhấn [R] để xem mức tiêu thụ token và chi phí.'
+    AI_PROVIDER_COOLDOWN = 'Không cần thao tác thủ công — giữ tiến trình mở để hệ thống tự thử kết nối lại khi hết thời gian chờ.'
+    AI_PROVIDER_RETRY_LIMIT = 'Kiểm tra hạn mức/tốc độ tài khoản Hugging Face trên web, sau đó chờ sang ngày sản xuất mới để hệ thống tự mở lại.'
+    AI_PROVIDER_QUOTA_EXHAUSTED = 'Kiểm tra số dư/hạn mức nhà cung cấp AI trước khi chạy tiếp hoặc chờ đến mốc cấp lại hạn mức.'
+    TTS_RESOURCE_WAIT = 'Đóng bớt ứng dụng nặng không cần thiết để giải phóng RAM; hệ thống sẽ tự kiểm tra lại theo lịch.'
+    TTS_RESOURCE_BLOCKED = 'Giải phóng thêm RAM vật lý/bộ nhớ ảo rồi khởi động lại lượt phục hồi khi máy ổn định.'
+    CONVERSATION_RESOURCE_GUARD_STOP_PHYSICAL = 'Đóng bớt trình duyệt hoặc ứng dụng chiếm RAM để tránh vượt ngưỡng bảo vệ 256 MiB.'
+    CONVERSATION_RESOURCE_GUARD_STOP_COMMIT = 'Giải phóng bộ nhớ hệ thống trước khi chạy lại lượt thu thập.'
+    DISCOVERY_FAILED = 'Kiểm tra lại kết nối mạng hoặc trạng thái truy cập nguồn, nhấn [R] để xem chẩn đoán.'
+    DISCOVERY_EXHAUSTED = 'Chờ sang ngày sản xuất mới để mở lại lượt tìm kiếm, hoặc bổ sung chủ đề trong chính sách khi tắt backend.'
+    DISCOVERY_RECOVERY_COOLDOWN = 'Đang chờ tự động thử lại, không cần thao tác.'
+    SOURCE_COOLDOWN = 'Giữ tiến trình mở, hệ thống sẽ tự tiếp tục sau khi hết thời gian hạ nhiệt nguồn.'
+    RESOURCE_BLOCKED = 'Giải phóng thêm RAM (tối thiểu >256 MiB) hoặc dung lượng ổ đĩa (tối thiểu >3 GiB).'
+    ACCESS_OR_REPEATED_SYSTEM_FAILURE = 'Nhấn [R] và [L] để kiểm tra nguyên nhân lỗi trước khi bật lại.'
+    PILOT_WINDOW_ENDED = 'Cửa sổ chạy thử đã khép lại an toàn. Nhấn [I] xem video đã tạo hoặc [R] xem tổng kết.'
+    DRAINING = 'Chờ công việc đang chạy hoàn tất gọn rồi tiến trình sẽ chuyển sang trạng thái đã dừng.'
+    API_UNAVAILABLE = 'Chờ vài giây nếu backend đang bận tải nặng, hoặc nhấn [L] xem vị trí log backend.'
+}
+
+$script:monitorReasons = @{
+    CONTENT_NOT_ENOUGH = 'Nội dung quá ngắn, chưa đủ thời lượng 60–90 giây'
+    NOT_ENOUGH_CONTENT = 'Nội dung quá ngắn, chưa đủ thời lượng 60–90 giây'
+    NO_DURATION_FEASIBLE_SOURCE_SUBSET = 'Tổng bài gốc và bình luận hợp lệ chưa đủ 60–90 giây'
+    NO_DURATION_FEASIBLE_VALIDATED_SELECTION = 'Các bình luận đạt duyệt chưa đủ thời lượng 60–90 giây'
+    NO_FEASIBLE_SAVED_SELECTION_AFTER_EDITORIAL_FILTER = 'Sau lọc biên tập không còn tổ hợp đủ 60–90 giây'
+    CONTENT_DURATION_TOO_LONG = 'Nội dung dài hơn giới hạn 90 giây'
+    MEASURED_DURATION_OUT_OF_RANGE = 'Thời lượng đọc thực tế nằm ngoài khoảng 60–90 giây'
+    AI_RATE_LIMITED = 'Bị giới hạn tốc độ từ nhà cung cấp AI'
+    AI_PROVIDER_COOLDOWN = 'Tạm hoãn do nhà cung cấp AI đang giới hạn tốc độ'
+    AI_PROVIDER_QUOTA_EXHAUSTED = 'Nhà cung cấp AI báo hết hạn mức'
+    AI_PROVIDER_RETRY_LIMIT = 'Đã hết lượt tự thử lại AI trong ngày'
+    AI_PROVIDER_FAILED = 'Lỗi gọi nhà cung cấp AI khi chấm nội dung'
+    AI_FAILED = 'Không thể hoàn tất bước chấm điểm AI'
+    AI_SCHEMA_INVALID = 'Phản hồi AI không đúng định dạng kiểm định'
+    AI_BUDGET_EXHAUSTED = 'Hết ngân sách AI trước khi chấm xong ứng viên'
+    DAILY_AI_LIMIT_REACHED = 'Chạm trần số yêu cầu AI trong ngày'
+    PRONUNCIATION_REVIEW_REQUIRED = 'Cần duyệt thủ công cách đọc từ viết tắt'
+    ROOT_TOPIC_REVIEW_REQUIRED = 'Cần xác nhận bài viết có đúng chủ đề không'
+    REVIEW_BEFORE_RENDER = 'Đang chờ duyệt nội dung trước khi render'
+    EXCEPTION_REVIEW_CAPACITY = 'Hàng đợi duyệt ngoại lệ đang đầy'
+    CONTENT_QUALITY_FAILED = 'Không đạt tiêu chuẩn biên tập (lạc đề hoặc quảng cáo)'
+    QUALITY_FAILED = 'Không đạt tiêu chuẩn biên tập'
+    COMMERCIAL_CALL_TO_ACTION = 'Chứa nội dung quảng cáo hoặc mời gọi thương mại'
+    TTS_FAILED = 'Lỗi trong bước tạo giọng đọc Kokoro'
+    RENDER_FAILED = 'Lỗi trong bước render video MP4'
+    RESOURCE_STOPPED = 'Dừng do RAM/tài nguyên xuống dưới ngưỡng bảo vệ'
+    CONVERSATION_RESOURCE_GUARD_STOP_PHYSICAL = 'Dừng thu thập do RAM trống dưới 256 MiB'
+    CONVERSATION_RESOURCE_GUARD_STOP_COMMIT = 'Dừng thu thập do bộ nhớ ảo dưới ngưỡng an toàn'
+    CONVERSATION_NO_NEW_CANDIDATES = 'Không có bài viết mới (đều trùng lịch sử)'
+    DISCOVERY_NO_NEW_CANDIDATES_AT_DISCOVERY = 'Không có bài viết mới (đều trùng lịch sử)'
+    CONVERSATION_ACCESS_EMPTY = 'Nguồn tìm kiếm không trả bài công khai (có thể bị giới hạn truy cập)'
+    PENDING_EDITORIAL = 'Đã thu thập xong, đang chờ đánh giá nội dung'
+    COMPLETED = 'Hoàn thành — đã lưu vào kho video'
+    WAITING_HUMAN = 'Đang chờ duyệt thủ công'
+    CANCELLED = 'Đã hủy bỏ'
+}
+
 function Get-MonitorText($Value,[int]$Limit=120) {
-    $text=([string]$Value -replace '[\p{Cc}\p{Cf}]',' ' -replace '\s+',' ').Trim()
+    $raw=[string]$Value
+    # Strip control chars and surrogate/symbol emoji so box borders stay aligned in Windows terminals.
+    $text=($raw -replace '[\uD800-\uDFFF]','' -replace '[\u2600-\u27BF\uFE0E\uFE0F\u200D]','' -replace '[\p{Cc}\p{Cf}]',' ' -replace '\s+',' ').Trim()
     if ($text.Length -gt $Limit) { return $text.Substring(0,$Limit-1)+'…' }
     $text
 }
+
+function Get-MonitorPostSnippet($Value,[int]$Limit=72) {
+    $clean=Get-MonitorText $Value 240
+    # Strip leading Threads card extraction date/age stamps (e.g., "13/03/2026 ", "1 ngày ").
+    $clean=($clean -replace '^(?:\d{1,2}/\d{1,2}/\d{4}|\d+\s+(?:ngày|giờ|phút|tuần|tháng))\s+','').Trim()
+    if ($clean.Length -gt $Limit) { return $clean.Substring(0,$Limit-1)+'…' }
+    $clean
+}
+
 function Get-MonitorJson([string]$Path,[long]$Limit=2097152) {
     $file=Get-Item -LiteralPath $Path -ErrorAction SilentlyContinue
     if (!$file -or $file.Length -gt $Limit) { return }
@@ -39,10 +131,11 @@ function Get-MonitorJson([string]$Path,[long]$Limit=2097152) {
         return $script:monitorCache[$Path].value
     }
     try { $value=Read-Json $Path } catch { return }
-    if ($script:monitorCache.Count -ge 24) { $script:monitorCache.Clear() }
+    if ($script:monitorCache.Count -ge 32) { $script:monitorCache.Clear() }
     $script:monitorCache[$Path]=@{stamp=$stamp;value=$value}
     $value
 }
+
 function Get-MonitorLocalTime($Value) {
     if ($null -eq $Value -or "$Value" -eq '') { return }
     try {
@@ -52,11 +145,19 @@ function Get-MonitorLocalTime($Value) {
         $stamp.ToOffset([TimeSpan]::FromHours(7))
     } catch {}
 }
+
 function Format-MonitorTime($Value) {
     $t=Get-MonitorLocalTime $Value
     if ($t) { return $t.ToString('HH:mm:ss dd/MM') }
     '—'
 }
+
+function Format-MonitorShortTime($Value) {
+    $t=Get-MonitorLocalTime $Value
+    if ($t) { return $t.ToString('HH:mm dd/MM') }
+    '—'
+}
+
 function Format-MonitorElapsed($Value,$Now) {
     $t=Get-MonitorLocalTime $Value
     if (!$t) { return '—' }
@@ -64,11 +165,58 @@ function Format-MonitorElapsed($Value,$Now) {
     if ($d.TotalSeconds -lt 0) { return '—' }
     '{0:00}:{1:00}:{2:00}' -f [math]::Floor($d.TotalHours),$d.Minutes,$d.Seconds
 }
+
 function Get-MonitorKey([string]$Text) {
     $sha=[Security.Cryptography.SHA256]::Create()
     try { [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($Text))).Replace('-','').ToLowerInvariant() }
     finally { $sha.Dispose() }
 }
+
+function Get-MonitorDayKey($Time,$Schedule) {
+    $t=Get-MonitorLocalTime $Time
+    if (!$t) { return $null }
+    if ($Schedule -and $Schedule.enabled -and $Schedule.start -gt $Schedule.end -and $t.ToString('HH:mm') -lt $Schedule.end) {
+        $t=$t.AddDays(-1)
+    }
+    $t.ToString('yyyy-MM-dd')
+}
+
+function Get-MonitorNextDayReset($Now,$Schedule) {
+    $t=Get-MonitorLocalTime $Now
+    if (!$t) { return $null }
+    if ($Schedule -and $Schedule.enabled -and $Schedule.start -match '^\d\d:\d\d$') {
+        $candidate=Get-MonitorLocalTime ($t.ToString('yyyy-MM-dd')+'T'+$Schedule.start+':00+07:00')
+        if ($candidate -and $candidate -le $t) { $candidate=$candidate.AddDays(1) }
+        return $candidate
+    }
+    $next=$t.Date.AddDays(1)
+    [DateTimeOffset]::new($next,[TimeSpan]::FromHours(7))
+}
+
+function Get-MonitorSourceId([string]$Url) {
+    if ($Url -match '^https://(?:www\.)?threads\.(?:com|net)/@([\w.-]+)/post/([\w-]{1,64})/?$') {
+        return @{handle=$Matches[1];id=$Matches[2]}
+    }
+    $null
+}
+
+function Get-MonitorReasonText([string]$Code,[string]$Fallback='Không đạt điều kiện xử lý') {
+    if ($Code -and $script:monitorReasons.ContainsKey($Code)) { return $script:monitorReasons[$Code] }
+    if ($Code -and $script:monitorBlockers.ContainsKey($Code)) { return $script:monitorBlockers[$Code] }
+    $Fallback
+}
+
+function Get-MonitorBlockerText([string]$Code) {
+    if ($Code -and $script:monitorBlockers.ContainsKey($Code)) { return $script:monitorBlockers[$Code] }
+    if ($Code -and $script:monitorReasons.ContainsKey($Code)) { return $script:monitorReasons[$Code] }
+    'Hệ thống đang tạm dừng — nhấn [R] để xem chi tiết kỹ thuật.'
+}
+
+function Get-MonitorActionText([string]$Code) {
+    if ($Code -and $script:monitorActions.ContainsKey($Code)) { return $script:monitorActions[$Code] }
+    'Nhấn [R] xem báo cáo chi tiết hoặc [L] xem nhật ký phiên gần nhất.'
+}
+
 function Get-MonitorDiscovery($Root,$Batch) {
     if ($Batch.stage -notin @('DISCOVERING','COLLECTING')) { return }
     $id=$Batch.discoveryRunId
@@ -90,44 +238,88 @@ function Get-MonitorDiscovery($Root,$Batch) {
         } finally { $stream.Dispose() }
     } catch {}
 }
-function Get-MonitorLedger([string]$Root,[string]$Day,$Schedule) {
+
+function Get-MonitorLedger([string]$Root,[string]$Day,$Schedule,$Now=$null) {
     $path=Join-Path $Root 'ai-inference-ledger.jsonl'
     $file=Get-Item -LiteralPath $path -ErrorAction SilentlyContinue
-    $stamp=if($file){"$($file.LastWriteTimeUtc.Ticks):$($file.Length):$Day"}else{"missing:$Day"}
+    $nowKey=if($Now){(Get-MonitorLocalTime $Now).ToString('yyyy-MM-ddTHH:mm')}else{''}
+    $stamp=if($file){"$($file.LastWriteTimeUtc.Ticks):$($file.Length):$Day`:$nowKey"}else{"missing:$Day"}
     if ($script:monitorLedger -and $script:monitorLedger.stamp -eq $stamp) { return $script:monitorLedger.value }
-    $value=@{requests=$null;tokens=$null;cost=$null}
+    $value=@{requests=$null;tokens=$null;cost=$null;availability=$null;rateLimitedToday=0}
     if ($file -and $Day -match '^\d{4}-\d{2}-\d{2}$' -and $file.Length -le 2097152) {
         try {
-            $pending=@{}; $usage=@{}
+            $pending=@{}; $usage=@{}; $byId=[ordered]@{}
             foreach($line in [IO.File]::ReadLines($path)) {
                 if (!$line.Trim()) { continue }
                 $e=$line | ConvertFrom-Json -ErrorAction Stop
+                $lid=[string]$e.ledgerId
+                if ($lid) {
+                    if (!$byId.Contains($lid)) { $byId[$lid]=New-Object System.Collections.ArrayList }
+                    $null=$byId[$lid].Add($e)
+                }
                 if ($e.status -eq 'PENDING') {
                     $key=$e.productionDayKey
-                    if (!$key) {
-                        $t=Get-MonitorLocalTime $e.at
-                        if (!$t) { continue }
-                        if ($Schedule.enabled -and $Schedule.start -gt $Schedule.end -and $t.ToString('HH:mm') -lt $Schedule.end) {
-                            $t=$t.AddDays(-1)
-                        }
-                        $key=$t.ToString('yyyy-MM-dd')
-                    }
-                    if ($key -eq $Day) { $pending[$e.ledgerId]=$true }
+                    if (!$key) { $key=Get-MonitorDayKey $e.at $Schedule }
+                    if ($key -eq $Day) { $pending[$lid]=$true }
                 }
-                if ($pending.ContainsKey([string]$e.ledgerId) -and $e.usage) { $usage[$e.ledgerId]=$e.usage }
+                if ($pending.ContainsKey($lid) -and $e.usage) { $usage[$lid]=$e.usage }
             }
             $tokens=0L; $cost=0.0; $unknownTokens=$false; $unknownCost=$false
             foreach($id in $pending.Keys) {
                 $u=$usage[$id]
-                if ($null -eq $u.totalTokens) { $unknownTokens=$true } else { $tokens += $u.totalTokens }
-                if ($null -eq $u.estimatedCostUsd) { $unknownCost=$true } else { $cost += $u.estimatedCostUsd }
+                if ($null -eq $u -or $null -eq $u.totalTokens) { $unknownTokens=$true } else { $tokens += $u.totalTokens }
+                if ($null -eq $u -or $null -eq $u.estimatedCostUsd) { $unknownCost=$true } else { $cost += $u.estimatedCostUsd }
             }
-            $value=@{requests=$pending.Count;tokens=if(!$unknownTokens){$tokens};cost=if(!$unknownCost){$cost}}
+            # Mirror HuggingFaceContentProvider.providerAvailability() offline using saved ledger only.
+            $failures=0; $last=$null; $trialSubmitted=$false; $rateLimitedToday=0
+            foreach($events in $byId.Values) {
+                $hasOk=$false; $fail429=$null; $declined=$false
+                foreach($ev in $events) {
+                    if ($ev.status -eq 'PROVIDER_SUCCEEDED' -or $ev.usage) { $hasOk=$true }
+                    if ($ev.status -eq 'PROVIDER_FAILED' -and ($ev.httpStatus -eq 429 -or $ev.failureCategory -eq 'AI_RATE_LIMITED')) {
+                        $fail429=$ev
+                    }
+                    if ($ev.status -eq 'PROVIDER_FAILED' -and ($ev.httpStatus -in @(400,401,402,403,404,429) -or $ev.failureCategory -eq 'AI_RATE_LIMITED')) {
+                        $declined=$true
+                    }
+                }
+                if ($hasOk) { $last=$null; $failures=0; $trialSubmitted=$false; continue }
+                if (!$fail429) {
+                    if ($last -and !$declined) { $trialSubmitted=$true }
+                    continue
+                }
+                $last=$fail429
+                if ((Get-MonitorDayKey $fail429.at $Schedule) -eq $Day) { $failures++; $rateLimitedToday++ }
+            }
+            $avail=$null
+            if ($last -and $Now) {
+                $nowDto=Get-MonitorLocalTime $Now
+                $lastAt=Get-MonitorLocalTime $last.at
+                $explicit=Get-MonitorLocalTime $last.retryAfterAt
+                $until=if($lastAt){$lastAt.AddSeconds(60)}else{$null}
+                if ($explicit -and (!$until -or $explicit -gt $until)) { $until=$explicit }
+                $currentIncident=((Get-MonitorDayKey $last.at $Schedule) -eq $Day)
+                if ($currentIncident -and ($failures -ge 2 -or $trialSubmitted)) {
+                    $avail=@{code=$(if($last.quotaExhausted){'AI_PROVIDER_QUOTA_EXHAUSTED'}else{'AI_PROVIDER_RETRY_LIMIT'});nextProbeAt=$null}
+                } elseif ($last.quotaExhausted -and ($explicit -and $explicit -gt $nowDto -or !$explicit -and $currentIncident)) {
+                    $avail=@{code='AI_PROVIDER_QUOTA_EXHAUSTED';nextProbeAt=$(if($explicit){$until.ToString('o')}else{$null})}
+                } elseif ($until -and $until -gt $nowDto) {
+                    $avail=@{code='AI_PROVIDER_COOLDOWN';nextProbeAt=$until.ToString('o')}
+                }
+            }
+            $value=@{
+                requests=$pending.Count
+                tokens=$(if(!$unknownTokens){$tokens}else{$null})
+                cost=$(if(!$unknownCost){$cost}else{$null})
+                availability=$avail
+                rateLimitedToday=$rateLimitedToday
+            }
         } catch { return $value }
     }
     $script:monitorLedger=@{stamp=$stamp;value=$value}
     $value
 }
+
 function Get-MonitorResources([string]$Root,$Now) {
     if ($script:monitorResources -and ($Now-$script:monitorResources.at).TotalSeconds -lt 10) {
         return $script:monitorResources
@@ -142,6 +334,273 @@ function Get-MonitorResources([string]$Root,$Now) {
     $script:monitorResources=$data
     $data
 }
+
+function Get-MonitorOfflineUsage($Day) {
+    if (!$Day -or !$Day.reservations) { return $null }
+    $rows=@($Day.reservations)
+    $candidates=@($rows | Where-Object {!$_.dispatch})
+    $batches=@($rows | Where-Object {$_.dispatch})
+    $newVideos=@($candidates | Where-Object {$_.kind -eq 'NEW_VIDEO' -and $_.status -eq 'COMPLETED'}).Count
+    $waiting=@($candidates | Where-Object {$_.kind -eq 'NEW_VIDEO' -and $_.status -eq 'WAITING_HUMAN'}).Count
+    $candAttempts=@($candidates | Where-Object {!$_.cachedRecovery -and !$_.chargedContinuation}).Count
+    $batchAttempts=0
+    foreach($r in $batches) {
+        if ($r.status -in @('RESERVED','RUNNING') -or $r.dispatch.recovery.cacheOnly -or $r.dispatch.recovery.continuation) { continue }
+        $evaluated=@($candidates | Where-Object {$_.batchId -eq $r.batchId -and $_.kind -eq 'NEW_VIDEO' -and !$_.cachedRecovery -and !$_.chargedContinuation}).Count
+        $hasAcq=$null -ne $r.acquisitionAttempts
+        $acq=if($hasAcq){[int]$r.acquisitionAttempts}else{0}
+        $fallback=if(!$hasAcq -and !$r.infrastructureFailure -and $evaluated -eq 0){1}else{0}
+        $batchAttempts += [math]::Max(0,[math]::Max($acq-$evaluated,$fallback))
+    }
+    $discoveryAttempts=@($batches | Where-Object {!$_.dispatch.recovery}).Count
+    $aiReqs=@($candidates | ForEach-Object aiLedgerIds | Where-Object {$_} | Select-Object -Unique).Count
+    @{
+        newVideos=$newVideos
+        waiting=$waiting
+        attempts=$candAttempts+$batchAttempts
+        discoveryAttempts=$discoveryAttempts
+        discoveryLimit=6
+        rerenders=@($candidates | Where-Object {$_.kind -eq 'RERENDER'}).Count
+        aiRequests=$aiReqs
+        deferredExceptionReviews=@($rows | Where-Object {$_.error -eq 'EXCEPTION_REVIEW_CAPACITY'}).Count
+    }
+}
+
+function Read-MonitorHeaderText([string]$Path,[int]$MaxBytes=8192) {
+    try {
+        $stream=[IO.File]::Open($Path,[IO.FileMode]::Open,[IO.FileAccess]::Read,([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete))
+        try {
+            $len=[int][math]::Min($MaxBytes,$stream.Length)
+            $buf=New-Object byte[] $len
+            $read=$stream.Read($buf,0,$len)
+            [Text.Encoding]::UTF8.GetString($buf,0,$read)
+        } finally { $stream.Dispose() }
+    } catch { $null }
+}
+
+function Get-MonitorJsonStringField([string]$Text,[string]$Field) {
+    if (!$Text) { return $null }
+    $m=[regex]::Match($Text,'"' + [regex]::Escape($Field) + '"\s*:\s*"((?:\\.|[^"\\])*)"')
+    if (!$m.Success) { return $null }
+    try { ('"'+$m.Groups[1].Value+'"') | ConvertFrom-Json } catch { $m.Groups[1].Value }
+}
+
+function Get-MonitorCollectionMeta([string]$Root,[string]$CollectionId,[string]$SourceId) {
+    if ($CollectionId -notmatch '^[a-f0-9]{64}$') { return $null }
+    $path=Join-Path $Root "data-engine/thread-collections/$CollectionId.json"
+    $fi=Get-Item -LiteralPath $path -ErrorAction SilentlyContinue
+    if (!$fi) { return $null }
+    $ck="tc:$CollectionId"
+    $stamp="$($fi.LastWriteTimeUtc.Ticks):$($fi.Length)"
+    if ($script:monitorCache.ContainsKey($ck) -and $script:monitorCache[$ck].stamp -eq $stamp) {
+        $cached=$script:monitorCache[$ck].value
+        if (!$SourceId -or $cached.id -eq $SourceId) { return $cached }
+        return $null
+    }
+    # Stream only the first 8 KB (root.id, root.originalText, root.provenance.observedAt) to keep RAM minimal.
+    $head=Read-MonitorHeaderText $path 8192
+    if (!$head) { return $null }
+    $rootIdx=$head.IndexOf('"root"')
+    $slice=if($rootIdx -ge 0){$head.Substring($rootIdx)}else{$head}
+    $meta=@{
+        id=(Get-MonitorJsonStringField $slice 'id')
+        title=(Get-MonitorJsonStringField $slice 'originalText')
+        observedAt=(Get-MonitorJsonStringField $slice 'observedAt')
+    }
+    if ($script:monitorCache.Count -ge 32) { $script:monitorCache.Clear() }
+    $script:monitorCache[$ck]=@{stamp=$stamp;value=$meta}
+    if (!$SourceId -or $meta.id -eq $SourceId) { return $meta }
+    $null
+}
+
+function Get-MonitorCollectionTitle([string]$Root,[string]$CollectionId,[string]$SourceId) {
+    $meta=Get-MonitorCollectionMeta $Root $CollectionId $SourceId
+    if ($meta) { return $meta.title }
+    $null
+}
+
+function Get-MonitorSessionTitle([string]$Root,[string]$SessionId) {
+    if ($SessionId -notmatch '^[a-f0-9-]{36}$') { return $null }
+    $path=Join-Path $Root "$SessionId.json"
+    $fi=Get-Item -LiteralPath $path -ErrorAction SilentlyContinue
+    if (!$fi) { return $null }
+    $ck="sess:$SessionId"
+    $stamp="$($fi.LastWriteTimeUtc.Ticks):$($fi.Length)"
+    if ($script:monitorCache.ContainsKey($ck) -and $script:monitorCache[$ck].stamp -eq $stamp) {
+        return $script:monitorCache[$ck].value
+    }
+    $head=Read-MonitorHeaderText $path 49152
+    $display=Get-MonitorJsonStringField $head 'displayText'
+    if (!$display) { $display=Get-MonitorJsonStringField $head 'title' }
+    if ($script:monitorCache.Count -ge 32) { $script:monitorCache.Clear() }
+    $script:monitorCache[$ck]=@{stamp=$stamp;value=$display}
+    $display
+}
+
+function Get-MonitorRowDiagnosis($Row,$Batch) {
+    $rawCode=$null
+    if ($Row.status -eq 'COMPLETED') {
+        return @{status='COMPLETED';rawCode='COMPLETED';reason=(Get-MonitorReasonText 'COMPLETED')}
+    }
+    if ($Row.status -eq 'PENDING_EDITORIAL') {
+        return @{status='PENDING_EDITORIAL';rawCode='PENDING_EDITORIAL';reason=(Get-MonitorReasonText 'PENDING_EDITORIAL')}
+    }
+    $warnings=@($Row.warnings | Where-Object {$_})
+    if ($warnings -contains 'AI_RATE_LIMITED') { $rawCode='AI_RATE_LIMITED' }
+    elseif ($warnings -contains 'AI_PROVIDER_QUOTA_EXHAUSTED') { $rawCode='AI_PROVIDER_QUOTA_EXHAUSTED' }
+    elseif ($warnings -contains 'AI_PROVIDER_COOLDOWN') { $rawCode='AI_PROVIDER_COOLDOWN' }
+    elseif ($warnings -contains 'AI_PROVIDER_RETRY_LIMIT') { $rawCode='AI_PROVIDER_RETRY_LIMIT' }
+    elseif ($warnings -contains 'PRONUNCIATION_REVIEW_REQUIRED') { $rawCode='PRONUNCIATION_REVIEW_REQUIRED' }
+    elseif ($warnings -contains 'ROOT_TOPIC_REVIEW_REQUIRED') { $rawCode='ROOT_TOPIC_REVIEW_REQUIRED' }
+    elseif ($warnings -contains 'REVIEW_BEFORE_RENDER') { $rawCode='REVIEW_BEFORE_RENDER' }
+    elseif ($warnings -contains 'MEASURED_DURATION_OUT_OF_RANGE') { $rawCode='MEASURED_DURATION_OUT_OF_RANGE' }
+    elseif ($Row.reviewDeferral) { $rawCode=[string]$Row.reviewDeferral }
+    elseif ($Row.failureCode) { $rawCode=[string]$Row.failureCode }
+    elseif ($warnings.Count) { $rawCode=[string]$warnings[0] }
+    else { $rawCode=[string]$Row.status }
+
+    # Refine duration/editorial reason from root route when available.
+    if ($rawCode -in @('CONTENT_NOT_ENOUGH','NOT_ENOUGH_CONTENT') -and $Row.editorial.routes) {
+        $rootRoute=$Row.editorial.routes | Where-Object {$_.reasons -contains 'NO_DURATION_FEASIBLE_SOURCE_SUBSET'} | Select-Object -First 1
+        if ($rootRoute) { $rawCode='NO_DURATION_FEASIBLE_SOURCE_SUBSET' }
+    } elseif ($rawCode -in @('CONTENT_QUALITY_FAILED','QUALITY_FAILED') -and $Row.editorial.routes) {
+        $promo=$Row.editorial.routes | Where-Object {$_.reasons -contains 'COMMERCIAL_CALL_TO_ACTION'} | Select-Object -First 1
+        if ($promo) { $rawCode='COMMERCIAL_CALL_TO_ACTION' }
+    }
+    @{status=[string]$Row.status;rawCode=$rawCode;reason=(Get-MonitorReasonText $rawCode)}
+}
+
+function Get-MonitorDayFunnel([string]$Root,$Day,$FallbackBatch,$Now) {
+    $batchIds=New-Object System.Collections.Generic.List[string]
+    if ($Day -and $Day.reservations) {
+        foreach($r in @($Day.reservations | Where-Object {$_.dispatch -and $_.batchId})) {
+            $bid=[string]$r.batchId
+            if ($bid -match '^[a-f0-9-]{36}$' -and !$batchIds.Contains($bid)) { $batchIds.Add($bid) }
+        }
+    }
+    if (!$batchIds.Count -and $FallbackBatch -and $FallbackBatch.id -match '^[a-f0-9-]{36}$') {
+        $batchIds.Add([string]$FallbackBatch.id)
+    }
+    $batches=@()
+    foreach($bid in $batchIds) {
+        $b=Get-MonitorJson (Join-Path $Root "product-jobs/autonomous/$bid.json")
+        if ($b) { $batches += $b }
+    }
+    $discoveredSet=[Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    $discoveredFallback=0; $collected=0; $collectedReplies=0
+    $evaluated=0; $rejected=0; $waitingReview=0; $tts=0; $rendered=0; $stored=0
+    $savedContinuations=0; $nextExpiry=$null
+    $candidateItems=@()
+    foreach($b in $batches) {
+        if ($b.collected) {
+            if ($b.collected.discoveredSourceIds -and @($b.collected.discoveredSourceIds).Count) {
+                foreach($sid in $b.collected.discoveredSourceIds) { if ($sid) { $null=$discoveredSet.Add([string]$sid) } }
+            } elseif ($b.collected.discoveredRoots) {
+                $discoveredFallback += [int]$b.collected.discoveredRoots
+            }
+            $collected += [int]($b.collected.collectedRoots)
+            $collectedReplies += [int]($b.collected.collectedReplies)
+        }
+        $bTime=if($b.completedAt){$b.completedAt}else{$b.updatedAt}
+        foreach($r in @($b.results)) {
+            if (!$r) { continue }
+            $parsed=Get-MonitorSourceId ([string]$r.sourceUrl)
+            $sid=if($parsed){$parsed.id}else{'—'}
+            $handle=if($parsed){'@'+$parsed.handle}else{''}
+            if ($r.status -ne 'PENDING_EDITORIAL') { $evaluated++ }
+            if ($r.status -eq 'COMPLETED') { $stored++ }
+            elseif ($r.status -eq 'WAITING_HUMAN') { $waitingReview++ }
+            elseif ($r.status -in @('NOT_ENOUGH_CONTENT','QUALITY_FAILED','AI_FAILED','AI_BUDGET_EXHAUSTED','TTS_FAILED','RENDER_FAILED','RESOURCE_STOPPED')) { $rejected++ }
+            $didTts=($r.audioExecution -and @($r.audioExecution).Count -gt 0) -or $r.status -eq 'TTS_FAILED' -or
+                $r.checkpoint -in @('PREPARED','RENDER_SUBMITTED') -or
+                ($b.status -eq 'RUNNING' -and $b.stage -eq 'GENERATING_VOICE' -and $r.sessionId)
+            if ($didTts) { $tts++ }
+            $didRender=[bool]$r.renderJobId -or $r.status -eq 'RENDER_FAILED' -or ($b.status -eq 'RUNNING' -and $b.stage -eq 'RENDERING' -and $r.renderJobId)
+            if ($didRender) { $rendered++ }
+            $diag=Get-MonitorRowDiagnosis $r $b
+            $meta=Get-MonitorCollectionMeta $Root ([string]$r.collectionId) $sid
+            $title=if($meta){$meta.title}else{$null}
+            $isParked=($r.status -eq 'PENDING_EDITORIAL' -or ($r.status -eq 'AI_FAILED' -and (@($r.warnings) -contains 'AI_RATE_LIMITED' -or @($r.warnings) -contains 'AI_PROVIDER_COOLDOWN' -or @($r.warnings) -contains 'AI_PROVIDER_RETRY_LIMIT')))
+            if ($isParked -and $meta -and $meta.observedAt -and !$r.sessionId -and !$r.reviewDeferral) {
+                $obs=Get-MonitorLocalTime $meta.observedAt
+                if ($obs -and $Now -and ($Now - $obs).TotalHours -le 24) {
+                    $savedContinuations++
+                    $exp=$obs.AddHours(24)
+                    if (!$nextExpiry -or $exp -lt $nextExpiry) { $nextExpiry=$exp }
+                }
+            }
+            $candidateItems += [pscustomobject]@{
+                at=$bTime; batchId=$b.id; sourceId=$sid; handle=$handle; title=$title
+                status=$diag.status; rawCode=$diag.rawCode; reason=$diag.reason
+                aiReqs=@($r.aiLedgerIds | Where-Object {$_}).Count
+            }
+        }
+        # Capture batch-level discovery/resource stop when batch ended without results.
+        if (@($b.results).Count -eq 0 -and $b.status -in @('FAILED','BLOCKED') -and @($b.errors).Count -gt 0) {
+            $errCode=[string]$b.errors[0]
+            $kw=if($b.request.keywords){($b.request.keywords -join ', ')}else{$b.request.topic}
+            $dropped=if($b.collected.collectedRoots -gt 0){" ($($b.collected.collectedRoots) bài chưa đánh giá)"}else{''}
+            $candidateItems += [pscustomobject]@{
+                at=$bTime; batchId=$b.id; sourceId=$null; handle="Tìm '$(Get-MonitorText $kw 12)'"
+                title=$null; status=$b.status; rawCode=$errCode
+                reason=(Get-MonitorReasonText $errCode)+$dropped; aiReqs=0
+            }
+        }
+    }
+    $discovered=if($discoveredSet.Count -gt 0){$discoveredSet.Count}else{$discoveredFallback}
+    @{
+        batches=$batches
+        discovered=$discovered; collected=$collected; collectedReplies=$collectedReplies
+        evaluated=$evaluated; rejected=$rejected; waitingReview=$waitingReview
+        tts=$tts; rendered=$rendered; stored=$stored
+        savedContinuations=$savedContinuations; savedContinuationExpiry=$nextExpiry
+        candidates=@($candidateItems | Sort-Object {$_.at} -Descending)
+    }
+}
+
+function Get-MonitorOfflineInventory([string]$Root,$ApiVideos=$null) {
+    $source=if($null -ne $ApiVideos){'API'}else{'OFFLINE'}
+    $raw=if($null -ne $ApiVideos){@($ApiVideos)}else{
+        @(Get-ChildItem -LiteralPath (Join-Path $Root 'automation/videos') -Filter '*.json' -File -ErrorAction SilentlyContinue |
+            ForEach-Object { Get-MonitorJson $_.FullName } | Where-Object {$_})
+    }
+    $items=@()
+    foreach($v in $raw) {
+        $ver=@($v.versions | Where-Object {$_.version -eq $v.currentVersion} | Select-Object -First 1)[0]
+        if (!$ver -and $v.versions) { $ver=@($v.versions | Select-Object -Last 1)[0] }
+        $title=Get-MonitorSessionTitle $Root ([string]$v.sessionId)
+        $author=$null
+        $mp4Path=$null; $mp4Exists=$false; $mp4MB=$null
+        if ($v.sessionId -match '^[a-f0-9-]{36}$' -and $ver.renderJobId -match '^[a-f0-9-]{36}$') {
+            $mp4Path=Join-Path $Root "renders/$($v.sessionId)/$($ver.renderJobId)/video.mp4"
+            $fi=Get-Item -LiteralPath $mp4Path -ErrorAction SilentlyContinue
+            if ($fi) { $mp4Exists=$true; $mp4MB=[math]::Round($fi.Length/1MB,1) }
+        }
+        $statusKey=if($v.archive){'ARCHIVED'}elseif($v.reviewStatus){[string]$v.reviewStatus}else{'PENDING'}
+        $statusLabel=switch($statusKey){
+            'APPROVED'{'Đã duyệt'} 'REJECTED'{'Đã loại'} 'ARCHIVED'{'Đã lưu trữ'} default{'Chờ duyệt'}
+        }
+        $replies=if($ver.selectedSourceIds){[math]::Max(0,@($ver.selectedSourceIds).Count-1)}else{$null}
+        $items += [pscustomobject]@{
+            id=$v.id; shortId=$(if($v.shortId){$v.shortId}else{([string]$v.id).Substring(0,[math]::Min(12,([string]$v.id).Length))})
+            rootSourceId=$v.rootSourceId; version=$v.currentVersion; statusKey=$statusKey; statusLabel=$statusLabel
+            preset=$ver.preset; durationSec=$(if($ver.durationMs){[math]::Round($ver.durationMs/1000.0,1)}else{$null})
+            replies=$replies; createdAt=$v.createdAt; title=$title; author=$author
+            mp4Exists=$mp4Exists; mp4MB=$mp4MB; mp4Path=$mp4Path; archived=[bool]$v.archive
+        }
+    }
+    $sorted=@($items | Sort-Object {$_.createdAt} -Descending)
+    @{
+        source=$source
+        items=$sorted
+        waiting=@($sorted | Where-Object {!$_.archived -and $_.statusKey -in @('PENDING','APPROVED')}).Count
+        pending=@($sorted | Where-Object {!$_.archived -and $_.statusKey -eq 'PENDING'}).Count
+        approved=@($sorted | Where-Object {!$_.archived -and $_.statusKey -eq 'APPROVED'}).Count
+        archived=@($sorted | Where-Object {$_.archived}).Count
+        rejected=@($sorted | Where-Object {$_.statusKey -eq 'REJECTED'}).Count
+    }
+}
+
 function Get-MonitorStageIndex([string]$Stage) {
     switch ($Stage) {
         'DISCOVERING' { 0; break }
@@ -155,6 +614,7 @@ function Get-MonitorStageIndex([string]$Stage) {
         default { -1 }
     }
 }
+
 function Get-MonitorStages($Status,$Batch,$Row,$Discovery,[bool]$InInventory) {
     $index=Get-MonitorStageIndex $Batch.stage
     if ($Batch.stage -eq 'DISCOVERING' -and $Discovery.stage -eq 'EXACT_ROOT_AND_REPLIES') { $index=1 }
@@ -174,15 +634,16 @@ function Get-MonitorStages($Status,$Batch,$Row,$Discovery,[bool]$InInventory) {
         elseif ($i -eq $index -and $failed) { $mark='FAIL' }
         elseif ($i -eq $index -and $Status.active -and $Batch.status -eq 'RUNNING' -and $index -ne 7) { $mark='ACTIVE' }
         elseif ($i -gt $index -and $failed -and $index -ge 0) { $mark='SKIP' }
-        [pscustomobject]@{name=$script:monitorPhases[$i];mark=$mark}
+        [pscustomobject]@{name=$script:monitorPhases[$i];short=$script:monitorShortPhases[$i];mark=$mark}
     }
 }
+
 function Get-MonitorSnapshot([string]$Root,$Status,$State,$Started,$Now) {
     $policy=if($Status){$Status.policy}else{Get-MonitorJson (Join-Path $Root 'automation/policy.json')}
-    $batch=$null
-    $latestBatch=$null
+    $online=[bool]$Status
+    $batch=$null; $latestBatch=$null
     foreach($file in @(Get-ChildItem -LiteralPath (Join-Path $Root 'product-jobs/autonomous') -Filter '*.json' -File -ErrorAction SilentlyContinue |
-        Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 3)) {
+        Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 5)) {
         $candidate=Get-MonitorJson $file.FullName
         if (!$candidate) { continue }
         if (!$latestBatch) { $latestBatch=$candidate }
@@ -193,13 +654,7 @@ function Get-MonitorSnapshot([string]$Root,$Status,$State,$Started,$Now) {
     if(!$batch){$batch=$latestBatch}
     $dayKey=$Status.policy.pilotWindow.dayKey
     if (!$dayKey) { $dayKey=$Status.window.dayKey }
-    if (!$dayKey) {
-        $date=$Now
-        if ($policy.schedule.enabled -and $policy.schedule.start -gt $policy.schedule.end -and $Now.ToString('HH:mm') -lt $policy.schedule.end) {
-            $date=$Now.AddDays(-1)
-        }
-        $dayKey=$date.ToString('yyyy-MM-dd')
-    }
+    if (!$dayKey) { $dayKey=Get-MonitorDayKey $Now $policy.schedule }
     $day=if($dayKey -match '^\d{4}-\d{2}-\d{2}$'){Get-MonitorJson (Join-Path $Root "automation/days/$dayKey.json")}
     $discovery=Get-MonitorDiscovery $Root $batch
     $row=@($batch.results | Select-Object -Last 1)[0]
@@ -208,12 +663,13 @@ function Get-MonitorSnapshot([string]$Root,$Status,$State,$Started,$Now) {
         $waitingRow=$batch.results | Where-Object sessionId -eq $wait.sessionId | Select-Object -First 1
         if ($waitingRow) { $row=$waitingRow }
     }
-    $sourceId=$null; $title=$null; $inInventory=$false
-    if ($row.sourceUrl -match '^https://(?:www\.)?threads\.(?:com|net)/@[\w.-]+/post/([\w-]{1,64})/?$') {
-        $sourceId=$Matches[1]
-        if ($row.collectionId -match '^[a-f0-9]{64}$') {
-            $record=Get-MonitorJson (Join-Path $Root "data-engine/thread-collections/$($row.collectionId).json")
-            if ($record.collection.root.id -eq $sourceId) { $title=$record.collection.root.originalText }
+    $sourceId=$null; $handle=$null; $title=$null; $inInventory=$false
+    $parsed=Get-MonitorSourceId ([string]$row.sourceUrl)
+    if ($parsed) {
+        $sourceId=$parsed.id; $handle='@'+$parsed.handle
+        $title=Get-MonitorCollectionTitle $Root ([string]$row.collectionId) $sourceId
+        if (!$title -and $row.sessionId -match '^[a-f0-9-]{36}$') {
+            $title=Get-MonitorSessionTitle $Root ([string]$row.sessionId)
         }
         if ($row.artifact.validation -eq 'MACHINE_VALIDATED' -and $row.renderJobId) {
             $videoId=Get-MonitorKey ('["video","'+$sourceId+'"]')
@@ -233,25 +689,47 @@ function Get-MonitorSnapshot([string]$Root,$Status,$State,$Started,$Now) {
         $wav=@($row.audioExecution | Where-Object {$_.itemId -and $_.assetId} | ForEach-Object itemId | Select-Object -Unique)
         $audio=@{done=$wav.Count;total=$row.selectedSourceIds.Count}
     }
-    $blocker=if($Status.policy.mode -eq 'ENABLED' -and $Status.aiAvailability){$Status.aiAvailability.code}else{$Status.blocker}
-    if (!$Status -and $Started) { $blocker='API_UNAVAILABLE' }
-    if (!$blocker -and $wait.status -eq 'WAITING') { $blocker='TTS_RESOURCE_WAIT' }
-    if (!$blocker -and $batch.status -in @('FAILED','BLOCKED')) { $blocker=@(@($row.warnings)+@($batch.errors) | Where-Object {$_ -match '^[A-Z][A-Z0-9_]{3,100}$'} | Select-Object -First 1)[0] }
+    $ledger=Get-MonitorLedger $Root $dayKey $policy.schedule $Now
     $usage=$Status.usage
-    if (!$usage -and $day) {
-        $usage=@{newVideos=@($day.reservations | Where-Object {!$_.dispatch -and $_.kind -eq 'NEW_VIDEO' -and $_.status -eq 'COMPLETED'}).Count
-            attempts=$null;aiRequests=@($day.reservations | ForEach-Object aiLedgerIds | Where-Object {$_} | Select-Object -Unique).Count}
-    }
+    if (!$usage -and $day) { $usage=Get-MonitorOfflineUsage $day }
     $inventory=$null
     if ($Status -and $null -ne $Status.capacity.videoSlots) { $inventory=$policy.maxPendingVideos-$Status.capacity.videoSlots }
-    elseif (!$Started) {
+    else {
+        # Lightweight count from small automation/videos/*.json (~1 KB each) without reading session files on HOME.
         $inventory=@(Get-ChildItem -LiteralPath (Join-Path $Root 'automation/videos') -Filter '*.json' -File -ErrorAction SilentlyContinue |
-            ForEach-Object { Get-MonitorJson $_.FullName } | Where-Object {!$_.archive -and $_.reviewStatus -in @('PENDING','APPROVED')}).Count
+            ForEach-Object { Get-MonitorJson $_.FullName } | Where-Object {$_ -and !$_.archive -and $_.reviewStatus -in @('PENDING','APPROVED')}).Count
     }
+
+    # Distinguish LIVE blocker from historical last-session error!
+    $aiAvail=if($online){$Status.aiAvailability}else{$ledger.availability}
+    $blocker=$null
+    $historicalError=$null
+    if ($online) {
+        $blocker=if($Status.policy.mode -eq 'ENABLED' -and $aiAvail){$aiAvail.code}else{$Status.blocker}
+        if (!$blocker -and $wait.status -eq 'WAITING') { $blocker='TTS_RESOURCE_WAIT' }
+        if (!$blocker -and $batch.status -in @('FAILED','BLOCKED') -and $batch.dispatch.dayKey -eq $dayKey) {
+            $blocker=@(@($row.warnings)+@($batch.errors) | Where-Object {$_ -match '^[A-Z][A-Z0-9_]{3,100}$'} | Select-Object -First 1)[0]
+        }
+    } elseif ($Started) {
+        $blocker='API_UNAVAILABLE'
+    } else {
+        # Backend is OFF: keep old batch failure strictly in historicalError, never as active blocker!
+        if ($batch.status -in @('FAILED','BLOCKED')) {
+            $historicalError=@(@($row.warnings)+@($batch.errors) | Where-Object {$_ -match '^[A-Z][A-Z0-9_]{3,100}$'} | Select-Object -First 1)[0]
+        }
+    }
+    $offlineConstraints=@()
+    if (!$online -and !$Started) {
+        if ($aiAvail -and $aiAvail.code) { $offlineConstraints += $aiAvail.code }
+        if ($policy -and $usage -and $null -ne $usage.attempts -and $usage.attempts -ge $policy.dailyAttemptLimit) { $offlineConstraints += 'CANDIDATE_BUDGET_EXHAUSTED' }
+        if ($policy -and $null -ne $inventory -and $inventory -ge $policy.maxPendingVideos) { $offlineConstraints += 'INVENTORY_FULL' }
+        if ($policy -and $usage -and $null -ne $usage.newVideos -and $usage.newVideos -ge $policy.dailyVideoLimit) { $offlineConstraints += 'VIDEO_TARGET_REACHED' }
+    }
+
     $topic=if($Status.active -or $wait.status -eq 'WAITING'){$batch.request.topic}
     if (!$topic) { $topic=$policy.topics -join ', ' }
     $retry=if ($wait.status -eq 'WAITING') {$wait.nextProbeAt}
-    if (!$retry -and $blocker -eq $Status.aiAvailability.code) { $retry=$Status.aiAvailability.nextProbeAt }
+    if (!$retry -and $aiAvail -and $aiAvail.nextProbeAt) { $retry=$aiAvail.nextProbeAt }
     if (!$retry -and $Status.infrastructure.nextProbeAt) {
         $probe=Get-MonitorLocalTime $Status.infrastructure.nextProbeAt
         if($probe -gt $Now){$retry=$probe}
@@ -260,94 +738,441 @@ function Get-MonitorSnapshot([string]$Root,$Status,$State,$Started,$Now) {
     $reservation=if($sourceId -and $Status.active){
         $day.reservations | Where-Object {$_.batchId -eq $batch.id -and $_.candidateKey -eq $sourceId} | Select-Object -Last 1
     }
-    $nextWindow=if ($Status.window -and $Status.window.open -eq $false -and $policy.schedule.enabled -and $policy.schedule.start -match '^\d\d:\d\d$') {
-        $start=Get-MonitorLocalTime ($Now.ToString('yyyy-MM-dd')+'T'+$policy.schedule.start+':00+07:00')
-        if($start -and $start -le $Now){$start=$start.AddDays(1)}
-        $start
+    $nextWindow=$null
+    if ($Status.window -and $Status.window.open -eq $false -and $policy.schedule.enabled -and $policy.schedule.start -match '^\d\d:\d\d$') {
+        $nextWindow=Get-MonitorNextDayReset $Now $policy.schedule
+    } elseif ($blocker -in @('VIDEO_TARGET_REACHED','CANDIDATE_BUDGET_EXHAUSTED','AI_BUDGET_EXHAUSTED','DISCOVERY_EXHAUSTED','AI_PROVIDER_RETRY_LIMIT') -or
+        ($blocker -eq 'AI_PROVIDER_QUOTA_EXHAUSTED' -and !$retry) -or
+        ($offlineConstraints -contains 'AI_PROVIDER_RETRY_LIMIT') -or
+        ($offlineConstraints -contains 'CANDIDATE_BUDGET_EXHAUSTED')) {
+        $nextWindow=Get-MonitorNextDayReset $Now $policy.schedule
     }
+
+    $funnel=Get-MonitorDayFunnel $Root $day $batch $Now
     $events=@(foreach($e in @($batch.stageEvents | Select-Object -Last 8)) {
         $index=Get-MonitorStageIndex $e.stage
         $label=if($index -ge 0){$script:monitorPhases[$index]}else{Get-MonitorText $e.stage}
-        [pscustomobject]@{at=$e.at;label=$label;status=$e.status}
+        [pscustomobject]@{at=$e.at;label=$label;status=$e.status;rawCode=$e.stage;reason=$null}
     })
     if ($day) {
+        $candById=@{}
+        foreach($c in $funnel.candidates) { if ($c.sourceId -and !$candById.ContainsKey($c.sourceId)) { $candById[$c.sourceId]=$c } }
         $events+=@(foreach($r in @($day.reservations | Where-Object {$_.finishedAt -and $_.candidateKey} | Select-Object -Last 8)) {
-            [pscustomobject]@{at=$r.finishedAt;label="Ứng viên $($r.candidateKey)";status=$r.status}
+            $info=$candById[$r.candidateKey]
+            $lbl=if($info -and $info.handle){"$($info.handle) ($($r.candidateKey))"}else{"Ứng viên $($r.candidateKey)"}
+            [pscustomobject]@{at=$r.finishedAt;label=$lbl;status=$r.status;rawCode=$(if($info){$info.rawCode}else{$r.error});reason=$(if($info){$info.reason}else{$null})}
         })
     }
+    $lastSessionAt=if($batch.completedAt){$batch.completedAt}elseif($batch.updatedAt){$batch.updatedAt}else{$day.updatedAt}
     @{
-        now=$Now; status=$Status; policy=$policy; online=[bool]$Status; started=$Started
-        topic=$topic; day=$dayKey; usage=$usage; inventory=$inventory; ledger=(Get-MonitorLedger $Root $dayKey $policy.schedule)
-        resource=(Get-MonitorResources $Root $Now); blocker=$blocker; retry=$retry; nextWindow=$nextWindow
-        stageStart=$stageStart; batchStart=$batch.startedAt; sourceStart=$reservation.createdAt; sourceId=$sourceId; title=$title
+        now=$Now; status=$Status; policy=$policy; online=$online; started=$Started
+        topic=$topic; day=$dayKey; usage=$usage; inventory=$inventory; inventorySummary=$null
+        ledger=$ledger; aiAvailability=$aiAvail; resource=(Get-MonitorResources $Root $Now)
+        blocker=$blocker; historicalError=$historicalError; offlineConstraints=$offlineConstraints
+        retry=$retry; nextWindow=$nextWindow; lastSessionAt=$lastSessionAt
+        batch=$batch; latestBatchId=$batch.id; latestBatchStatus=$batch.status; latestBatchStage=$batch.stage
+        stageStart=$stageStart; batchStart=$batch.startedAt; sourceStart=$reservation.createdAt
+        sourceId=$sourceId; handle=$handle; title=$title
         continuing=[bool]($Status.active -and $batch.dispatch.recovery.continuation)
         stages=@(Get-MonitorStages $Status $batch $row $discovery $inInventory)
-        frames=$frames; audio=$audio; events=@($events | Sort-Object {$_.at} | Select-Object -Last 8)
+        frames=$frames; audio=$audio; funnel=$funnel
+        events=@($events | Sort-Object {$_.at} | Select-Object -Last 10)
         logDirectory=$State.logDirectory
+        simulated=$false
     }
 }
+
 function Format-MonitorCount($Value) {
     if ($null -eq $Value) { '—' } else { [string]$Value }
 }
+
+function Format-MonitorBarSpans($Done,$Total,[int]$Width=16,[string]$FillColor='Green') {
+    if ($null -eq $Done -or $null -eq $Total -or $Total -le 0 -or $Done -lt 0) {
+        return @(
+            @{text=('░' * $Width);color='DarkGray'},
+            @{text=' —';color='DarkGray'}
+        )
+    }
+    $ratio=[math]::Min(1.0,([double]$Done/$Total))
+    $full=[int][math]::Floor($Width*$ratio)
+    if ($Done -gt 0 -and $full -eq 0) { $full=1 }
+    $empty=$Width-$full
+    @(
+        @{text=('█' * $full);color=$FillColor},
+        @{text=('░' * $empty);color='DarkGray'},
+        @{text=" $Done/$Total";color='White'}
+    )
+}
+
 function Format-MonitorBar($Done,$Total,[int]$Width=16) {
-    if ($null -eq $Done -or $null -eq $Total -or $Total -le 0 -or $Done -lt 0) { return "[ $('-' * $Width) ] —" }
-    $full=[math]::Floor($Width*[math]::Min(1.0,([double]$Done/$Total)))
-    "[ $('=' * $full)$('-' * ($Width-$full)) ] $Done/$Total"
+    if ($null -eq $Done -or $null -eq $Total -or $Total -le 0 -or $Done -lt 0) { return ('░' * $Width)+' —' }
+    $full=[int][math]::Floor($Width*[math]::Min(1.0,([double]$Done/$Total)))
+    if ($Done -gt 0 -and $full -eq 0) { $full=1 }
+    ('█' * $full)+('░' * ($Width-$full))+" $Done/$Total"
 }
+
 function New-MonitorLine([string]$Text,[string]$Color='Gray') {
-    [pscustomobject]@{text=$Text;color=$Color}
+    [pscustomobject]@{text=$Text;color=$Color;spans=@(@{text=$Text;color=$Color;bg=$null})}
 }
-function Get-MonitorFrame($View,[int]$FrameNumber) {
-    $state=if(!$View.online -and $View.started){'MẤT KẾT NỐI'}elseif(!$View.online){'ĐÃ DỪNG'}
-        elseif($View.policy.mode -eq 'BLOCKED'){'BỊ CHẶN'}elseif($View.status.active){'ĐANG CHẠY'}
-        elseif($View.blocker -in @('INVENTORY_FULL','RESOURCE_BLOCKED','ACCESS_OR_REPEATED_SYSTEM_FAILURE')){'BỊ CHẶN'}
-        elseif($View.policy.mode -eq 'DISABLED'){'ĐÃ DỪNG'}else{'ĐANG CHỜ'}
-    New-MonitorLine 'PRODUCTION  •  BẢNG ĐIỀU KHIỂN' Cyan
-    New-MonitorLine 'I  Kho video    R  Báo cáo    L  Nhật ký    Q  Thoát Monitor'
-    New-MonitorLine ''
-    New-MonitorLine ("$state  |  VN $(Format-MonitorTime $View.now)  |  Uptime $(Format-MonitorElapsed $View.started $View.now)") $(if($state -eq 'BỊ CHẶN'){'Red'}elseif($View.status.active){'Green'}else{'Yellow'})
-    New-MonitorLine ("Ngày $($View.day)  |  Cập nhật $(Format-MonitorTime $View.updated)  |  Chủ đề $(Get-MonitorText $View.topic 70)")
-    New-MonitorLine ("Video hôm nay  $(Format-MonitorBar $View.usage.newVideos $View.policy.dailyVideoLimit)    Kho  $(Format-MonitorBar $View.inventory $View.policy.maxPendingVideos)")
-    $cost=if($null -ne $View.ledger.cost){'{0:F6} USD' -f $View.ledger.cost}else{'—'}
-    $requests=if($null -ne $View.ledger.requests){$View.ledger.requests}else{$View.usage.aiRequests}
-    New-MonitorLine ("Ứng viên $(Format-MonitorCount $View.usage.attempts)/$(Format-MonitorCount $View.policy.dailyAttemptLimit)  |  AI $(Format-MonitorCount $requests)/$(Format-MonitorCount $View.policy.dailyAiRequestLimit)  |  Token $(Format-MonitorCount $View.ledger.tokens)  |  $cost")
-    $res=$View.resource
-    New-MonitorLine ('RAM {0} MiB | Commit còn {1} MiB | Đĩa {2} GiB | Mẫu {3}' -f
-        (Format-MonitorCount $res.ram),$(if($null -ne $res.commit){'{0:F0}' -f $res.commit}else{'—'}),
-        $(if($null -ne $res.disk){'{0:F1}' -f $res.disk}else{'—'}),(Format-MonitorTime $res.at))
-    if ($View.blocker) {
-        $description=$script:monitorBlockers[$View.blocker]
-        if (!$description) { $description='Cần xem báo cáo để xác định lý do.' }
-        New-MonitorLine "$description  [$(Get-MonitorText $View.blocker 80)]" Yellow
-    }
-    if ($View.retry) { New-MonitorLine ("Mốc kiểm tra đã lưu  $(Format-MonitorTime $View.retry)") Yellow }
-    if ($View.continuing) { New-MonitorLine 'Đang tiếp tục từ bộ dữ liệu đã thu thập.' Cyan }
-    if ($View.nextWindow) { New-MonitorLine ("Cửa sổ tiếp theo  $(Format-MonitorTime $View.nextWindow)") Yellow }
-    New-MonitorLine ''
-    $candidateLabel=if($View.status.active){'ỨNG VIÊN'}else{'ỨNG VIÊN GẦN NHẤT'}
-    $sourceElapsed=if($View.sourceStart){"  $(Format-MonitorElapsed $View.sourceStart $View.now)"}
-    New-MonitorLine ("$candidateLabel  $(Format-MonitorCount $View.sourceId)$sourceElapsed  $(Get-MonitorText $View.title 70)") Cyan
-    $marker=@{DONE='XONG';WAIT='CHỜ';FAIL='LỖI';SKIP='BỎ QUA';ACTIVE='ĐANG CHẠY'}
-    $color=@{DONE='Green';WAIT='DarkGray';FAIL='Red';SKIP='DarkGray';ACTIVE='Cyan'}
-    for($i=0;$i -lt $View.stages.Count;$i++) {
-        $s=$View.stages[$i];$detail=''
-        if ($s.mark -eq 'ACTIVE') {
-            if ($i -eq 5 -and $View.frames) { $detail="  $(Format-MonitorBar $View.frames.done $View.frames.total 12) frame" }
-            elseif ($i -eq 4 -and $View.audio) { $detail="  $(Format-MonitorBar $View.audio.done $View.audio.total 12) WAV" }
-            else {
-                $spin=@('|','/','-','\')[$FrameNumber%4]
-                $detail=if($View.stageStart){"  $spin $(Format-MonitorElapsed $View.stageStart $View.now)"}
-                    else{"  $spin  Lượt $(Format-MonitorElapsed $View.batchStart $View.now)"}
-            }
+
+function New-MonitorSpanLine($Spans) {
+    $list=@($Spans | Where-Object {$null -ne $_ -and $null -ne $_.text -and $_.text.Length -gt 0})
+    $joined=($list | ForEach-Object {$_.text}) -join ''
+    $primary=if($list.Count){$list[0].color}else{'Gray'}
+    [pscustomobject]@{text=$joined;color=$primary;spans=$list}
+}
+
+function New-MonitorBoxTop([string]$Title,[int]$Width=94,[string]$BorderColor='DarkCyan',[string]$TitleColor='Cyan') {
+    $inner=$Width-2
+    if (!$Title) { return New-MonitorLine ('┌'+('─'*$inner)+'┐') $BorderColor }
+    $head="─ $Title "
+    $fill=[math]::Max(1,$inner-$head.Length)
+    New-MonitorSpanLine @(
+        @{text='┌─ ';color=$BorderColor},
+        @{text=$Title;color=$TitleColor},
+        @{text=' '+('─'*$fill)+'┐';color=$BorderColor}
+    )
+}
+
+function New-MonitorBoxBottom([int]$Width=94,[string]$BorderColor='DarkCyan') {
+    New-MonitorLine ('└'+('─'*($Width-2))+'┘') $BorderColor
+}
+
+function New-MonitorBoxRow($Spans,[int]$Width=94,[string]$BorderColor='DarkCyan') {
+    $maxContent=$Width-4
+    $out=New-Object System.Collections.ArrayList
+    $null=$out.Add(@{text='│ ';color=$BorderColor})
+    $used=0
+    foreach($s in @($Spans)) {
+        if ($null -eq $s -or $null -eq $s.text -or !$s.text.Length) { continue }
+        $rem=$maxContent-$used
+        if ($rem -le 0) { break }
+        $t=[string]$s.text
+        if ($t.Length -gt $rem) {
+            $t=if($rem -gt 1){$t.Substring(0,$rem-1)+'…'}else{'…'}
         }
-        New-MonitorLine ('{0}. {1,-28} {2}{3}' -f ($i+1),$s.name,$marker[$s.mark],$detail) $color[$s.mark]
+        $null=$out.Add(@{text=$t;color=$(if($s.color){$s.color}else{'Gray'});bg=$s.bg})
+        $used += $t.Length
     }
-    New-MonitorLine ''
-    New-MonitorLine 'HOẠT ĐỘNG GẦN ĐÂY' Cyan
-    foreach($e in @($View.events | Select-Object -Last 6)) {
-        $label=switch($e.status){'RUNNING'{'Đang chạy'} 'QUEUED'{'Chờ'} 'COMPLETED'{'Xong'} 'FAILED'{'Lỗi'} 'BLOCKED'{'Bị chặn'} 'WAITING_HUMAN'{'Chờ duyệt'} 'CANCELLED'{'Đã hủy'} default{'Đã ghi nhận'}}
-        New-MonitorLine ("$(Format-MonitorTime $e.at)  $label  $(Get-MonitorText $e.label 70)") $(if($e.status -in @('FAILED','BLOCKED')){'Yellow'}elseif($e.status -eq 'COMPLETED'){'Green'}else{'Gray'})
+    $pad=$maxContent-$used
+    if ($pad -gt 0) { $null=$out.Add(@{text=(' '*$pad);color='Gray'}) }
+    $null=$out.Add(@{text=' │';color=$BorderColor})
+    New-MonitorSpanLine $out
+}
+
+function New-MonitorBoxWrapped([string]$Prefix,[string]$Text,[int]$Width=94,[string]$PrefixColor='DarkGray',[string]$TextColor='Gray',[string]$BorderColor='DarkCyan') {
+    $maxContent=$Width-4
+    $avail=[math]::Max(16,$maxContent-$Prefix.Length)
+    $clean=Get-MonitorText $Text 400
+    if (!$clean) { return New-MonitorBoxRow @(@{text=$Prefix;color=$PrefixColor},@{text='—';color='DarkGray'}) $Width $BorderColor }
+    $words=$clean -split ' '
+    $lines=@(); $cur=''
+    foreach($w in $words) {
+        if ($w.Length -gt $avail) {
+            if ($cur) { $lines += $cur; $cur='' }
+            for($pos=0; $pos -lt $w.Length; $pos += $avail) {
+                $chunk=$w.Substring($pos,[math]::Min($avail,$w.Length-$pos))
+                if ($pos+$avail -lt $w.Length) { $lines += $chunk } else { $cur=$chunk }
+            }
+        } elseif (!$cur) { $cur=$w }
+        elseif (($cur.Length+1+$w.Length) -le $avail) { $cur="$cur $w" }
+        else { $lines += $cur; $cur=$w }
     }
+    if ($cur) { $lines += $cur }
+    $indent=' ' * $Prefix.Length
+    $result=@()
+    for($i=0;$i -lt $lines.Count;$i++) {
+        $p=if($i -eq 0){$Prefix}else{$indent}
+        $result += New-MonitorBoxRow @(@{text=$p;color=$PrefixColor},@{text=$lines[$i];color=$TextColor}) $Width $BorderColor
+    }
+    $result
+}
+
+function Get-MonitorStateBadge($View) {
+    if (!$View.online -and $View.started) {
+        return @{label='MẤT KẾT NỐI';pill=' ! MẤT KẾT NỐI BACKEND ';fg='White';bg='DarkRed';border='Red';tone='Red'}
+    }
+    if (!$View.online) {
+        return @{label='BACKEND ĐÃ TẮT';pill=' ○ BACKEND ĐÃ TẮT ';fg='Black';bg='DarkGray';border='DarkGray';tone='Yellow'}
+    }
+    if ($View.policy.mode -eq 'BLOCKED') {
+        return @{label='BỊ CHẶN';pill=' ! HỆ THỐNG BỊ CHẶN ';fg='White';bg='DarkRed';border='Red';tone='Red'}
+    }
+    if ($View.status.active) {
+        return @{label='ĐANG SẢN XUẤT';pill=' ● ĐANG SẢN XUẤT ';fg='Black';bg='Green';border='DarkCyan';tone='Green'}
+    }
+    if ($View.blocker -eq 'INVENTORY_FULL') {
+        return @{label='KHO ĐÃ ĐẦY';pill=' ■ KHO VIDEO ĐÃ ĐẦY ';fg='Black';bg='Yellow';border='DarkYellow';tone='Yellow'}
+    }
+    if ($View.blocker -eq 'VIDEO_TARGET_REACHED') {
+        return @{label='ĐẠT MỤC TIÊU';pill=' ✓ ĐẠT MỤC TIÊU NGÀY ';fg='Black';bg='Cyan';border='DarkCyan';tone='Cyan'}
+    }
+    if ($View.blocker -in @('AI_PROVIDER_COOLDOWN','AI_PROVIDER_RETRY_LIMIT','AI_PROVIDER_QUOTA_EXHAUSTED','TTS_RESOURCE_WAIT','DISCOVERY_RECOVERY_COOLDOWN','SOURCE_COOLDOWN')) {
+        return @{label='TẠM CHỜ';pill=' ⏳ TẠM CHỜ TỰ ĐỘNG ';fg='Black';bg='Yellow';border='DarkYellow';tone='Yellow'}
+    }
+    if ($View.blocker -in @('CANDIDATE_BUDGET_EXHAUSTED','AI_BUDGET_EXHAUSTED','DISCOVERY_EXHAUSTED')) {
+        return @{label='HẾT NGÂN SÁCH NGÀY';pill=' ■ HẾT NGÂN SÁCH NGÀY ';fg='Black';bg='Yellow';border='DarkYellow';tone='Yellow'}
+    }
+    if ($View.blocker -in @('RESOURCE_BLOCKED','ACCESS_OR_REPEATED_SYSTEM_FAILURE','TTS_RESOURCE_BLOCKED')) {
+        return @{label='BỊ CHẶN';pill=' ! BỊ CHẶN ';fg='White';bg='DarkRed';border='Red';tone='Red'}
+    }
+    if ($View.policy.mode -eq 'DISABLED') {
+        return @{label='ĐÃ TẮT TỰ ĐỘNG';pill=' ○ ĐÃ TẮT TỰ ĐỘNG ';fg='Black';bg='DarkGray';border='DarkGray';tone='Yellow'}
+    }
+    return @{label='ĐANG CHỜ';pill=' ◐ ĐANG CHỜ LƯỢT MỚI ';fg='Black';bg='DarkCyan';border='DarkCyan';tone='Cyan'}
+}
+
+function Get-MonitorFrame($View,[int]$FrameNumber,[int]$BoxWidth=98) {
+    $w=[math]::Max(76,[math]::Min($BoxWidth,112))
+    $badge=Get-MonitorStateBadge $View
+    $lines=New-Object System.Collections.ArrayList
+    $add={param($item) foreach($x in @($item)){ if($null -ne $x){$null=$lines.Add($x)} } }
+
+    # ── HEADER BAR ──
+    $hdrSpans=@(
+        @{text=' TIKTOK AUTOMATION ';color='Black';bg='Cyan'},
+        @{text='  BẢNG ĐIỀU KHIỂN SẢN XUẤT   ';color='White'},
+        @{text=$badge.pill;color=$badge.fg;bg=$badge.bg}
+    )
+    if ($View.simulated) {
+        $hdrSpans += @{text='  ';color='Gray'}
+        $hdrSpans += @{text=' DỮ LIỆU MÔ PHỎNG ';color='White';bg='DarkMagenta'}
+    }
+    & $add (New-MonitorSpanLine $hdrSpans)
+    & $add (New-MonitorSpanLine @(
+        @{text=' [I]';color='Cyan'},@{text=' Kho video   ';color='Gray'},
+        @{text='[R]';color='Cyan'},@{text=' Báo cáo & mã lỗi   ';color='Gray'},
+        @{text='[L]';color='Cyan'},@{text=' Nhật ký   ';color='Gray'},
+        @{text='[Q]';color='Cyan'},@{text=' Thoát   ';color='Gray'},
+        @{text="│ VN $(Format-MonitorTime $View.now)";color='DarkGray'}
+    ))
+
+    # ── PANEL 1: TRẠNG THÁI HIỆN TẠI & VIỆC CẦN LÀM ──
+    & $add (New-MonitorBoxTop 'TRẠNG THÁI HIỆN TẠI' $w $badge.border 'Cyan')
+    $modeLabel=switch($View.policy.mode){'ENABLED'{'Bật tự động'} 'DRAINING'{'Đang hoàn tất để dừng'} 'BLOCKED'{'Bị chặn'} default{'Đang tắt'}}
+    $uptime=if($View.online){Format-MonitorElapsed $View.started $View.now}else{'—'}
+    & $add (New-MonitorBoxRow @(
+        @{text='Ngày: ';color='DarkGray'},@{text="$($View.day)  ·  ";color='White'},
+        @{text='Chủ đề: ';color='DarkGray'},@{text="$(Get-MonitorText $View.topic 28)  ·  ";color='White'},
+        @{text='Chính sách: ';color='DarkGray'},@{text=$modeLabel;color=$(if($View.policy.mode -eq 'ENABLED'){'Green'}else{'Yellow'})},
+        @{text='  ·  Uptime: ';color='DarkGray'},@{text=$uptime;color='Gray'}
+    ) $w $badge.border)
+
+    if (!$View.online -and !$View.started) {
+        # Backend OFF — clearly separate inactivity reason from historical data!
+        $why=if($View.policy.mode -eq 'ENABLED'){
+            'Backend đã dừng nhưng chính sách vẫn ở trạng thái bật — checkpoint phiên trước được bảo toàn an toàn.'
+        }else{
+            'Backend chưa khởi chạy (dịch vụ sản xuất đang tắt). Không có tiến trình thu thập, AI hay render nào đang chạy.'
+        }
+        & $add (New-MonitorBoxWrapped 'Lý do dừng:     ' $why $w 'DarkGray' 'Yellow' $badge.border)
+        $condParts=@()
+        if ($View.offlineConstraints -contains 'INVENTORY_FULL') {
+            $condParts += "Kho đang đầy ($($View.inventory)/$($View.policy.maxPendingVideos)) — cần xuất/lưu trữ hoặc loại bớt video."
+        }
+        if ($View.offlineConstraints -contains 'AI_PROVIDER_RETRY_LIMIT') {
+            $condParts += 'Nhà cung cấp AI đã chạm giới hạn thử lại trong ngày (tự mở lại khi sang ngày sản xuất mới).'
+        } elseif ($View.offlineConstraints -contains 'AI_PROVIDER_COOLDOWN') {
+            $condParts += "Nhà cung cấp AI đang tạm chờ đến $(Format-MonitorTime $View.retry)."
+        } elseif ($View.offlineConstraints -contains 'AI_PROVIDER_QUOTA_EXHAUSTED') {
+            $condParts += 'Tài khoản nhà cung cấp AI đã báo hết hạn mức.'
+        }
+        if ($View.offlineConstraints -contains 'CANDIDATE_BUDGET_EXHAUSTED') {
+            $condParts += "Đã hết lượt ứng viên hôm nay ($($View.usage.attempts)/$($View.policy.dailyAttemptLimit))."
+        }
+        if ($View.offlineConstraints -contains 'VIDEO_TARGET_REACHED') {
+            $condParts += "Đã đủ mục tiêu hôm nay ($($View.usage.newVideos)/$($View.policy.dailyVideoLimit) video)."
+        }
+        $condText=if($condParts.Count){
+            ($condParts -join ' ') + $(if($View.nextWindow){" Mốc mở lại sớm nhất: $(Format-MonitorTime $View.nextWindow)."}else{''})
+        }else{
+            'Không có điều kiện chặn. Có thể khởi chạy dịch vụ Daily bất cứ lúc nào (hoặc nhấn [I] để xem kho video offline).'
+        }
+        & $add (New-MonitorBoxWrapped 'Điều kiện tiếp: ' $condText $w 'DarkGray' 'White' $badge.border)
+    } elseif ($View.status.active) {
+        $activeHint=if($View.continuing){'Đang chạy tiếp từ bộ dữ liệu đã thu thập trước đó (không thu thập lại).'
+        }else{'Hệ thống đang tự động xử lý bài viết theo tuần tự (1 tiến trình nặng tại một thời điểm).'}
+        & $add (New-MonitorBoxWrapped 'Hoạt động:      ' $activeHint $w 'DarkGray' 'Green' $badge.border)
+    } else {
+        $reasonText=if($View.blocker){Get-MonitorBlockerText $View.blocker}elseif($View.policy.mode -eq 'DISABLED'){'Tự động hóa đang tắt theo yêu cầu người dùng.'}else{'Hệ thống đang chờ lượt sản xuất kế tiếp.'}
+        & $add (New-MonitorBoxWrapped 'Tình trạng:     ' $reasonText $w 'DarkGray' $badge.tone $badge.border)
+        $condPieces=@()
+        if ($View.blocker -eq 'INVENTORY_FULL' -and $View.policy.maxPendingVideos -gt 0) {
+            $condPieces += "Cần giải phóng ít nhất 1 chỗ trống (kho dưới $($View.policy.maxPendingVideos)/$($View.policy.maxPendingVideos)) để tự động tiếp tục"
+        }
+        if ($View.retry) { $condPieces += "Tự kiểm tra lại lúc $(Format-MonitorTime $View.retry)" }
+        if ($View.nextWindow) { $condPieces += "Cửa sổ/ngày mới mở lúc $(Format-MonitorTime $View.nextWindow)" }
+        if ($View.funnel.savedContinuations -gt 0) {
+            $expStr=if($View.funnel.savedContinuationExpiry){" (còn hạn đến $(Format-MonitorShortTime $View.funnel.savedContinuationExpiry))"}else{''}
+            $condPieces += "$($View.funnel.savedContinuations) bộ dữ liệu đã thu thập sẵn sàng chạy tiếp$expStr"
+        }
+        if ($condPieces.Count) {
+            & $add (New-MonitorBoxWrapped 'Điều kiện tiếp: ' ($condPieces -join ' · ') $w 'DarkGray' 'Cyan' $badge.border)
+        }
+        $actionText=if($View.blocker){Get-MonitorActionText $View.blocker}else{'Nhấn [I] xem kho video hoặc [R] xem báo cáo chi tiết.'}
+        & $add (New-MonitorBoxWrapped 'Cần làm gì:     ' $actionText $w 'DarkGray' 'White' $badge.border)
+    }
+    & $add (New-MonitorBoxBottom $w $badge.border)
+
+    # ── PANEL 2: MỤC TIÊU, KHO, NGÂN SÁCH, TÀI NGUYÊN & PHỄU ──
+    $boxTitle=if($View.online){'TIẾN ĐỘ HÔM NAY, KHO VIDEO, TÀI NGUYÊN & PHỄU'}else{"SỐ LIỆU ĐÃ LƯU NGÀY $($View.day) & TÀI NGUYÊN MÁY"}
+    & $add (New-MonitorBoxTop $boxTitle $w 'DarkCyan' 'Cyan')
+    $vFill=if($View.usage.newVideos -ge $View.policy.dailyVideoLimit -and $View.policy.dailyVideoLimit -gt 0){'Cyan'}else{'Green'}
+    $invFill=if($null -ne $View.inventory -and $View.policy.maxPendingVideos -gt 0 -and $View.inventory -ge $View.policy.maxPendingVideos){'Red'}elseif($null -ne $View.inventory -and $View.policy.maxPendingVideos -gt 0 -and $View.inventory -ge [math]::Ceiling($View.policy.maxPendingVideos*0.8)){'Yellow'}else{'Cyan'}
+    $invFree=if($null -ne $View.inventory -and $View.policy.maxPendingVideos -gt 0){[math]::Max(0,$View.policy.maxPendingVideos-$View.inventory)}else{$null}
+    $barRow=@(@{text='Video hôm nay:  ';color='DarkGray'}) + (Format-MonitorBarSpans $View.usage.newVideos $View.policy.dailyVideoLimit 16 $vFill) +
+        @(@{text='     Kho video: ';color='DarkGray'}) + (Format-MonitorBarSpans $View.inventory $View.policy.maxPendingVideos 16 $invFill) +
+        $(if($null -ne $invFree){@(@{text=" (còn $invFree chỗ)";color=$(if($invFree -eq 0){'Red'}else{'DarkGray'})})}else{@()})
+    & $add (New-MonitorBoxRow $barRow $w 'DarkCyan')
+
+    $reqs=if($null -ne $View.ledger.requests){$View.ledger.requests}else{$View.usage.aiRequests}
+    $costText=if($null -ne $View.ledger.cost){'{0:F5} USD' -f $View.ledger.cost}else{'—'}
+    $attColor=if($null -ne $View.usage.attempts -and $View.policy.dailyAttemptLimit -gt 0 -and $View.usage.attempts -ge $View.policy.dailyAttemptLimit){'Yellow'}else{'White'}
+    $aiColor=if($null -ne $reqs -and $View.policy.dailyAiRequestLimit -gt 0 -and $reqs -ge $View.policy.dailyAiRequestLimit){'Yellow'}else{'White'}
+    & $add (New-MonitorBoxRow @(
+        @{text='Ngân sách ngày: ';color='DarkGray'},
+        @{text='Ứng viên ';color='Gray'},@{text="$(Format-MonitorCount $View.usage.attempts)/$(Format-MonitorCount $View.policy.dailyAttemptLimit)";color=$attColor},
+        @{text='  ·  Tìm nguồn ';color='Gray'},@{text="$(Format-MonitorCount $View.usage.discoveryAttempts)/$(Format-MonitorCount $(if($View.usage.discoveryLimit){$View.usage.discoveryLimit}else{6}))";color='White'},
+        @{text='  ·  AI ';color='Gray'},@{text="$(Format-MonitorCount $reqs)/$(Format-MonitorCount $View.policy.dailyAiRequestLimit)";color=$aiColor},
+        @{text='  ·  Token ';color='Gray'},@{text=(Format-MonitorCount $View.ledger.tokens);color='White'},
+        @{text='  ·  ';color='Gray'},@{text=$costText;color='White'}
+    ) $w 'DarkCyan')
+
+    $res=$View.resource
+    $ramVal=if($null -ne $res.ram){'{0:F0} MiB' -f $res.ram}else{'—'}
+    $ramColor=if($null -ne $res.ram -and $res.ram -lt 384){'Red'}elseif($null -ne $res.ram -and $res.ram -lt 1024){'Yellow'}else{'Green'}
+    $comVal=if($null -ne $res.commit){'{0:F0} MiB' -f $res.commit}else{'—'}
+    $diskVal=if($null -ne $res.disk){'{0:F1} GiB' -f $res.disk}else{'—'}
+    $diskColor=if($null -ne $res.disk -and $res.disk -lt 5){'Red'}elseif($null -ne $res.disk -and $res.disk -lt 15){'Yellow'}else{'Green'}
+    $resClock=if($res.at){(Get-MonitorLocalTime $res.at).ToString('HH:mm:ss')}else{'—'}
+    & $add (New-MonitorBoxRow @(
+        @{text='Tài nguyên máy: ';color='DarkGray'},
+        @{text='RAM trống ';color='Gray'},@{text=$ramVal;color=$ramColor},
+        @{text='  ·  Commit còn ';color='Gray'},@{text=$comVal;color='White'},
+        @{text='  ·  Đĩa trống ';color='Gray'},@{text=$diskVal;color=$diskColor},
+        @{text="  ($resClock)";color='DarkGray'}
+    ) $w 'DarkCyan')
+
+    # Full 7-step production funnel on its own clean sub-line so 'Nhập kho' never clips!
+    $f=$View.funnel
+    if ($f) {
+        & $add (New-MonitorBoxRow @(@{text=('─'*($w-4));color='DarkGray'}) $w 'DarkCyan')
+        $fSpans=@(
+            @{text='Phễu: ';color='Cyan'},
+            @{text='Tìm thấy ';color='Gray'},@{text="$($f.discovered)";color='White'},
+            @{text=' → Thu thập ';color='DarkGray'},@{text="$($f.collected)";color='White'},
+            @{text=' → Đánh giá ';color='DarkGray'},@{text="$($f.evaluated)";color='White'},
+            @{text=' → Loại bỏ ';color='DarkGray'},@{text="$($f.rejected)";color=$(if($f.rejected -gt 0){'Yellow'}else{'White'})},
+            @{text=' → TTS ';color='DarkGray'},@{text="$($f.tts)";color='White'},
+            @{text=' → Render ';color='DarkGray'},@{text="$($f.rendered)";color='White'},
+            @{text=' → Nhập kho ';color='DarkGray'},@{text="$($f.stored)";color=$(if($f.stored -gt 0){'Green'}else{'White'})}
+        )
+        & $add (New-MonitorBoxRow $fSpans $w 'DarkCyan')
+        if ($f.waitingReview -gt 0) {
+            & $add (New-MonitorBoxRow @(
+                @{text='      └─ ';color='DarkGray'},
+                @{text="Đang chờ duyệt thủ công: $($f.waitingReview) ứng viên ";color='Yellow'},
+                @{text='(nhấn [R] để xem chi tiết)';color='DarkGray'}
+            ) $w 'DarkCyan')
+        }
+    }
+    & $add (New-MonitorBoxBottom $w 'DarkCyan')
+
+    # ── PANEL 3: CÔNG VIỆC ĐANG CHẠY (khi online & active) HOẶC PHIÊN GẦN NHẤT (LỊCH SỬ) ──
+    if ($View.online -and $View.status.active) {
+        & $add (New-MonitorBoxTop 'BÀI VIẾT ĐANG XỬ LÝ' $w 'Green' 'Green')
+        $candHead=if($View.handle){"$($View.handle) ($($View.sourceId))"}elseif($View.sourceId){$View.sourceId}else{'Đang tìm bài viết phù hợp…'}
+        $elapsed=if($View.sourceStart){Format-MonitorElapsed $View.sourceStart $View.now}elseif($View.stageStart){Format-MonitorElapsed $View.stageStart $View.now}else{Format-MonitorElapsed $View.batchStart $View.now}
+        & $add (New-MonitorBoxRow @(
+            @{text='Ứng viên:       ';color='DarkGray'},@{text=$candHead;color='Cyan'},
+            @{text='    Đã chạy: ';color='DarkGray'},@{text=$elapsed;color='White'}
+        ) $w 'Green')
+        if ($View.title) {
+            & $add (New-MonitorBoxWrapped 'Nội dung:       ' (Get-MonitorPostSnippet $View.title 160) $w 'DarkGray' 'White' 'Green')
+        }
+        # Current active stage & real progress (never fake % or ETA!)
+        $activeIdx=-1
+        for($i=0;$i -lt $View.stages.Count;$i++){ if($View.stages[$i].mark -eq 'ACTIVE'){ $activeIdx=$i; break } }
+        if ($activeIdx -ge 0) {
+            $activeStage=$View.stages[$activeIdx]
+            $spin=@('|','/','-','\')[$FrameNumber%4]
+            $progSpans=@(
+                @{text='Công đoạn:      ';color='DarkGray'},
+                @{text="$($activeIdx+1)/$($View.stages.Count) $($activeStage.name)  ";color='Cyan'}
+            )
+            if ($activeIdx -eq 5 -and $View.frames) {
+                $progSpans += (Format-MonitorBarSpans $View.frames.done $View.frames.total 14 'Cyan')
+                $progSpans += @{text=' frame';color='Gray'}
+            } elseif ($activeIdx -eq 4 -and $View.audio) {
+                $progSpans += (Format-MonitorBarSpans $View.audio.done $View.audio.total 14 'Green')
+                $progSpans += @{text=' WAV';color='Gray'}
+            } else {
+                $stageEl=if($View.stageStart){Format-MonitorElapsed $View.stageStart $View.now}else{Format-MonitorElapsed $View.batchStart $View.now}
+                $progSpans += @{text="$spin đang xử lý ($stageEl)";color='Yellow'}
+            }
+            & $add (New-MonitorBoxRow $progSpans $w 'Green')
+        }
+        # Compact 2-column 8-step checklist (Consolas-safe Unicode glyphs!)
+        $sym=@{DONE='✓';ACTIVE='►';FAIL='✕';SKIP='·';WAIT='○'}
+        $lbl=@{DONE='Xong';ACTIVE='Đang chạy';FAIL='Lỗi';SKIP='Bỏ qua';WAIT='Chờ'}
+        $col=@{DONE='Green';ACTIVE='Cyan';FAIL='Red';SKIP='DarkGray';WAIT='DarkGray'}
+        $half=4
+        for($i=0;$i -lt $half;$i++) {
+            $l=$View.stages[$i]; $r=$View.stages[$i+$half]
+            $lText=('{0} {1}. {2,-14} {3,-11}' -f $sym[$l.mark],($i+1),$l.short,$lbl[$l.mark])
+            $rText=('{0} {1}. {2,-14} {3,-11}' -f $sym[$r.mark],($i+$half+1),$r.short,$lbl[$r.mark])
+            & $add (New-MonitorBoxRow @(
+                @{text=$lText;color=$col[$l.mark]},
+                @{text='    ';color='DarkGray'},
+                @{text=$rText;color=$col[$r.mark]}
+            ) $w 'Green')
+        }
+        & $add (New-MonitorBoxBottom $w 'Green')
+    } else {
+        # Historical last-session panel — explicitly labelled as history!
+        $histTitle=if(!$View.online -and !$View.started){'PHIÊN GẦN NHẤT (LỊCH SỬ — KHÔNG PHẢI LỖI ĐANG CHẠY)'}else{'KẾT QUẢ LƯỢT GẦN NHẤT'}
+        $histBorder=if(!$View.online -and !$View.started){'DarkGray'}else{'DarkCyan'}
+        & $add (New-MonitorBoxTop $histTitle $w $histBorder 'Gray')
+        if ($View.latestBatchId) {
+            $bStatusVi=switch($View.latestBatchStatus){'COMPLETED'{'Hoàn thành'} 'PARTIAL'{'Hoàn thành một phần'} 'BLOCKED'{'Đã tạm dừng (bị chặn)'} 'FAILED'{'Chưa tạo được video'} 'CANCELLED'{'Đã hủy'} default{'Đã ghi nhận'}}
+            $bTime=Format-MonitorTime $View.lastSessionAt
+            & $add (New-MonitorBoxRow @(
+                @{text='Thời điểm:      ';color='DarkGray'},@{text="$bTime  ·  ";color='Gray'},
+                @{text='Kết quả phiên trước: ';color='DarkGray'},@{text=$bStatusVi;color=$(if($View.latestBatchStatus -eq 'COMPLETED'){'Green'}else{'Yellow'})}
+            ) $w $histBorder)
+            if ($View.historicalError) {
+                & $add (New-MonitorBoxWrapped 'Sự cố phiên cũ: ' (Get-MonitorBlockerText $View.historicalError) $w 'DarkGray' 'Gray' $histBorder)
+            }
+        } else {
+            & $add (New-MonitorBoxRow @(@{text='Chưa có dữ liệu phiên sản xuất nào được lưu.';color='DarkGray'}) $w $histBorder)
+        }
+        & $add (New-MonitorBoxBottom $w $histBorder)
+    }
+
+    # ── PANEL 4: KẾT QUẢ ỨNG VIÊN GẦN ĐÂY (TIẾNG VIỆT DỄ HIỂU — LÝ DO ĐỨNG TRƯỚC ĐỂ KHÔNG BỊ CẮT) ──
+    $candTitle=if($View.online -and $View.status.active){'ỨNG VIÊN VỪA XỬ LÝ'}else{'ỨNG VIÊN GẦN ĐÂY (LỊCH SỬ)'}
+    $candBorder=if($View.online -and $View.status.active){'DarkCyan'}else{'DarkGray'}
+    & $add (New-MonitorBoxTop $candTitle $w $candBorder 'Cyan')
+    $cands=@($View.funnel.candidates | Select-Object -First 5)
+    if (!$cands.Count) {
+        & $add (New-MonitorBoxRow @(@{text='Chưa có ứng viên nào được xử lý trong ngày này.';color='DarkGray'}) $w $candBorder)
+    } else {
+        foreach($c in $cands) {
+            $icon=if($c.status -eq 'COMPLETED'){'✓'}elseif($c.status -eq 'WAITING_HUMAN'){'?'}elseif($c.status -eq 'PENDING_EDITORIAL'){'○'}else{'✕'}
+            $icColor=if($c.status -eq 'COMPLETED'){'Green'}elseif($c.status -eq 'WAITING_HUMAN'){'Yellow'}elseif($c.status -eq 'PENDING_EDITORIAL'){'Cyan'}else{'Red'}
+            $who=if($c.handle){Get-MonitorText $c.handle 18}elseif($c.sourceId){$c.sourceId}else{'Hệ thống'}
+            $snip=if($c.title){Get-MonitorPostSnippet $c.title 24}else{''}
+            $desc=if($snip){"$($c.reason) · `"$snip`""}else{$c.reason}
+            & $add (New-MonitorBoxRow @(
+                @{text="$(Format-MonitorShortTime $c.at) ";color='DarkGray'},
+                @{text="$icon ";color=$icColor},
+                @{text=("{0,-18} " -f $who);color='White'},
+                @{text=$desc;color=$(if($c.status -eq 'COMPLETED'){'Green'}else{'Gray'})}
+            ) $w $candBorder)
+        }
+    }
+    & $add (New-MonitorBoxBottom $w $candBorder)
+    $lines
 }
 
 function Read-MonitorConnection($State,[int]$ExpectedPort,[string]$Route) {
@@ -370,40 +1195,156 @@ function Read-MonitorConnection($State,[int]$ExpectedPort,[string]$Route) {
     } catch {}
 }
 
-function Get-MonitorDetail($View,[string]$Page,$Inventory,[string]$Root) {
-    New-MonitorLine 'PRODUCTION  •  CHI TIẾT' Cyan
-    New-MonitorLine 'I  Kho video    R  Báo cáo    L  Nhật ký    Q  Thoát Monitor'
-    New-MonitorLine ''
+function Get-MonitorDetail($View,[string]$Page,$Inventory,[string]$Root,[int]$BoxWidth=98) {
+    $w=[math]::Max(76,[math]::Min($BoxWidth,112))
+    $lines=New-Object System.Collections.ArrayList
+    $add={param($item) foreach($x in @($item)){ if($null -ne $x){$null=$lines.Add($x)} } }
+    $pageName=switch($Page){'I'{'KHO VIDEO'} 'R'{'BÁO CÁO & MÃ KỸ THUẬT'} 'L'{'NHẬT KÝ CHI TIẾT'} default{'CHI TIẾT'}}
+    & $add (New-MonitorSpanLine @(
+        @{text=' TIKTOK AUTOMATION ';color='Black';bg='Cyan'},
+        @{text="  $pageName   ";color='White'},
+        @{text="VN $(Format-MonitorTime $View.now)";color='DarkGray'}
+    ))
+    & $add (New-MonitorSpanLine @(
+        @{text=' [I]';color=$(if($Page -eq 'I'){'Yellow'}else{'Cyan'})},@{text=' Kho video   ';color='Gray'},
+        @{text='[R]';color=$(if($Page -eq 'R'){'Yellow'}else{'Cyan'})},@{text=' Báo cáo & mã lỗi   ';color='Gray'},
+        @{text='[L]';color=$(if($Page -eq 'L'){'Yellow'}else{'Cyan'})},@{text=' Nhật ký   ';color='Gray'},
+        @{text='[Q]';color='Cyan'},@{text=' Thoát   ';color='DarkGray'},
+        @{text="(nhấn lại [$Page] để về Trang chính)";color='DarkGray'}
+    ))
+
     switch ($Page) {
         'I' {
-            New-MonitorLine 'KHO VIDEO' Cyan
-            if ($null -eq $Inventory) { New-MonitorLine 'Chưa đọc được kho từ backend.' Yellow; break }
-            if (!$Inventory.Count) { New-MonitorLine 'Kho chưa có video.'; break }
-            foreach($v in @($Inventory | Select-Object -First 15)) {
-                $label=if($v.archive){'Đã lưu trữ'}else{switch($v.reviewStatus){'APPROVED'{'Đã duyệt'} 'REJECTED'{'Đã loại'} default{'Chờ duyệt'}}}
-                New-MonitorLine ("$(Get-MonitorText $v.id 64)  v$($v.currentVersion)  $label  $(Get-MonitorText $v.rootSourceId 25)")
+            $invData=if($Inventory -is [hashtable] -and $Inventory.ContainsKey('items')){$Inventory}else{Get-MonitorOfflineInventory $Root $Inventory}
+            $srcTag=if($invData.source -eq 'API'){'API trực tiếp'}else{'Đọc metadata offline từ đĩa (backend đang tắt)'}
+            & $add (New-MonitorBoxTop "KHO VIDEO — $srcTag" $w 'DarkCyan' 'Cyan')
+            $maxCap=if($View.policy.maxPendingVideos){$View.policy.maxPendingVideos}else{10}
+            $free=[math]::Max(0,$maxCap-$invData.waiting)
+            & $add (New-MonitorBoxRow @(
+                @{text='Đang giữ chỗ: ';color='DarkGray'},@{text="$($invData.waiting)/$maxCap ";color=$(if($free -eq 0){'Red'}else{'Cyan'})},
+                @{text="(còn $free chỗ)  ·  Chờ duyệt: ";color='DarkGray'},@{text="$($invData.pending)  ";color='Yellow'},
+                @{text='Đã duyệt: ';color='DarkGray'},@{text="$($invData.approved)  ";color='Green'},
+                @{text='Lưu trữ: ';color='DarkGray'},@{text="$($invData.archived)  ";color='Cyan'},
+                @{text='Đã loại: ';color='DarkGray'},@{text="$($invData.rejected)";color='DarkGray'}
+            ) $w 'DarkCyan')
+            & $add (New-MonitorBoxRow @(@{text=('─'*($w-4));color='DarkGray'}) $w 'DarkCyan')
+            if (!$invData.items.Count) {
+                & $add (New-MonitorBoxRow @(@{text='Kho hiện chưa có video nào.';color='DarkGray'}) $w 'DarkCyan')
+            } else {
+                foreach($v in @($invData.items | Select-Object -First 12)) {
+                    $stColor=switch($v.statusKey){'APPROVED'{'Green'} 'ARCHIVED'{'Cyan'} 'REJECTED'{'DarkGray'} default{'Yellow'}}
+                    $dur=if($null -ne $v.durationSec){"$($v.durationSec)s"}else{'—'}
+                    $mp4=if($v.mp4Exists){"MP4 $($v.mp4MB) MB"}else{'Thiếu MP4'}
+                    $mp4Col=if($v.mp4Exists){'Green'}else{'Red'}
+                    $repTxt=if($null -ne $v.replies){"$($v.replies) BL"}else{'—'}
+                    & $add (New-MonitorBoxRow @(
+                        @{text="$($v.shortId) ";color='Cyan'},
+                        @{text="v$($v.version) ";color='DarkGray'},
+                        @{text=("{0,-11} " -f $v.statusLabel);color=$stColor},
+                        @{text="$($v.preset) · $dur · $repTxt · ";color='White'},
+                        @{text=$mp4;color=$mp4Col},
+                        @{text="  ($(Format-MonitorShortTime $v.createdAt))";color='DarkGray'}
+                    ) $w 'DarkCyan')
+                    $snip=if($v.title){Get-MonitorPostSnippet $v.title ($w-24)}else{"Nguồn gốc: $($v.rootSourceId)"}
+                    & $add (New-MonitorBoxRow @(
+                        @{text="   └─ $($v.rootSourceId): ";color='DarkGray'},
+                        @{text=$snip;color='Gray'}
+                    ) $w 'DarkCyan')
+                }
             }
+            & $add (New-MonitorBoxRow @(@{text=('─'*($w-4));color='DarkGray'}) $w 'DarkCyan')
+            & $add (New-MonitorBoxWrapped 'Thư mục MP4: ' (Join-Path $Root 'renders') $w 'DarkGray' 'DarkGray' 'DarkCyan')
+            & $add (New-MonitorBoxBottom $w 'DarkCyan')
         }
         'R' {
-            New-MonitorLine "BÁO CÁO NGÀY $($View.day)" Cyan
-            New-MonitorLine "Video đã xong  $(Format-MonitorCount $View.usage.newVideos)   Ứng viên  $(Format-MonitorCount $View.usage.attempts)"
-            New-MonitorLine "AI  $(Format-MonitorCount $View.ledger.requests) yêu cầu   $(Format-MonitorCount $View.ledger.tokens) token   $(Format-MonitorCount $View.ledger.cost) USD"
-            if($View.blocker){New-MonitorLine "Mã trạng thái  $(Get-MonitorText $View.blocker 80)" Yellow}
-            New-MonitorLine (Join-Path $Root 'standalone-acceptance/latest-report.json')
+            & $add (New-MonitorBoxTop "BÁO CÁO & CHẨN ĐOÁN KỸ THUẬT — NGÀY $($View.day)" $w 'DarkCyan' 'Cyan')
+            $reqs=if($null -ne $View.ledger.requests){$View.ledger.requests}else{$View.usage.aiRequests}
+            & $add (New-MonitorBoxRow @(
+                @{text='Video hôm nay: ';color='DarkGray'},@{text="$(Format-MonitorCount $View.usage.newVideos)/$(Format-MonitorCount $View.policy.dailyVideoLimit)  ·  ";color='Green'},
+                @{text='Ứng viên: ';color='DarkGray'},@{text="$(Format-MonitorCount $View.usage.attempts)/$(Format-MonitorCount $View.policy.dailyAttemptLimit)  ·  ";color='White'},
+                @{text='AI: ';color='DarkGray'},@{text="$(Format-MonitorCount $reqs)/$(Format-MonitorCount $View.policy.dailyAiRequestLimit)  ·  ";color='White'},
+                @{text='Token: ';color='DarkGray'},@{text="$(Format-MonitorCount $View.ledger.tokens)  ·  ";color='White'},
+                @{text=$(if($null -ne $View.ledger.cost){'{0:F6} USD' -f $View.ledger.cost}else{'—'});color='White'}
+            ) $w 'DarkCyan')
+            $f=$View.funnel
+            & $add (New-MonitorBoxRow @(
+                @{text='Phễu: ';color='Cyan'},
+                @{text="Tìm thấy $($f.discovered) → Thu thập $($f.collected) → Đánh giá $($f.evaluated) → Loại bỏ $($f.rejected) → TTS $($f.tts) → Render $($f.rendered) → Nhập kho $($f.stored)";color='Gray'}
+            ) $w 'DarkCyan')
+            & $add (New-MonitorBoxRow @(
+                @{text='Bình luận thu thập: ';color='DarkGray'},@{text="$($f.collectedReplies) bình luận xác minh";color='White'},
+                $(if($f.waitingReview -gt 0){@{text="  ·  Chờ duyệt thủ công: $($f.waitingReview)";color='Yellow'}}else{@{text='';color='Gray'}})
+            ) $w 'DarkCyan')
+            & $add (New-MonitorBoxRow @(@{text=('─'*($w-4));color='DarkGray'}) $w 'DarkCyan')
+            # Preserve FULL untruncated raw technical codes in Detail mode!
+            $rawBlocker=if($View.blocker){$View.blocker}else{'NONE'}
+            $rawAi=if($View.aiAvailability.code){$View.aiAvailability.code}else{'AVAILABLE'}
+            $rawHist=if($View.historicalError){$View.historicalError}else{'NONE'}
+            & $add (New-MonitorBoxRow @(
+                @{text='Mã chặn hiện tại:      ';color='DarkGray'},@{text=$rawBlocker;color=$(if($rawBlocker -ne 'NONE'){'Yellow'}else{'Green'})},
+                @{text='   AI availability: ';color='DarkGray'},@{text=$rawAi;color=$(if($rawAi -ne 'AVAILABLE'){'Yellow'}else{'Green'})}
+            ) $w 'DarkCyan')
+            & $add (New-MonitorBoxRow @(
+                @{text='Lỗi phiên lịch sử:     ';color='DarkGray'},@{text=$rawHist;color=$(if($rawHist -ne 'NONE'){'Yellow'}else{'Gray'})}
+            ) $w 'DarkCyan')
+            & $add (New-MonitorBoxRow @(
+                @{text='Batch gần nhất:        ';color='DarkGray'},@{text="$(Format-MonitorCount $View.latestBatchId)  [$(Format-MonitorCount $View.latestBatchStatus) / $(Format-MonitorCount $View.latestBatchStage)]";color='Gray'}
+            ) $w 'DarkCyan')
+            if ($View.offlineConstraints.Count) {
+                & $add (New-MonitorBoxWrapped 'Ràng buộc offline:     ' ($View.offlineConstraints -join ', ') $w 'DarkGray' 'Yellow' 'DarkCyan')
+            }
+            if ($View.funnel.savedContinuations -gt 0) {
+                & $add (New-MonitorBoxRow @(
+                    @{text='Dữ liệu chờ tiếp tục:  ';color='DarkGray'},
+                    @{text="$($View.funnel.savedContinuations) collection hợp lệ (hạn 24h sớm nhất: $(Format-MonitorTime $View.funnel.savedContinuationExpiry))";color='Cyan'}
+                ) $w 'DarkCyan')
+            }
+            & $add (New-MonitorBoxRow @(@{text=('─'*($w-4));color='DarkGray'}) $w 'DarkCyan')
+            & $add (New-MonitorBoxRow @(@{text='Chi tiết ứng viên trong ngày (mã gốc + mô tả tiếng Việt):';color='Cyan'}) $w 'DarkCyan')
+            $shown=@($View.funnel.candidates | Select-Object -First 8)
+            if (!$shown.Count) {
+                & $add (New-MonitorBoxRow @(@{text='Chưa có ứng viên nào trong ngày này.';color='DarkGray'}) $w 'DarkCyan')
+            } else {
+                foreach($c in $shown) {
+                    $idPart=if($c.sourceId){$c.sourceId}else{$c.handle}
+                    & $add (New-MonitorBoxRow @(
+                        @{text="$(Format-MonitorShortTime $c.at) ";color='DarkGray'},
+                        @{text=("{0,-13} " -f (Get-MonitorText $idPart 13));color='White'},
+                        @{text="[$($c.rawCode)] ";color='DarkYellow'},
+                        @{text=$c.reason;color='Gray'}
+                    ) $w 'DarkCyan')
+                }
+            }
+            & $add (New-MonitorBoxRow @(@{text=('─'*($w-4));color='DarkGray'}) $w 'DarkCyan')
+            & $add (New-MonitorBoxWrapped 'Báo cáo JSON: ' (Join-Path $Root 'standalone-acceptance/latest-report.json') $w 'DarkGray' 'DarkGray' 'DarkCyan')
+            & $add (New-MonitorBoxBottom $w 'DarkCyan')
         }
         'L' {
-            New-MonitorLine 'NHẬT KÝ CÔNG ĐOẠN' Cyan
-            foreach($e in $View.events) {
-                New-MonitorLine ("$(Format-MonitorTime $e.at)  $(Get-MonitorText $e.status 25)  $(Get-MonitorText $e.label 70)")
+            & $add (New-MonitorBoxTop 'NHẬT KÝ CÔNG ĐOẠN & ỨNG VIÊN (KÈM MÃ GỐC)' $w 'DarkCyan' 'Cyan')
+            if (!$View.events.Count) {
+                & $add (New-MonitorBoxRow @(@{text='Chưa có sự kiện nào được ghi nhận.';color='DarkGray'}) $w 'DarkCyan')
+            } else {
+                foreach($e in $View.events) {
+                    $stCol=if($e.status -in @('FAILED','BLOCKED')){'Yellow'}elseif($e.status -eq 'COMPLETED'){'Green'}else{'Gray'}
+                    $codeTag=if($e.rawCode){"[$($e.rawCode)] "}else{''}
+                    & $add (New-MonitorBoxRow @(
+                        @{text="$(Format-MonitorTime $e.at) ";color='DarkGray'},
+                        @{text=("{0,-8} " -f (Get-MonitorText $e.status 8));color=$stCol},
+                        @{text="$codeTag";color='DarkYellow'},
+                        @{text="$(Get-MonitorText $e.label 24)";color='White'},
+                        $(if($e.reason){@{text=" — $($e.reason)";color='Gray'}}else{@{text='';color='Gray'}})
+                    ) $w 'DarkCyan')
+                }
             }
             $run=[IO.Path]::GetFileName([string]$View.logDirectory)
             if ($run -match '^run-\d{8}-\d{6}-[a-f0-9]{8}$') {
-                New-MonitorLine ''
-                New-MonitorLine 'Thư mục log backend (mở riêng khi cần chẩn đoán)'
-                New-MonitorLine (Join-Path $Root "standalone-acceptance/$run")
+                & $add (New-MonitorBoxRow @(@{text=('─'*($w-4));color='DarkGray'}) $w 'DarkCyan')
+                & $add (New-MonitorBoxWrapped 'Log backend:  ' (Join-Path $Root "standalone-acceptance/$run") $w 'DarkGray' 'DarkGray' 'DarkCyan')
             }
+            & $add (New-MonitorBoxBottom $w 'DarkCyan')
         }
     }
+    $lines
 }
 
 function Get-MonitorKeyAction([string]$Page,[string]$Key) {
@@ -413,18 +1354,39 @@ function Get-MonitorKeyAction([string]$Page,[string]$Key) {
     $Key.ToUpperInvariant()
 }
 
-function Write-MonitorConsole($Lines,[int]$Width,[int]$Height,[int]$PreviousLines,[bool]$Plain) {
+function Write-MonitorConsole($Lines,[int]$Width,[int]$Height,[int]$PreviousLines,[bool]$Plain,[ConsoleColor]$DefaultBg=[ConsoleColor]::Black) {
     [Console]::SetCursorPosition(0,0)
     $count=[math]::Min($Lines.Count,$Height-1)
     for($i=0;$i -lt [math]::Min([math]::Max($count,$PreviousLines),$Height-1);$i++) {
-        $value=''
-        if ($i -lt $count) {
-            $value=$Lines[$i].text
-            if(!$Plain){[Console]::ForegroundColor=[ConsoleColor]$Lines[$i].color}
-        }
         [Console]::SetCursorPosition(0,$i)
-        if($value.Length -ge $Width){$value=$value.Substring(0,$Width-2)+'…'}
-        [Console]::Write($value.PadRight($Width-1))
+        if ($i -ge $count) {
+            if (!$Plain) { [Console]::BackgroundColor=$DefaultBg; [Console]::ForegroundColor=[ConsoleColor]::Gray }
+            [Console]::Write(' ' * ($Width-1))
+            continue
+        }
+        $line=$Lines[$i]
+        if ($Plain -or !$line.spans) {
+            $value=[string]$line.text
+            if($value.Length -ge $Width){$value=$value.Substring(0,$Width-2)+'…'}
+            [Console]::Write($value.PadRight($Width-1))
+            continue
+        }
+        $written=0
+        $maxLen=$Width-1
+        foreach($span in $line.spans) {
+            if ($written -ge $maxLen) { break }
+            $txt=[string]$span.text
+            if (!$txt.Length) { continue }
+            $rem=$maxLen-$written
+            if ($txt.Length -gt $rem) { $txt=if($rem -gt 1){$txt.Substring(0,$rem-1)+'…'}else{'…'} }
+            [Console]::ForegroundColor=if($span.color){[ConsoleColor]$span.color}else{[ConsoleColor]::Gray}
+            [Console]::BackgroundColor=if($span.bg){[ConsoleColor]$span.bg}else{$DefaultBg}
+            [Console]::Write($txt)
+            $written += $txt.Length
+        }
+        [Console]::BackgroundColor=$DefaultBg
+        [Console]::ForegroundColor=[ConsoleColor]::Gray
+        if ($written -lt $maxLen) { [Console]::Write(' ' * ($maxLen-$written)) }
     }
     $count
 }
@@ -433,12 +1395,12 @@ function Start-ProductionMonitor([string]$Root,[string]$StatePath,[int]$Expected
     $ProgressPreference='SilentlyContinue'
     $interactive=!$Once -and ![Console]::IsInputRedirected -and ![Console]::IsOutputRedirected
     $oldEncoding=[Console]::OutputEncoding
-    $oldColor=$null
+    $oldColor=$null; $oldBg=$null
     $page='HOME';$lastPage='';$inventory=$null;$frame=0;$lastSize='';$previousLines=0;$updated=$null
     try {
         [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)
         if($interactive){
-            try { $oldColor=[Console]::ForegroundColor; [Console]::SetCursorPosition(0,[Console]::CursorTop) }
+            try { $oldColor=[Console]::ForegroundColor; $oldBg=[Console]::BackgroundColor; [Console]::SetCursorPosition(0,[Console]::CursorTop) }
             catch { $interactive=$false }
         }
         do {
@@ -449,18 +1411,22 @@ function Start-ProductionMonitor([string]$Root,[string]$StatePath,[int]$Expected
             if($live.ok -or !$live.started){$updated=$now}
             $view=Get-MonitorSnapshot $Root $live.data $state $live.started $now
             $view.updated=$updated
-            if ($page -eq 'I' -and $lastPage -ne 'I' -and $live.data) {
-                $result=Read-MonitorConnection $state $ExpectedPort 'videos'
-                $inventory=if($result.ok){,@($result.data | Where-Object {$_})}
+            if ($page -eq 'I' -and $lastPage -ne 'I') {
+                if ($live.data) {
+                    $result=Read-MonitorConnection $state $ExpectedPort 'videos'
+                    $inventory=if($result.ok){Get-MonitorOfflineInventory $Root @($result.data | Where-Object {$_})}else{Get-MonitorOfflineInventory $Root $null}
+                } else {
+                    $inventory=Get-MonitorOfflineInventory $Root $null
+                }
             }
-            $lines=if($page -eq 'HOME'){Get-MonitorFrame $view $frame}else{Get-MonitorDetail $view $page $inventory $Root}
+            $boxWidth=if($interactive){[math]::Min([math]::Max([Console]::WindowWidth-2,76),112)}else{98}
+            $lines=if($page -eq 'HOME'){Get-MonitorFrame $view $frame $boxWidth}else{Get-MonitorDetail $view $page $inventory $Root $boxWidth}
             if(!$interactive){$lines.text;return}
             $width=[Console]::WindowWidth; $height=[Console]::WindowHeight
             $size="$width x $height"
             if($width -lt 12 -or $height -lt 4){$lines.text;return}
-            if($height -lt 28){$lines=@($lines | Where-Object text)}
             if($size -ne $lastSize -or $page -ne $lastPage){[Console]::Clear();$previousLines=0}
-            try { $previousLines=Write-MonitorConsole $lines $width $height $previousLines ($Plain -or $width -lt 86 -or $height -lt 25) }
+            try { $previousLines=Write-MonitorConsole $lines $width $height $previousLines ($Plain -or $width -lt 80 -or $height -lt 24) $oldBg }
             catch [ArgumentOutOfRangeException] { $lastSize=''; continue }
             $lastSize=$size;$lastPage=$page;$frame++
             do {
@@ -475,6 +1441,7 @@ function Start-ProductionMonitor([string]$Root,[string]$StatePath,[int]$Expected
     } finally {
         if($interactive -and $null -ne $oldColor){
             [Console]::ForegroundColor=$oldColor
+            if($null -ne $oldBg){[Console]::BackgroundColor=$oldBg}
             try{[Console]::SetCursorPosition(0,[math]::Min($previousLines,[Console]::WindowHeight-1))}catch{}
         }
         [Console]::OutputEncoding=$oldEncoding
