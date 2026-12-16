@@ -339,7 +339,7 @@ function Get-MonitorResources([string]$Root,$Now) {
     $data
 }
 
-function Get-MonitorOfflineUsage($Day) {
+function Get-MonitorOfflineUsage($Day,$Policy) {
     if (!$Day -or !$Day.reservations) { return $null }
     $rows=@($Day.reservations)
     $candidates=@($rows | Where-Object {!$_.dispatch})
@@ -363,7 +363,7 @@ function Get-MonitorOfflineUsage($Day) {
         waiting=$waiting
         attempts=$candAttempts+$batchAttempts
         discoveryAttempts=$discoveryAttempts
-        discoveryLimit=6
+        discoveryLimit=$(if($null -ne $Policy.dailyDiscoveryLimit){$Policy.dailyDiscoveryLimit}else{6})
         rerenders=@($candidates | Where-Object {$_.kind -eq 'RERENDER'}).Count
         aiRequests=$aiReqs
         deferredExceptionReviews=@($rows | Where-Object {$_.error -eq 'EXCEPTION_REVIEW_CAPACITY'}).Count
@@ -492,11 +492,12 @@ function Get-MonitorDayFunnel([string]$Root,$Day,$FallbackBatch,$Now) {
     }
     $discoveredSet=[Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     $discoveredFallback=0; $collected=0; $collectedReplies=0
-    $evaluated=0; $rejected=0; $waitingReview=0; $tts=0; $rendered=0; $stored=0
+    $evaluated=0; $rejected=0; $technical=0; $deferred=0; $recovered=0; $waitingReview=0; $tts=0; $rendered=0; $stored=0
     $savedContinuations=0; $nextExpiry=$null
     $candidateItems=@()
     foreach($b in $batches) {
-        if ($b.collected) {
+        if ($b.dispatch.recovery -and $b.collected) { $recovered++ }
+        elseif ($b.collected) {
             if ($b.collected.discoveredSourceIds -and @($b.collected.discoveredSourceIds).Count) {
                 foreach($sid in $b.collected.discoveredSourceIds) { if ($sid) { $null=$discoveredSet.Add([string]$sid) } }
             } elseif ($b.collected.discoveredRoots) {
@@ -513,8 +514,9 @@ function Get-MonitorDayFunnel([string]$Root,$Day,$FallbackBatch,$Now) {
             $handle=if($parsed){'@'+$parsed.handle}else{''}
             if ($r.status -ne 'PENDING_EDITORIAL') { $evaluated++ }
             if ($r.status -eq 'COMPLETED') { $stored++ }
-            elseif ($r.status -eq 'WAITING_HUMAN') { $waitingReview++ }
-            elseif ($r.status -in @('NOT_ENOUGH_CONTENT','QUALITY_FAILED','AI_FAILED','AI_BUDGET_EXHAUSTED','TTS_FAILED','RENDER_FAILED','RESOURCE_STOPPED')) { $rejected++ }
+            elseif ($r.status -eq 'WAITING_HUMAN') { if($r.reviewDeferral){$deferred++}else{$waitingReview++} }
+            elseif ($r.status -in @('NOT_ENOUGH_CONTENT','QUALITY_FAILED')) { $rejected++ }
+            elseif ($r.status -in @('AI_FAILED','TTS_FAILED','RENDER_FAILED','RESOURCE_STOPPED','ACCESS_BLOCKED')) { $technical++ }
             $didTts=($r.audioExecution -and @($r.audioExecution).Count -gt 0) -or $r.status -eq 'TTS_FAILED' -or
                 $r.checkpoint -in @('PREPARED','RENDER_SUBMITTED') -or
                 ($b.status -eq 'RUNNING' -and $b.stage -eq 'GENERATING_VOICE' -and $r.sessionId)
@@ -555,7 +557,7 @@ function Get-MonitorDayFunnel([string]$Root,$Day,$FallbackBatch,$Now) {
     @{
         batches=$batches
         discovered=$discovered; collected=$collected; collectedReplies=$collectedReplies
-        evaluated=$evaluated; rejected=$rejected; waitingReview=$waitingReview
+        evaluated=$evaluated; rejected=$rejected; waitingReview=$waitingReview; technical=$technical; deferred=$deferred; recovered=$recovered
         tts=$tts; rendered=$rendered; stored=$stored
         savedContinuations=$savedContinuations; savedContinuationExpiry=$nextExpiry
         candidates=@($candidateItems | Sort-Object {$_.at} -Descending)
@@ -695,7 +697,7 @@ function Get-MonitorSnapshot([string]$Root,$Status,$State,$Started,$Now) {
     }
     $ledger=Get-MonitorLedger $Root $dayKey $policy.schedule $Now
     $usage=$Status.usage
-    if (!$usage -and $day) { $usage=Get-MonitorOfflineUsage $day }
+    if (!$usage -and $day) { $usage=Get-MonitorOfflineUsage $day $policy }
     $inventory=$null
     if ($Status -and $null -ne $Status.capacity.inventoryUsed) { $inventory=$Status.capacity.inventoryUsed }
     elseif ($Status -and $null -ne $Status.capacity.videoSlots) { $inventory=$policy.maxPendingVideos-$Status.capacity.videoSlots }
@@ -738,6 +740,7 @@ function Get-MonitorSnapshot([string]$Root,$Status,$State,$Started,$Now) {
     if (!$online -and !$Started) {
         if ($aiAvail -and $aiAvail.code) { $offlineConstraints += $aiAvail.code }
         if ($policy -and $usage -and $null -ne $usage.attempts -and $usage.attempts -ge $policy.dailyAttemptLimit) { $offlineConstraints += 'CANDIDATE_BUDGET_EXHAUSTED' }
+        if ($usage -and $usage.discoveryLimit -gt 0 -and $usage.discoveryAttempts -ge $usage.discoveryLimit) { $offlineConstraints += 'DISCOVERY_EXHAUSTED' }
         if ($policy -and $null -ne $inventory -and $inventory -ge $policy.maxPendingVideos) { $offlineConstraints += 'INVENTORY_FULL' }
         if ($null -ne $dailyLimit -and $null -ne $usage.newVideos -and $usage.newVideos -ge $dailyLimit) { $offlineConstraints += 'VIDEO_TARGET_REACHED' }
     }
@@ -1302,6 +1305,7 @@ function Get-MonitorDetail($View,[string]$Page,$Inventory,[string]$Root,[int]$Bo
                 @{text=$(if($null -ne $View.ledger.cost){'{0:F6} USD' -f $View.ledger.cost}else{'—'});color='White'}
             ) $w 'DarkCyan')
             $f=$View.funnel
+            & $add (New-MonitorBoxWrapped 'Kết quả: ' "Thu mới $($f.collected) · Dùng lại $($f.recovered) · Loại nội dung $($f.rejected) · Lỗi kỹ thuật $($f.technical) · Chờ duyệt $($f.waitingReview) · Hoãn duyệt $($f.deferred) · Nhập kho $($f.stored)" $w 'DarkGray' 'White' 'DarkCyan')
             & $add (New-MonitorBoxRow @(
                 @{text='Phễu: ';color='Cyan'},
                 @{text="Tìm thấy $($f.discovered) → Thu thập $($f.collected) → Đánh giá $($f.evaluated) → Loại bỏ $($f.rejected) → TTS $($f.tts) → Render $($f.rendered) → Nhập kho $($f.stored)";color='Gray'}

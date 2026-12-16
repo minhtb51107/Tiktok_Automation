@@ -1444,7 +1444,7 @@ export class ProductPipelineService {
       ...(entry.row.mixedPromotion?{mixedPromotion:true}:{})}));
     const preferable=[...retained].sort((a,b)=>Number(!!a.mixedPromotion)-Number(!!b.mixedPromotion)||
       Number(report.originalSourceIds.includes(b.id))-Number(report.originalSourceIds.includes(a.id))||b.score-a.score);
-    const plans=durationPlans(cascade.root,preferable.slice(0,8),batch.request.speed);
+    const plans=durationPlans(cascade.root,preferable.slice(0,8),batch.request.speed,true);
     const same=plans.find(plan=>plan.ids.length===currentIds.length-1&&plan.ids.every(id=>currentIds.includes(id)));
     const feasible=report.speechRecovery||report.mediaRecovery?same:plans[0];
     if(!feasible){
@@ -1498,7 +1498,7 @@ export class ProductPipelineService {
     };
     result.editorial={version:EVALUATION_VERSION,routes:[],deferredSourceIds:[],collectedReplies:collection.replies.length};
     for(const item of evidence.values())if(item.hardBlockers.length)remember(routeEvaluation(item));
-    const plans=durationPlans(cascade.root,cascade.pool,batch.request.speed);
+    const plans=durationPlans(cascade.root,cascade.pool,batch.request.speed,true);
     if(rootEvidence.hardBlockers.length||!plans.length){
       if(!plans.length)rootEvidence.hardBlockers.push('NO_DURATION_FEASIBLE_SOURCE_SUBSET');
       remember(routeEvaluation(rootEvidence));persistRoutes();
@@ -1570,11 +1570,17 @@ export class ProductPipelineService {
       }
       persistRoutes();await this.saveAuto(batch);
       assessment=old??await evaluator.evaluate(input,undefined,reserve,scope,{
-        remainingRequests:cacheOnly?0:Math.max(0,aiLimit-spent()),resumable:true,scope:budgetScope});
+        remainingRequests:cacheOnly?0:Math.max(0,aiLimit-spent()),resumable:true,scope:budgetScope,isolateInvalid:true});
       const validated=new Map<string,AiCandidateAssessment>(assessment.candidates.map(row=>[row.sourceId,row]));
-      if([...scope].some(id=>!validated.has(id)))throw Error('AI_SCHEMA_SOURCE_COVERAGE');
-      result.editorial.completedReplyCoverage=true;
+      const invalid=new Set(assessment.invalidCandidateIds??[]);
+      if([...scope].some(id=>validated.has(id)===invalid.has(id)))throw Error('AI_SCHEMA_SOURCE_COVERAGE');
+      result.editorial.completedReplyCoverage=!invalid.size;
       for(const id of scope){
+        if(invalid.has(id)){
+          const item=evidence.get(id);
+          remember(routeEvaluation({...item,hardBlockers:[...item.hardBlockers,'AI_REPLY_SCHEMA_INVALID']}));
+          continue;
+        }
         const route=routeEvaluation(evidence.get(id),{validated:verdict(validated.get(id)),cached:byId.has(id)});
         const evaluated=validated.get(id);
         route.reasons.push('MACHINE_DISCUSSION_ROLE:'+evaluated.contentRole,'MACHINE_CONTEXT_RELATION:'+evaluated.contextRelation);
@@ -1599,7 +1605,7 @@ export class ProductPipelineService {
     result.assessmentId=assessment.id;result.checkpoint='ASSESSED';persistRoutes();
     const chosenIds=result.reviewedChoice?.type==='SELECT_REPLIES'?result.reviewedChoice.selectedSourceIds:null;
     if(chosenIds?.some(id=>!diagnosticPool.some(row=>row.id===id)))throw Error('REVIEW_CANNOT_BYPASS_BLOCKER');
-    const chosen=durationPlans(cascade.root,diagnosticPool,batch.request.speed)
+    const chosen=durationPlans(cascade.root,diagnosticPool,batch.request.speed,true)
       .find(plan=>!chosenIds||plan.ids.length===chosenIds.length&&plan.ids.every(id=>chosenIds.includes(id)));
     if(!chosen){
       result.status='NOT_ENOUGH_CONTENT';result.failureCode='CONTENT_NOT_ENOUGH';
@@ -1655,7 +1661,7 @@ export class ProductPipelineService {
       const cachedTopic=await this.ai.evaluator.rootTopic(root.id,root.originalText,batch.request.topic,false);
       if(!exact||exact.id!==result.assessmentId||
         !(cachedTopic?cachedTopic.assessment.verdict==='RELEVANT':corroboratedRootTopic(root.originalText,batch.request.topic,root.topic))||
-        !durationPlans(cascade.root,cascade.pool.filter(reply=>exact.candidates.some(row=>row.sourceId===reply.id&&assessedReplyDecision(row)==='ACCEPT')),batch.request.speed).length)return null;
+        !durationPlans(cascade.root,cascade.pool.filter(reply=>exact.candidates.some(row=>row.sourceId===reply.id&&assessedReplyDecision(row)==='ACCEPT')),batch.request.speed,true).length)return null;
     }
     return {batchId:batch.id,collectionId:result.collectionId,sourceUrl:identity.url,
       ...(cacheOnly?{cacheOnly:true}:{}), ...(continuation&&!cacheOnly?{continuation:true}:{})};

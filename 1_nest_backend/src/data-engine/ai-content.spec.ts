@@ -46,6 +46,7 @@ class FakeProvider implements ContentAiProvider {
     modelOutput?: string;
   }> = [];
   invalidSource = false;
+  invalidRoleFor?: string;
   invalidScript = false;
   config(): AiProviderConfig {
     return {
@@ -118,7 +119,7 @@ class FakeProvider implements ContentAiProvider {
               candidates: input.candidates.map((row: any) => ({
                 sourceId: this.invalidSource ? 'INVENTED_SOURCE' : row.sourceId,
                 disposition: 'SELECT',
-                contentRole: 'COUNTERPOINT',
+                contentRole: row.sourceId===this.invalidRoleFor?'PARENT_VERIFIED':'COUNTERPOINT',
                 contextRelation: 'SAME_CONTEXT',
                 relevance: 90,
                 usefulness: 85,
@@ -262,6 +263,25 @@ describe('AI-AGENT-01 content intelligence — isolated synthetic', () => {
       (await evaluator.evaluate(input)).id,
     );
     expect(provider.calls).toHaveLength(1);
+  });
+
+  test('automatic evaluation can reuse valid decisions around a malformed reply',async()=>{
+    const record=await conversations.collection(collectionId);
+    const first=record.collection.replies[0], second={...first,id:'SECOND_VERIFIED_REPLY'},
+      third={...first,id:'THIRD_VERIFIED_REPLY'};
+    const input={collectionId,collection:{...record.collection,replies:[first,second,third]},
+      style:'SERIOUS' as const,heuristic:record.evaluation};
+    const eligible=new Set([first.id,second.id,third.id]);
+    provider.invalidRoleFor=second.id;
+    const evaluate=()=>new AiContentEvaluator(new DataEngine(new DataStore(dir)),provider)
+      .evaluate(input,undefined,undefined,eligible,{remainingRequests:3,resumable:true,isolateInvalid:true});
+    const firstPass=await evaluate();
+    expect(firstPass.selectedSourceIds).toEqual([first.id,third.id]);
+    expect(firstPass.invalidCandidateIds).toEqual([second.id]);
+    expect(firstPass.candidates.every(row=>row.relationshipEvidence==='PARENT_VERIFIED')).toBe(true);
+    expect(provider.validationOutcomes.map(row=>row.outcome)).toEqual(['VALIDATED','VALIDATION_FAILED','VALIDATED']);
+    expect((await evaluate()).id).toBe(firstPass.id);
+    expect(provider.calls).toHaveLength(3);
   });
 
   test('checkpoints a partial assessment and resumes only exact unfinished candidate IDs', async () => {

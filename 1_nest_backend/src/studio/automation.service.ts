@@ -59,47 +59,35 @@ function discoveryKeywords(topic: string) {
   return [...new Set([topic,...variants.filter(query=>query.length<=120)])].slice(0,3);
 }
 
-function nextDiscovery(topics: string[], reservations: ProductionReservation[], limit: number, now: Date) {
+function nextDiscovery(topics: string[], reservations: ProductionReservation[], previous: ProductionReservation[], limit: number, now: Date) {
   const fresh = reservations.filter(freshDiscovery);
   if (fresh.length >= limit) return {blocker:'DISCOVERY_EXHAUSTED'} as const;
-  let failed = false;
+  const history = [...previous.filter(freshDiscovery), ...fresh]
+    .filter(row=>row.finishedAt && Date.parse(row.finishedAt)<=now.getTime())
+    .sort((a,b)=>Date.parse(a.finishedAt)-Date.parse(b.finishedAt));
   let nextProbeAt = Infinity;
   for (let offset=0; offset<topics.length; offset++) {
     const topic=topics[(fresh.length+offset)%topics.length];
-    const history=fresh.filter(row=>row.dispatch.topic===topic);
-    const last=history[history.length-1];
-    const keyword=last?.dispatch?.discoveryKeyword??topic;
-    if(last?.infrastructureFailure) return {topic,keyword}; // The existing native probe owns this retry.
-    if(last?.discoveryOutcome==='FAILED'){
-      if(history[history.length-2]?.discoveryOutcome==='FAILED'){
-        failed=true;
-        continue;
-      }
-      const retryAt = Date.parse(last.finishedAt??'') + DISCOVERY_RECOVERY_DELAY_MS;
-      if(retryAt>now.getTime()){
-        nextProbeAt=Math.min(nextProbeAt,retryAt);
-        continue;
-      }
-      return {topic,keyword};
+    const topicRows=history.filter(row=>row.dispatch.topic===topic);
+    const last=topicRows[topicRows.length-1];
+    const lastKeyword=last?.dispatch.discoveryKeyword??topic;
+    if(last?.infrastructureFailure) return {topic,keyword:lastKeyword};
+    for(const keyword of discoveryKeywords(topic)){
+      const rows=topicRows.filter(row=>(row.dispatch.discoveryKeyword??topic)===keyword&&!row.infrastructureFailure);
+      const latest=rows[rows.length-1];
+      if(!latest||latest.discoveryOutcome==='RESULTS'||!latest.discoveryOutcome)return {topic,keyword};
+      let failures=0;
+      for(let i=rows.length-1;i>=0&&rows[i].discoveryOutcome==='FAILED';i--)failures++;
+      const delay=latest.discoveryOutcome==='EMPTY'?EMPTY_DISCOVERY_COOLDOWN_MS:
+        Math.min(30*60000,DISCOVERY_RECOVERY_DELAY_MS*2**Math.min(5,Math.max(0,failures-1)));
+      const retryAt=Date.parse(latest.finishedAt)+delay;
+      if(retryAt<=now.getTime())return {topic,keyword};
+      nextProbeAt=Math.min(nextProbeAt,retryAt);
     }
-    if(last?.discoveryOutcome==='RESULTS') return {topic,keyword};
-    const variants=discoveryKeywords(topic);
-    const empty=new Set<string>();
-    for(const row of history.filter(row=>row.discoveryOutcome==='EMPTY')){
-      const query=row.dispatch.discoveryKeyword??topic;
-      if(!variants.includes(query))continue;
-      if(empty.size===variants.length)empty.clear();
-      empty.add(query);
-    }
-    const next=variants.find(query=>!empty.has(query));
-    if(next) return {topic,keyword:next};
-    const retryAt=Date.parse(last.finishedAt??'')+EMPTY_DISCOVERY_COOLDOWN_MS;
-    if(retryAt<=now.getTime())return {topic,keyword:topic};
-    if(Number.isFinite(retryAt))nextProbeAt=Math.min(nextProbeAt,retryAt);
   }
   return Number.isFinite(nextProbeAt)
     ? {blocker:'DISCOVERY_RECOVERY_COOLDOWN',nextProbeAt:new Date(nextProbeAt).toISOString()} as const
-    : {blocker:failed?'DISCOVERY_FAILED':'DISCOVERY_EXHAUSTED'} as const;
+    : {blocker:'DISCOVERY_EXHAUSTED'} as const;
 }
 
 const clock = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
@@ -1096,7 +1084,7 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
       if (
         failures.some((row) => /ACCESS|LOGIN|CAPTCHA|TINYSEARCH_(?:QUOTA_EXHAUSTED|HTTP_(?:401|403|429))/.test(row.error ?? '')) ||
         (failures.length === 3 &&
-          failures.every((row) => row.status === 'FAILED' && row.error))
+          failures.every((row) => row.status === 'FAILED' && row.error && row.discoveryOutcome!=='FAILED'))
       ) {
         this.blocker = 'ACCESS_OR_REPEATED_SYSTEM_FAILURE';
         await this.store.savePolicy({
@@ -1140,7 +1128,8 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
         this.blocker = attempts <= 0 ? 'CANDIDATE_BUDGET_EXHAUSTED' : 'AI_BUDGET_EXHAUSTED';
         return;
       }
-      const discovery=saved?null:nextDiscovery(policy.topics,day.reservations,policy.dailyDiscoveryLimit,now);
+      const discovery=saved?null:nextDiscovery(policy.topics,day.reservations,
+        days.filter(record=>record.dayKey!==day.dayKey).flatMap(record=>record.reservations),policy.dailyDiscoveryLimit,now);
       if(discovery?.blocker){
         this.blocker=discovery.blocker;
         this.discoveryRetryAt='nextProbeAt' in discovery?discovery.nextProbeAt:null;

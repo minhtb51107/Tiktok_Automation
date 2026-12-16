@@ -872,9 +872,10 @@ it.each(['EMPTY','UNKNOWN'] as const)('bounds %s discovery independently of cand
   const errors=outcome==='EMPTY' ? ['CONVERSATION_NO_RESULTS','DISCOVERY_NO_RESULTS_AT_DISCOVERY'] :
     ['CONVERSATION_NO_PUBLIC_CANDIDATES','DISCOVERY_UNKNOWN_AT_DISCOVERY'];
   const batches:any[]=[];
+  let moment=date;
   const dispatch=jest.fn(async (body:any, config:any)=>{
     const batch={id:'batch-'+(batches.length+1),dispatchRequestId:body.requestId,status:'FAILED',errors,
-      results:[],collected:{attemptedRootIds:[]},completedAt:date.toISOString()};
+      results:[],collected:{attemptedRootIds:[]},completedAt:moment.toISOString()};
     batches.push(batch);
     return batch;
   });
@@ -885,28 +886,39 @@ it.each(['EMPTY','UNKNOWN'] as const)('bounds %s discovery independently of cand
   Object.assign(service,{owned:true,runtimePreflight:async()=>true});
   await service.configure({requestId:'configure',revision:0,policy:{topics:[topic]}},'PATCH');
   await service.configure({requestId:'enable',revision:1},'START');
-  await service.tick(date);
-  await service.tick(new Date(+date+15000));
+  const tick=async(offset:number)=>{moment=new Date(+date+offset);await service.tick(moment);};
+  await tick(0);
+  await tick(15000);
   if(outcome==='UNKNOWN'){
-    expect(dispatch).toHaveBeenCalledTimes(1);
+    expect(dispatch).toHaveBeenCalledTimes(2);
+    await tick(30000);
+    await tick(45000);
     expect((await service.status()).blocker).toBe('DISCOVERY_RECOVERY_COOLDOWN');
+    expect((await service.status()).discoveryRetryAt).toBe(new Date(+date+60000).toISOString());
+  }else{
+    await tick(30000);
+    await tick(45000);
   }
-  for(const offset of [61000,80000,95000,120000]) await service.tick(new Date(+date+offset));
   const queries=dispatch.mock.calls.map(([,config])=>config.discoveryKeyword);
-  expect(queries).toEqual(outcome==='EMPTY'?[topic,'chia sẻ '+topic,topic+' thực tế']:[topic,topic]);
+  expect(queries).toEqual([topic,'chia sẻ '+topic,topic+' thực tế']);
   expect(dispatch.mock.calls.every(([body])=>body.topic===topic)).toBe(true);
   const state=await db.day('2026-11-26',date.toISOString());
   expect(productionUsage(state)).toMatchObject({attempts:0,discoveryAttempts:queries.length,aiRequests:0});
   expect(state.reservations[0].discoveryErrors).toEqual(errors);
-  expect((await service.status()).blocker).toBe(outcome==='EMPTY'?'DISCOVERY_RECOVERY_COOLDOWN':'DISCOVERY_FAILED');
+  expect((await service.status()).blocker).toBe('DISCOVERY_RECOVERY_COOLDOWN');
   if(outcome==='EMPTY'){
     const revision=(await service.policy()).revision;
     await service.configure({requestId:'increase-discovery',revision,policy:{dailyDiscoveryLimit:4}},'PATCH');
-    await service.tick(new Date(+date+16*60000));
-    await service.tick(new Date(+date+17*60000));
+    await tick(16*60000);
+    await tick(17*60000);
     expect(dispatch).toHaveBeenCalledTimes(4);
     expect(productionUsage(await db.day('2026-11-26',date.toISOString())).discoveryAttempts).toBe(4);
     expect((await service.status()).blocker).toBe('DISCOVERY_EXHAUSTED');
+  }else{
+    await tick(61000);
+    expect(dispatch.mock.calls[3][1].discoveryKeyword).toBe(topic);
+    await tick(62000);
+    expect((await service.policy()).mode).toBe('ENABLED');
   }
 });
 
@@ -929,6 +941,21 @@ it('requires exact item scope before saving a reviewed reading shared by two con
     schemaVersion:'pronunciation-review/1',provenance:'AUTHORIZED_REVIEW',itemId:'two',sourceRevision:4,
     normalizationVersion:expect.any(String),contextHash:expect.stringMatching(/^[a-f0-9]{64}$/),term:'vs',reading:'với',
   })]);
+});
+
+it('can reject an obsolete pronunciation review and leave another draft actionable',async()=>{
+  const db=store();
+  const review=new AutomationReviewService(db,{load:async()=>({revision:2,items:[]})} as any);
+  const batch={id:'batch'} as any;
+  const candidate=(id:string)=>({sessionId:id,sourceUrl:'https://www.threads.com/@author/post/'+id,
+    warnings:['PRONUNCIATION_REVIEW_REQUIRED','vs']}) as any;
+  const old=await review.park(batch,candidate('OLD'));
+  await db.put('reviews',old.id,{...old,sourceRevision:1});
+  const rejected=await review.resolve(old.id,{requestId:'reject-stale',revision:old.revision,decision:'REJECT'});
+  expect(rejected).toMatchObject({status:'RESOLVED',resolution:{decision:'REJECT'}});
+  expect((await review.park(batch,candidate('OLD')))?.id).toBe(old.id);
+  expect(await review.park(batch,candidate('NEW'),undefined,1)).toMatchObject({status:'OPEN'});
+  expect((await db.list<ReviewRequest>('reviews')).filter(row=>row.status==='OPEN')).toHaveLength(1);
 });
 
 it('rechecks an old pronunciation exception only for its original revision and current context', async()=>{

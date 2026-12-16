@@ -1,4 +1,14 @@
 import { classifyReplyPromotion, promotionalIntent } from './content-selection';
+
+test.each([
+  'TEAM KINH DOANH TUYỂN ĐỒNG ĐỘI!\nVị trí: Nhân viên Kinh doanh.\nLương cứng: 6.500.000đ/tháng + hoa hồng.\nĐịa chỉ làm việc: Khu văn phòng.\nQuan tâm thì inbox hoặc gửi CV cho mình nha!',
+  'Tân Bình ơiiiii\nMình cần tìm một số bạn làm nhân viên văn phòng và không yêu cầu kinh nghiệm\nGiờ làm việc: 8g30-17g30\nBạn nào có nhu cầu tìm việc làm hãy đến ngay với công ty em',
+  'Văn phòng: 12 Phạm Ngọc Thảo, phường Tây Thạnh\nQuyền lợi hấp dẫn:\nThu nhập 8 – 12 triệu/tháng. Hoa hồng lên đến 35%.\nlh 0900.000.000',
+  'làm Nhân viên Kinh doanh & Chăm sóc Khách hàng ib mình 0900000000',
+  'bạn làm bảo hiểm hơm ở 12 Phạm Ngọc Thảo, Tân Phú nè, ib mình',
+])('filters incident-shaped recruitment solicitation before selection', text=>{
+  expect(classifyReplyPromotion(text)).toBe('ADVERTISEMENT');
+});
 /** SYNTHETIC TEST DATA ONLY. No live Threads, browser, API, inference or render. */
 import {describe,test,expect} from '@jest/globals';
 import {mkdtemp} from 'fs/promises';

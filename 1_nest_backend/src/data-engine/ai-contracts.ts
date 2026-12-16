@@ -95,6 +95,7 @@ export interface AiContentAssessment {
   contentFocus: string;
   rootSourceId: string;
   candidates: AiCandidateAssessment[];
+  invalidCandidateIds?: string[];
   selectedSourceIds: string[];
   excludedSourceIds: string[];
   missingInformation: string[];

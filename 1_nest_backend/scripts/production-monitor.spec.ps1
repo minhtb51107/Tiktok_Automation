@@ -90,6 +90,11 @@ try {
     $offSnap=Get-MonitorSnapshot $root $null $null $null $now
     Assert (!$offSnap.online -and $null -eq $offSnap.blocker -and $offSnap.historicalError -eq 'CONVERSATION_RESOURCE_GUARD_STOP_PHYSICAL') 'Offline snapshot separates historical error from active blocker'
     Assert ($offSnap.usage.attempts -eq 8 -and $offSnap.inventory -eq 1 -and $offSnap.funnel.discovered -eq 10) 'Offline snapshot calculates actual attempts, inventory and funnel'
+    $offlineBudget=Get-MonitorOfflineUsage @{reservations=@(
+        @{dispatch=@{topic='fixture'};status='FAILED';acquisitionAttempts=0},
+        @{dispatch=@{topic='fixture';recovery=@{continuation=$true}};status='COMPLETED'}
+    )} @{dailyDiscoveryLimit=15}
+    Assert ($offlineBudget.discoveryLimit -eq 15 -and $offlineBudget.discoveryAttempts -eq 1) 'Offline discovery follows saved policy and excludes recovery'
     $offHome=(Get-MonitorFrame $offSnap 0 98).text -join "`n"
     Assert ($offHome.Contains('BACKEND ĐÃ TẮT') -and $offHome.Contains('PHIÊN GẦN NHẤT (LỊCH SỬ') -and $offHome.Contains('Ứng viên 8/15')) 'Offline HOME clearly separates current stopped state from history'
     $offInv=(Get-MonitorDetail $offSnap 'I' $offSnap.inventorySummary $root 98).text -join "`n"

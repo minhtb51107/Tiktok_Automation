@@ -349,8 +349,10 @@ Discovery has a configurable fresh-dispatch allocation per production window,
 independent of candidate attempts, with a default of six. Confirmed empty
 results can advance through two relevant query variants. After all variants
 are empty, another round can start after 15 minutes if allocation remains.
-An unclassified discovery failure can get one same-query retry after 60
-seconds. Access protection and native browser faults use
+Transient discovery failures cool down per keyword. Other eligible variants
+can continue immediately. Repeated failures on one variant increase its delay
+from one minute to a maximum of 30 minutes. The persisted attempts carry that
+delay across midnight and restart. Access protection and native browser faults use
 their existing guards. The report distinguishes discovery exhaustion,
 candidate and AI budget exhaustion, and the video target.
 
@@ -377,6 +379,25 @@ health probe, runtime preflight and authorization checks, eligible captures
 can continue without a new acquisition. Recovery still requires a fresh,
 verified collection, available AI allowance and room in the daily video target
 and inventory.
+
+Launcher monitoring retries read-only status calls while the saved PID and
+start time identify the owned backend. A slow response or a temporarily
+missing loopback listener leaves production active. Use explicit `Stop` to
+request a drain. To reject an obsolete pre-render review, use the current
+review ID and review revision from Studio or the reviews API:
+
+```powershell
+& $launcher -Action RejectReview -BatchPilot -DataRoot $root -ReviewId $reviewId -ReviewRevision $revision -ConfirmReject
+```
+
+This keeps the review and original artifact history. Automatic editorial
+selection keeps valid reply decisions from a partially malformed response.
+Malformed replies remain excluded and keep their inference ledger entries.
+
+Run `node .\1_nest_backend\scripts\production-status.spec.cjs` from the
+workspace root for the Windows PowerShell loopback regression. It tests
+an 11-second status response, a recoverable HTTP 503 and a missing backend
+PID. The fixture sends only status GETs to its own listener.
 
 Find `standalone-acceptance\latest-report.json` in the pilot data root,
 with logs and immutable reports in its `run-*` subdirectories. The report

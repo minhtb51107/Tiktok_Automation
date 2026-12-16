@@ -8,6 +8,14 @@ import {
   validateRootTopic,
 } from './evaluation-router';
 
+test('screens the measured 245-token incident before synthesis and trusts measured audio',()=>{
+  const root={id:'root',text:'một '.repeat(75),score:80};
+  const replies=[{id:'a',text:'hai '.repeat(111),score:80},{id:'b',text:'ba '.repeat(59),score:80}];
+  expect(durationPlans(root,replies,1.3).some(plan=>plan.ids.length===2)).toBe(true);
+  expect(durationPlans(root,replies,1.3,true)).toHaveLength(0);
+  expect(durationPlans({...root,measuredSeconds:20},[{...replies[0],measuredSeconds:43}],1.3,true)).toHaveLength(1);
+});
+
 const evidence = {
   sourceId: 'reply',
   hardBlockers: [],

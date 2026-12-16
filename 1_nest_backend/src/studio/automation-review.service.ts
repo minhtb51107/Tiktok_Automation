@@ -127,7 +127,21 @@ export class AutomationReviewService {
     maxOpenExceptions = Infinity,
   ) {
     if (video) return this.parkVersion(video, batch.id);
-    const session = result.sessionId ? await this.studio.load(result.sessionId) : null;
+    const all = await this.store.list<ReviewRequest>('reviews');
+    const related = all.filter(review => this.matchesDraft(review, batch, result));
+    const rejected = related.find(review=>review.batchId===batch.id&&review.candidateUrl===result.sourceUrl&&
+      review.status==='RESOLVED'&&review.resolution?.decision==='REJECT');
+    if(rejected){
+      await this.cancelOpen(related,'OBLIGATION_CLOSED',null);
+      return rejected;
+    }
+    let session;
+    try { session=result.sessionId ? await this.studio.load(result.sessionId) : null; }
+    catch(error) {
+      if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;
+      await this.cancelOpen(related,'OBLIGATION_CLOSED',null);
+      return undefined;
+    }
     const revision = session?.revision ?? null;
     const reason = result.warnings[0]?.split(':')[0].slice(0, 90);
     const type = result.reviewChoice?.type ??
@@ -137,8 +151,6 @@ export class AutomationReviewService {
     const options = (result.reviewChoice?.options ??
       selected.map(item => ({ sourceId: sourceId(item), preview: item.displayText.slice(0, 280) })))
       .map(({ sourceId, preview }, i) => ({ number: i + 1, sourceId, preview }));
-    const all = await this.store.list<ReviewRequest>('reviews');
-    const related = all.filter(review => this.matchesDraft(review, batch, result));
     const termKey = (values: string[] = []) => JSON.stringify([...new Set(values)].sort());
     const sameContent = (review: ReviewRequest) => review.batchId === batch.id &&
       review.candidateUrl === result.sourceUrl && review.type === type && review.reason === reason &&
@@ -169,8 +181,13 @@ export class AutomationReviewService {
       // source revision is already stale cannot reserve an actionable slot.
       const revisions = new Map<string, number>();
       for (const review of otherReviews) {
-        if (review.status === 'OPEN' && !review.videoId && review.sessionId && !revisions.has(review.sessionId))
-          revisions.set(review.sessionId, (await this.studio.load(review.sessionId)).revision);
+        if (review.status === 'OPEN' && !review.videoId && review.sessionId && !revisions.has(review.sessionId)) {
+          try { revisions.set(review.sessionId, (await this.studio.load(review.sessionId)).revision); }
+          catch(error) {
+            if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;
+            revisions.set(review.sessionId, -1);
+          }
+        }
       }
       hasCapacity = countOpenExceptionReviews(otherReviews.filter(review =>
         !revisions.has(review.sessionId) || revisions.get(review.sessionId) === review.sourceRevision), videos) < maxOpenExceptions;
@@ -277,7 +294,7 @@ export class AutomationReviewService {
       (row.expiresAt && Date.parse(row.expiresAt) <= Date.now())
     )
       throw new ConflictException('STALE_REVIEW');
-    const session = row.sessionId
+    const session = row.sessionId && (body.decision!=='REJECT'||row.videoId)
       ? await this.studio.load(row.sessionId)
       : null;
     if (session && session.revision !== row.sourceRevision)

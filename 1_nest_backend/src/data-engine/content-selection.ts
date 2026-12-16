@@ -17,9 +17,9 @@ export const CONTENT_SELECTION = {
 const spam=(s:string)=>/(inbox|zalo|liên hệ|đặt hàng)/iu.test(s)&&/(giá chỉ|sale|ship|đơn hàng|https?:\/\/|\b0(?:[ .-]?\d){8,10}\b)/iu.test(s);
 export function promotionalIntent(source:string) {
   const body=source.normalize('NFC').toLocaleLowerCase('vi');
-  const hiring=/(?:tuyển dụng|tuyển (?:gấp|nhân viên|cộng tác viên|thực tập sinh)|\bhiring\b)/u.test(body);
+  const hiring=/(?:tuyển dụng|tuyển (?:gấp|nhân viên|cộng tác viên|thực tập sinh|đồng đội)|cần tìm .{0,50}(?:làm|nhân viên)|\bhiring\b)/u.test(body);
   const headline=body.split(/\r?\n/u,1)[0].slice(0,140);
-  const announcement=/(?:đang tuyển|cần tuyển|tuyển dụng|tuyển gấp|tuyển nhân viên|\bhiring)(?=[\s:!\p{S}]|$)/u.test(headline)&&
+  const announcement=/(?:đang tuyển|cần tuyển|tuyển dụng|tuyển gấp|tuyển nhân viên|tuyển đồng đội|\bhiring)(?=[\s:!\p{S}]|$)/u.test(headline)&&
     !/(?:đã từng|tôi từng|mình từng|họ bảo|đi phỏng vấn|cho .*hỏi|kể .*chuyện)/u.test(headline);
   const jobDescription = [
     /(?:^|\n)\s*[\p{S}\p{P}\s]*(?:vị trí|chức danh|mô tả công việc|số lượng)\s*[:：]/u,
@@ -30,13 +30,17 @@ export function promotionalIntent(source:string) {
   ].filter(signal=>signal.test(body)).length;
   const offer=/(?:mức lương|lương từ|lương cứng|thu nhập|quyền lợi|phúc lợi|ca làm|địa chỉ làm việc|ứng tuyển)/u.test(body);
   const sales=/(?:giá chỉ|giảm giá|ưu đãi|đặt hàng|mở bán|nhận đơn|đăng ký ngay)/u.test(body);
+  const contact=/(?<![\p{L}\p{N}_])(?:lh|ib|inb|inbox|dm|nhắn|liên hệ|gửi cv)(?![\p{L}\p{N}_])\s*(?:cho\s+)?(?:mình|tôi|tui|em|zalo|0\d)/u.test(body);
+  const roleOrAddress=/(?:làm\s+(?:nhân viên|thực tập sinh|cộng tác viên)|(?:văn phòng|địa chỉ)\s*[:：]|\b\d{1,5}\s+\p{L}+(?:\s+\p{L}+){1,4},\s*(?:phường|quận|q\.|\p{L}+\s+\p{L}+))/u.test(body);
+  const indirectApply=/(?:có nhu cầu tìm việc|ai (?:muốn|cần) (?:tìm việc|đi làm)).{0,75}(?:hãy đến|về đội|ghé|hãy nhắn)/su.test(body);
   const solicitation=body.split(/[.!?;\n]+/u).some(clause=>{
     // A quoted instruction or warning is not a solicitation by the author.
     if(/(?:đừng|không nên|cảnh báo|lừa đảo|bảo mình|họ yêu cầu|họ bảo|đã từng)/u.test(clause))return false;
     return /(?:^|[\s,:])(?:inbox|ib|dm|nhắn tin|liên hệ|gửi cv|nộp hồ sơ|comment số|để lại số|ứng tuyển ngay)(?![\p{L}\p{N}_])/u.test(clause)&&
       /(?:ngay|cho mình|cho em|cho tôi|mình nhé|tư vấn|để nhận|để biết|qua zalo|ứng tuyển|tuyển|số điện thoại|\b0(?:[ .-]?\d){8,10}\b)/u.test(clause);
   });
-  return (hiring&&offer&&solicitation||announcement&&jobDescription>=3)?'RECRUITMENT_SOLICITATION':
+  return (hiring&&(offer&&solicitation||indirectApply)||announcement&&jobDescription>=3||
+    contact&&roleOrAddress&&!/(?:đừng|không nên|cảnh báo|họ bảo|họ yêu cầu)[^.!?;\n]{0,90}(?:ib|inbox|nhắn|liên hệ|gửi cv)/u.test(body))?'RECRUITMENT_SOLICITATION':
     sales&&solicitation?'PROMOTIONAL_SOLICITATION':
     solicitation&&/(?:ai (?:cần|muốn|quan tâm)|anh chị (?:cần|quan tâm)|để nhận (?:link|tài liệu|báo giá))/u.test(body)
       ?'CONTACT_SOLICITATION':null;

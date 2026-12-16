@@ -1,7 +1,7 @@
 # Run in a regular Windows PowerShell window, independently of any IDE.
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory)][ValidateSet('Start','Status','Stop','Check','CheckPort','Inventory','Approve','Archive','Reject','Monitor','Configure','Produce','RetryAI')][string]$Action,
+    [Parameter(Mandatory)][ValidateSet('Start','Status','Stop','Check','CheckPort','Inventory','Approve','Archive','Reject','RejectReview','Monitor','Configure','Produce','RetryAI')][string]$Action,
     [string]$DataRoot = (Join-Path $env:TEMP 'production-auto-v121-saved-FAEjyj'),
     [string]$BatchId = '97ce64ca-8ee6-4cde-92e1-741130c97587',
     [string]$SessionId = '578a7376-0afc-41be-b032-3b593643d77b',
@@ -14,6 +14,8 @@ param(
     [switch]$Daily,
     [switch]$ConfirmAuthorizedSources,
     [string]$VideoId,
+    [string]$ReviewId,
+    [int]$ReviewRevision,
     [int]$Version,
     [switch]$ConfirmReject,
     [switch]$MonitorOnce,
@@ -71,7 +73,7 @@ if ($Action -eq 'CheckPort') {
     return
 }
 $inventoryAction=$Action -in @('Inventory','Approve','Archive','Reject')
-$policyAction=$Action -in @('Configure','Produce','RetryAI')
+$policyAction=$Action -in @('Configure','Produce','RetryAI','RejectReview')
 $policyPatch=@{}
 if ($policyAction) {
     foreach($field in @{
@@ -84,6 +86,9 @@ if ($policyAction) {
 }
 if ($Action -eq 'Monitor' -and !$PSBoundParameters.ContainsKey('DataRoot')) { throw 'Monitor requires an explicit existing DataRoot.' }
 if ($Action -eq 'Reject' -and !$ConfirmReject) { throw 'Review the video and pass -ConfirmReject to reject the exact version.' }
+if ($Action -eq 'RejectReview' -and (!$ConfirmReject -or $ReviewRevision -lt 1 -or $ReviewId -notmatch '^[a-f0-9]{12,64}$')) {
+    throw 'Supply the exact ReviewId, ReviewRevision and ConfirmReject.'
+}
 if ($Daily -and (!$ConfirmAuthorizedSources -or !$BatchPilot -or !$PSBoundParameters.ContainsKey('DataRoot') -or
     $Action -ne 'Start' -or $ResumeEditorialBatch -or $ProbeDiscovery -or
     @('Topics','VideoTarget','AttemptBudget','AiRequestBudget','UseSchedule','ScheduleStart','ScheduleEnd','MaxRunMinutes' |
@@ -202,6 +207,22 @@ function Invoke-JsonApi([string]$Uri,[string]$Method,$Body,[int]$TimeoutSec,$Req
 }
 function Call-Api([string]$Route, [string]$Method = 'GET', $Body = $null, $RequestEvidence = $null) {
     Invoke-JsonApi "$api/$Route" $Method $Body 10 $RequestEvidence
+}
+function Read-ProductionStatus($State) {
+    $delay=1
+    do {
+        $owner=Get-Owned $State
+        if (!$owner) { throw 'BACKEND_EXITED_OR_OWNERSHIP_LOST' }
+        try {
+            if (!(Test-OwnedLoopbackListener $Port $owner.Id)) { throw 'LOOPBACK_UNAVAILABLE' }
+            return Invoke-JsonApi "$api/status" GET $null 20 -NoRedirect
+        } catch {
+            if (!(Get-Owned $State)) { throw 'BACKEND_EXITED_OR_OWNERSHIP_LOST' }
+            Write-Warning "Status temporarily unavailable; backend is still owned. Retrying in $delay seconds."
+            Start-Sleep -Seconds $delay
+            $delay=[Math]::Min(30,$delay*2)
+        }
+    } while ($true)
 }
 function Assert-OrdinalTopics($Expected,$Actual,[string]$Source) {
     if (@($Actual).Count -ne @($Expected).Count) { throw "UTF-8 topic count mismatch in $Source." }
@@ -331,11 +352,18 @@ if ($inventoryAction -or $policyAction -or $Action -in @('Status','Stop')) {
     }
     $outcome = if (!$BatchPilot) { Read-Outcome }
     $live = $null
+    $statusError=$null
     $ownedBackend = Get-Owned $state
     if ($ownedBackend -and (Test-OwnedLoopbackListener $Port $ownedBackend.Id)) {
         $token = [Net.NetworkCredential]::new('', (ConvertTo-SecureString $state.credential)).Password
         if ($Action -eq 'RetryAI') {
             Call-Api 'retry-ai' POST | ConvertTo-Json -Depth 12
+            return
+        }
+        if ($Action -eq 'RejectReview') {
+            Call-Api "reviews/$ReviewId/resolve" POST @{
+                requestId=[guid]::NewGuid().ToString();revision=$ReviewRevision;decision='REJECT'
+            } | ConvertTo-Json -Depth 12
             return
         }
         if ($policyAction) {
@@ -356,17 +384,21 @@ if ($inventoryAction -or $policyAction -or $Action -in @('Status','Stop')) {
             return
         }
         if ($Action -eq 'Stop') { $null = Request-Drain }
-        $live = Call-Api status
+        try { $live = Call-Api status } catch {
+            if ($Action -ne 'Status') { throw }
+            $statusError='STATUS_TEMPORARILY_UNAVAILABLE'
+        }
     }
+    if ($Action -eq 'Status' -and $ownedBackend -and !$live) { $statusError='STATUS_TEMPORARILY_UNAVAILABLE' }
     if ($inventoryAction -or $policyAction) { throw 'Inventory and policy commands require the owned backend and the same Windows user and machine that started it.' }
     if ($BatchPilot) {
         $mode=if(Test-Path -LiteralPath $policyPath){(Read-Json $policyPath).mode}else{'DISABLED'}
-        [pscustomobject]@{runtimeOnline=($null -ne $live);api=$live;savedPolicy=$mode;dataRoot=$root
+        [pscustomobject]@{runtimeOnline=($null -ne $live);backendOwned=[bool]$ownedBackend;statusError=$statusError;api=$live;savedPolicy=$mode;dataRoot=$root
             logDirectory=$state.logDirectory;report=$reportPath} | ConvertTo-Json -Depth 12
         return
     }
     [pscustomobject]@{
-        runtimeOnline=($null -ne $live); api=$live; savedPolicy=(Read-Json $policyPath).mode
+        runtimeOnline=($null -ne $live); backendOwned=[bool]$ownedBackend; statusError=$statusError; api=$live; savedPolicy=(Read-Json $policyPath).mode
         batchStatus=$outcome.batch.status; stage=$outcome.batch.stage; candidateStatus=$outcome.row.status
         ttsWait=$outcome.batch.ttsWait; timeoutRecovery=$outcome.batch.ttsTimeoutRecovery; admissionContinuation=$outcome.batch.ttsAdmissionContinuation; voiceFailure=(Read-VoiceFailure); renderJobId=$outcome.row.renderJobId; mp4Root=$renderRoot
         logDirectory=$state.logDirectory; report=$reportPath
@@ -380,6 +412,8 @@ try { $lock = [IO.File]::Open((Join-Path $ops 'launcher.lock'), 'OpenOrCreate', 
 catch { $machineLock.Dispose(); throw }
 $worker = $null
 $writeReport = $false
+$productionMayBeRunning=$false
+$shutdownAuthorized=$false
 $originalReviewLimit = $null
 $final = [ordered]@{ result='ERROR'; startedAt=(Get-Date).ToString('o'); dataRoot=$root; batchId=$BatchId; sessionId=$SessionId; sourceId=$SourceId }
 try {
@@ -475,6 +509,7 @@ try {
             # Win32/Windows PowerShell may delete an empty environment value.
             [Environment]::SetEnvironmentVariable($key, $settings[$key], 'Process')
         }
+        if ($reattach) { $productionMayBeRunning=$true }
         $worker = Start-Process -FilePath (Get-Command node.exe -ErrorAction Stop).Source -ArgumentList 'dist/main.js' -WorkingDirectory $backend -WindowStyle Hidden -RedirectStandardOutput (Join-Path $run 'backend.stdout.log') -RedirectStandardError (Join-Path $run 'backend.stderr.log') -PassThru
     } finally {
         foreach ($key in $savedEnv.Keys) { [Environment]::SetEnvironmentVariable($key, $savedEnv[$key], 'Process') }
@@ -550,8 +585,9 @@ try {
     }
     if ($worker.HasExited) { throw 'Backend exited before starting production.' }
     if ($BatchPilot) {
+        $productionMayBeRunning=$true
         if (!$reattach) {
-            $current=Call-Api status
+            $current=Read-ProductionStatus $state
             if ($current.policy.mode -eq 'BLOCKED') { $current=Request-Drain }
             $revision=$current.policy.revision
             if (!$ResumeEditorialBatch -and !$Daily) {
@@ -564,19 +600,20 @@ try {
         $deadline=(Get-Date).AddMinutes($MaxRunMinutes)
         do {
             if ($worker.HasExited) { throw 'Backend exited before the pilot settled. Durable checkpoints remain in the pilot root.' }
-            $current=Call-Api status
+            $current=Read-ProductionStatus $state
             if (!$current.active) {
                 if ($current.policy.mode -in @('DISABLED','BLOCKED')) {
                     $final.stopReason=if($current.blocker){$current.blocker}else{$current.policy.mode}
                     break
                 }
                 if (!$Daily -and $current.blocker -in @('VIDEO_TARGET_REACHED','CANDIDATE_BUDGET_EXHAUSTED','AI_BUDGET_EXHAUSTED',
-                    'DISCOVERY_EXHAUSTED','DISCOVERY_FAILED','INVENTORY_FULL')) { $final.stopReason=$current.blocker; break }
+                    'DISCOVERY_EXHAUSTED','INVENTORY_FULL')) { $final.stopReason=$current.blocker; break }
             }
             if (!$Daily -and (Get-Date) -ge $deadline) { $final.stopReason='PILOT_TIME_LIMIT'; break }
             Start-Sleep -Seconds 2
         } while ($true)
         if ($Daily) { $final.result=if($current.policy.mode -eq 'BLOCKED'){'DAILY_BLOCKED'}else{'DAILY_STOPPED'} }
+        $shutdownAuthorized=$true
         return
     }
     $unresolved = @($initialReport.batches | Where-Object {
@@ -608,6 +645,7 @@ try {
     }elseif($RetryTimeout){
         $start.retryTtsTimeout=@{batchId=$BatchId;sessionId=$SessionId;itemId=$ItemId;failedAt=$failure.failedAt}
     }else{$start.retryTtsAdmission=$true}
+    $productionMayBeRunning=$true
     $null=Call-Api start POST $start
     $draining=$false
     $deadline=(Get-Date).AddHours(8)
@@ -622,7 +660,7 @@ try {
             $draining=$true
         }
         if ($poll % 5 -eq 0 -or $wait.status -eq 'BLOCKED') {
-            $current=Call-Api status
+            $current=Read-ProductionStatus $state
             if (!$current.active -and $current.policy.mode -in @('BLOCKED','DISABLED')) { break }
         }
         Start-Sleep -Milliseconds 400
@@ -643,6 +681,7 @@ try {
         $final.resourceBlocker=$wait.blockReason
     }
     $final.result=if ($final.video) {'PASS'} elseif ($wait.status -eq 'BLOCKED') {'BLOCKED'} elseif ($outcome.row.status -in @('TTS_FAILED','RENDER_FAILED')) {'FAILED'} else {'STOPPED_WITHOUT_MP4'}
+    $shutdownAuthorized=$true
 } catch {
     $final.error=$_.Exception.Message
     if ($_.ErrorDetails.Message) {
@@ -655,11 +694,14 @@ try {
     throw
 } finally {
     try {
-        if ($worker -and !$worker.HasExited -and $current.owned) {
+        if ($worker -and !$worker.HasExited -and $productionMayBeRunning -and !$shutdownAuthorized) {
+            $final.lastObservedStatus=$current
+            Write-Warning 'Monitoring ended while the backend may still be producing. Use Status or explicit Stop to manage it.'
+        } elseif ($worker -and !$worker.HasExited -and $current.owned) {
             if (!($Daily -and $current.policy.mode -eq 'BLOCKED' -and !$current.active)) {
                 $null=Request-Drain
                 do {
-                    $current=Call-Api status
+                    $current=Read-ProductionStatus $state
                     if ($current.active -or $current.policy.mode -ne 'DISABLED') { Start-Sleep -Seconds 2 }
                 } while (!$worker.HasExited -and ($current.active -or $current.policy.mode -ne 'DISABLED'))
             }
