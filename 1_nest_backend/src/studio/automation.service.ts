@@ -30,7 +30,6 @@ import {
   ProductPipelineService,
   activeTtsRecovery,
   automaticAiLedgerIds,
-  autonomousProductRequest,
   seriousDraftDurationStatus,
   type AutonomousProductBatch,
   type AutonomousVideoResult,
@@ -46,50 +45,11 @@ import { isBrowserInfrastructureFailure } from '../data-engine/browser-resource-
 import type { AutomationInfrastructureRecovery } from './automation.types';
 import {productionLocalClock, productionWindow} from './automation-window';
 export {productionWindow} from './automation-window';
+import { freshDiscovery, keywordPool, keywordPerformance, nextDiscovery } from './automation-discovery';
 const active = (r: ProductionReservation) =>
   r.status === 'RESERVED' || r.status === 'RUNNING';
 const terminal = (b: AutonomousProductBatch) =>
   !['QUEUED', 'RUNNING'].includes(b.status);
-const DISCOVERY_RECOVERY_DELAY_MS = 60000;
-const EMPTY_DISCOVERY_COOLDOWN_MS = 15 * 60000;
-const freshDiscovery = (row: ProductionReservation) => row.dispatch && !row.dispatch.recovery;
-
-function discoveryKeywords(topic: string) {
-  const variants = ['chia sẻ '+topic, topic+' thực tế'];
-  return [...new Set([topic,...variants.filter(query=>query.length<=120)])].slice(0,3);
-}
-
-function nextDiscovery(topics: string[], reservations: ProductionReservation[], previous: ProductionReservation[], limit: number, now: Date) {
-  const fresh = reservations.filter(freshDiscovery);
-  if (fresh.length >= limit) return {blocker:'DISCOVERY_EXHAUSTED'} as const;
-  const history = [...previous.filter(freshDiscovery), ...fresh]
-    .filter(row=>row.finishedAt && Date.parse(row.finishedAt)<=now.getTime())
-    .sort((a,b)=>Date.parse(a.finishedAt)-Date.parse(b.finishedAt));
-  let nextProbeAt = Infinity;
-  for (let offset=0; offset<topics.length; offset++) {
-    const topic=topics[(fresh.length+offset)%topics.length];
-    const topicRows=history.filter(row=>row.dispatch.topic===topic);
-    const last=topicRows[topicRows.length-1];
-    const lastKeyword=last?.dispatch.discoveryKeyword??topic;
-    if(last?.infrastructureFailure) return {topic,keyword:lastKeyword};
-    for(const keyword of discoveryKeywords(topic)){
-      const rows=topicRows.filter(row=>(row.dispatch.discoveryKeyword??topic)===keyword&&!row.infrastructureFailure);
-      const latest=rows[rows.length-1];
-      if(!latest||latest.discoveryOutcome==='RESULTS'||!latest.discoveryOutcome)return {topic,keyword};
-      let failures=0;
-      for(let i=rows.length-1;i>=0&&rows[i].discoveryOutcome==='FAILED';i--)failures++;
-      const delay=latest.discoveryOutcome==='EMPTY'?EMPTY_DISCOVERY_COOLDOWN_MS:
-        Math.min(30*60000,DISCOVERY_RECOVERY_DELAY_MS*2**Math.min(5,Math.max(0,failures-1)));
-      const retryAt=Date.parse(latest.finishedAt)+delay;
-      if(retryAt<=now.getTime())return {topic,keyword};
-      nextProbeAt=Math.min(nextProbeAt,retryAt);
-    }
-  }
-  return Number.isFinite(nextProbeAt)
-    ? {blocker:'DISCOVERY_RECOVERY_COOLDOWN',nextProbeAt:new Date(nextProbeAt).toISOString()} as const
-    : {blocker:'DISCOVERY_EXHAUSTED'} as const;
-}
-
 const clock = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
 
 function batchPilotWindow(now: Date, schedule: AutomationPolicy['schedule']) {
@@ -131,10 +91,17 @@ export function validateAutomationPolicy(value: AutomationPolicy) {
     new Set(value.topics).size !== value.topics.length ||
     Object.entries(ranges).some(
       ([k, max]) =>
+        (value[k]===null && ['dailyAttemptLimit','dailyDiscoveryLimit'].includes(k)) ? false :
         !Number.isSafeInteger(value[k]) ||
         value[k] < (k === 'dailyRerenderLimit' ? 0 : 1) ||
         value[k] > max,
     ) ||
+    (value.keywordPool!==undefined && (!Array.isArray(value.keywordPool) || value.keywordPool.length>150 ||
+      value.keywordPool.some(row=>!row || !value.topics.includes(row.topic) || typeof row.query!=='string' ||
+        !row.query.trim() || row.query!==row.query.trim() || row.query.length>120 || typeof row.enabled!=='boolean') ||
+      new Set(value.keywordPool.map(row=>JSON.stringify([row.topic,row.query.toLocaleLowerCase('vi').normalize('NFC')]))).size!==value.keywordPool.length)) ||
+    (value.pronunciationReviewTtlHours!==undefined && (!Number.isInteger(value.pronunciationReviewTtlHours) ||
+      value.pronunciationReviewTtlHours<1 || value.pronunciationReviewTtlHours>720)) ||
     !isOperatorRenderPreset(value.renderPreset) ||
     !['EXCEPTION_ONLY', 'REVIEW_BEFORE_RENDER'].includes(
       value.approvalPolicy,
@@ -290,6 +257,8 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
         'productionMode',
         'dailyAttemptLimit',
         'dailyDiscoveryLimit',
+        'keywordPool',
+        'pronunciationReviewTtlHours',
         'dailyRerenderLimit',
         'dailyAiRequestLimit',
         'maxPendingVideos',
@@ -420,7 +389,8 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
       discoveryRetryAt:this.discoveryRetryAt,
       usage: { newVideos, waiting, attempts, discoveryAttempts, discoveryLimit:policy.dailyDiscoveryLimit, rerenders, aiRequests,
         deferredExceptionReviews: day.reservations.filter(row=>row.error==='EXCEPTION_REVIEW_CAPACITY').length },
-      discoveryPlan: policy.topics.map(topic=>({topic,keywords:autonomousProductRequest({topic},topic).keywords})),
+      discoveryPlan: policy.topics.map(topic=>({topic,keywords:keywordPool(policy)
+        .filter(row=>row.enabled&&row.topic===topic).map(row=>row.query)})),
     };
   }
   private async capacity(policy: AutomationPolicy, completedToday: number) {
@@ -431,7 +401,7 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
     return {
       inventoryUsed,
       videoSlots: Math.max(0, policy.maxPendingVideos - inventoryUsed),
-      exceptionReviewSlots: Math.max(0, policy.maxPendingReviews - countOpenExceptionReviews(reviews, videos)),
+      exceptionReviewSlots: Math.max(0, policy.maxPendingReviews - countOpenExceptionReviews(reviews, videos, policy.pronunciationReviewTtlHours)),
       remainingDailyVideos: target===null?null:Math.max(0,target-completedToday),
     };
   }
@@ -453,6 +423,7 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
     const usageBatches=pilotDay?batches.filter(batch=>batch.dispatch?.dayKey===pilotDay):batches;
     return {
       ...status,
+      keywordPerformance: keywordPerformance(days.flatMap(day=>day.reservations),batches),
       days,
       batches,
       inference: this.pipeline.ai?.evaluator?.requestSummary?.(usageBatches.flatMap(batch=>automaticAiLedgerIds(batch)))??null,
@@ -582,6 +553,7 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
       throw Error('AUTOMATION_CORRUPT_STATE');
     const notices: { id: string; text: string }[] = [];
     const policy = await this.policy();
+    const enabledQueries=keywordPool(policy).filter(row=>row.enabled);
     let dirty = false;
     for (const slot of day.reservations.filter((row) => row.dispatch&&(!editorialBatch||row.batchId===editorialBatch))) {
       const batch = batches.find(
@@ -589,6 +561,15 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
       );
       if (!batch) {
         if (slot.batchId) throw Error('AUTOMATION_BATCH_MISSING');
+        if(slot.status==='RESERVED'&&freshDiscovery(slot)&&!enabledQueries.some(row=>
+          row.topic===slot.dispatch.topic&&row.query===(slot.dispatch.discoveryKeyword??slot.dispatch.topic))){
+          slot.status='CANCELLED';
+          slot.finishedAt=now.toISOString();
+          slot.acquisitionAttempts=0;
+          slot.error='DISCOVERY_KEYWORD_DISABLED';
+          dirty=true;
+          continue;
+        }
         if (
           slot.status === 'RESERVED' &&
           canRun &&
@@ -678,7 +659,7 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
           await this.review.closeDraftReviews(batch, row);
           review = await this.review.park(batch, row, video);
         } else if (status === 'WAITING_HUMAN') {
-          review = await this.review.park(batch, row, undefined, policy.maxPendingReviews);
+          review = await this.review.park(batch, row, undefined, policy.maxPendingReviews, policy.pronunciationReviewTtlHours);
           const canResume=canRun && !!review && productionUsage(day).newVideos < (editorialBatch?Math.min(3,policy.dailyVideoLimit):dailyTarget(policy)??Infinity) &&
             (await this.videos()).filter(isWaitingInInventory).length < policy.maxPendingVideos &&
             !this.pipeline.hasActiveAuto() && !this.studio.hasHeavyWorker();
@@ -1010,6 +991,7 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
           await this.review.notify(automationKey('tts-resource',ttsWait.id),'TTS resource blocked · '+ttsWait.id);
         }
       }
+      if(policy.mode==='ENABLED')await this.review.expirePronunciation?.(now,policy.pronunciationReviewTtlHours??72);
       for (const day of days)
         await this.reconcile(
           day,
@@ -1106,7 +1088,7 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
       }
       const slots = await this.capacity(policy, usage.newVideos);
       const capacity = Math.min(3, slots.remainingDailyVideos??Infinity, slots.videoSlots);
-      const attempts = Math.min(10, policy.dailyAttemptLimit - usage.attempts);
+      const attempts = Math.min(10, (policy.dailyAttemptLimit??Infinity) - usage.attempts);
       const aiLimit = policy.dailyAiRequestLimit - usage.aiRequests;
       if (slots.remainingDailyVideos===0) {
         this.blocker = 'VIDEO_TARGET_REACHED';
@@ -1128,8 +1110,8 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
         this.blocker = attempts <= 0 ? 'CANDIDATE_BUDGET_EXHAUSTED' : 'AI_BUDGET_EXHAUSTED';
         return;
       }
-      const discovery=saved?null:nextDiscovery(policy.topics,day.reservations,
-        days.filter(record=>record.dayKey!==day.dayKey).flatMap(record=>record.reservations),policy.dailyDiscoveryLimit,now);
+      const discovery=saved?null:nextDiscovery(policy,day.reservations,
+        [...days.filter(record=>record.dayKey!==day.dayKey),day].flatMap(record=>record.reservations),batches,now);
       if(discovery?.blocker){
         this.blocker=discovery.blocker;
         this.discoveryRetryAt='nextProbeAt' in discovery?discovery.nextProbeAt:null;
@@ -1210,7 +1192,7 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
   }
   resolve(id: string, body: any) {
     this.requireOwner();
-    return this.store.serialize(() => this.review.resolve(id, body));
+    return this.store.serialize(async () => this.review.resolve(id, body, (await this.policy()).pronunciationReviewTtlHours??72));
   }
 
   revise(key: string, body: any) {
@@ -1243,7 +1225,7 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
         usage = productionUsage(day);
       if (
         usage.rerenders >= policy.dailyRerenderLimit ||
-        usage.attempts >= policy.dailyAttemptLimit
+        usage.attempts >= (policy.dailyAttemptLimit??Infinity)
       )
         throw new ConflictException('DAILY_LIMIT_REACHED');
       if (

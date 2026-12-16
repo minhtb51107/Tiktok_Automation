@@ -1000,7 +1000,7 @@ export async function discoverConversations(
         now = new Date().toISOString(),
         seen = new Set(excludeRootIds),
         out: PopularityCandidate[] = [];
-      let previouslySeen = false;
+      const duplicates = new Set<string>();
       for (const row of observed.rows) {
         const identities = (row.subjectUrl ? [row.subjectUrl] : [])
             .map(canonicalPost)
@@ -1008,7 +1008,7 @@ export async function discoverConversations(
           unique = [...new Set(identities.map((x) => x.url))];
         // Ambiguous container may include context cards: keep URLs but never attribute their counters.
         for (const identity of identities) {
-          if (seen.has(identity.id)) { previouslySeen = true; continue; }
+          if (seen.has(identity.id)) { duplicates.add(identity.id); continue; }
           if (out.length >= limit) continue;
           seen.add(identity.id);
           const fields = labelledCounts(row.controls, now),
@@ -1049,11 +1049,11 @@ export async function discoverConversations(
       const evidence: PublicSearchEvidence = {
         cards: observed.diagnostics.cards,
         permalinkAnchors: observed.diagnostics.permalinkAnchors + extraPermalinks,
-        candidates: out.length, emptyMarker, loginMarker, ssrSearchEdges: structured.searchEdges,
+        candidates: out.length, duplicateRootIds:[...duplicates], emptyMarker, loginMarker, ssrSearchEdges: structured.searchEdges,
       };
       recordSearch(evidence);
       if (!out.length) {
-        if (previouslySeen) throw Error('CONVERSATION_NO_NEW_CANDIDATES');
+        if (duplicates.size) throw Error('CONVERSATION_NO_NEW_CANDIDATES');
         const outcome = inspectPublicDiscovery(evidence);
         throw Error(
           outcome === 'NO_RESULTS'

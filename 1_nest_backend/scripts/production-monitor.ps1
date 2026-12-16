@@ -31,6 +31,7 @@ $script:monitorBlockers = @{
     CONVERSATION_RESOURCE_GUARD_STOP_COMMIT = 'Lượt thu thập đã dừng vì bộ nhớ ảo dự phòng xuống dưới ngưỡng bảo vệ.'
     DISCOVERY_EXHAUSTED = 'Đã dùng hết số lượt tìm nguồn cho phép trong ngày.'
     DISCOVERY_RECOVERY_COOLDOWN = 'Đang tạm nghỉ ngắn trước khi thử tìm nguồn lại.'
+    NO_ENABLED_DISCOVERY_KEYWORDS = 'Chính sách hiện không có từ khóa tìm nguồn đang bật.'
     OUTSIDE_SCHEDULE = 'Đang ngoài khung giờ sản xuất đã cấu hình.'
     AI_BUDGET_EXHAUSTED = 'Đã dùng hết ngân sách yêu cầu AI của hôm nay.'
     AI_PROVIDER_COOLDOWN = 'Nhà cung cấp AI đang giới hạn tốc độ — đang chờ tự động kết nối lại.'
@@ -363,7 +364,7 @@ function Get-MonitorOfflineUsage($Day,$Policy) {
         waiting=$waiting
         attempts=$candAttempts+$batchAttempts
         discoveryAttempts=$discoveryAttempts
-        discoveryLimit=$(if($null -ne $Policy.dailyDiscoveryLimit){$Policy.dailyDiscoveryLimit}else{6})
+        discoveryLimit=$(if($Policy -and $Policy.PSObject.Properties['dailyDiscoveryLimit']){$Policy.dailyDiscoveryLimit}elseif($Policy -is [Collections.IDictionary] -and $Policy.Contains('dailyDiscoveryLimit')){$Policy.dailyDiscoveryLimit}else{6})
         rerenders=@($candidates | Where-Object {$_.kind -eq 'RERENDER'}).Count
         aiRequests=$aiReqs
         deferredExceptionReviews=@($rows | Where-Object {$_.error -eq 'EXCEPTION_REVIEW_CAPACITY'}).Count
@@ -739,7 +740,7 @@ function Get-MonitorSnapshot([string]$Root,$Status,$State,$Started,$Now) {
     $offlineConstraints=@()
     if (!$online -and !$Started) {
         if ($aiAvail -and $aiAvail.code) { $offlineConstraints += $aiAvail.code }
-        if ($policy -and $usage -and $null -ne $usage.attempts -and $usage.attempts -ge $policy.dailyAttemptLimit) { $offlineConstraints += 'CANDIDATE_BUDGET_EXHAUSTED' }
+        if ($policy -and $usage -and $null -ne $policy.dailyAttemptLimit -and $null -ne $usage.attempts -and $usage.attempts -ge $policy.dailyAttemptLimit) { $offlineConstraints += 'CANDIDATE_BUDGET_EXHAUSTED' }
         if ($usage -and $usage.discoveryLimit -gt 0 -and $usage.discoveryAttempts -ge $usage.discoveryLimit) { $offlineConstraints += 'DISCOVERY_EXHAUSTED' }
         if ($policy -and $null -ne $inventory -and $inventory -ge $policy.maxPendingVideos) { $offlineConstraints += 'INVENTORY_FULL' }
         if ($null -ne $dailyLimit -and $null -ne $usage.newVideos -and $usage.newVideos -ge $dailyLimit) { $offlineConstraints += 'VIDEO_TARGET_REACHED' }
@@ -1066,11 +1067,13 @@ function Get-MonitorFrame($View,[int]$FrameNumber,[int]$BoxWidth=98) {
     $reqs=if($null -ne $View.ledger.requests){$View.ledger.requests}else{$View.usage.aiRequests}
     $costText=if($null -ne $View.ledger.cost){'{0:F5} USD' -f $View.ledger.cost}else{'—'}
     $attColor=if($null -ne $View.usage.attempts -and $View.policy.dailyAttemptLimit -gt 0 -and $View.usage.attempts -ge $View.policy.dailyAttemptLimit){'Yellow'}else{'White'}
+    $attemptLimit=if($View.policy -and $null -eq $View.policy.dailyAttemptLimit){'không giới hạn'}else{Format-MonitorCount $View.policy.dailyAttemptLimit}
+    $discoveryLimit=if($View.usage -and $null -eq $View.usage.discoveryLimit){'không giới hạn'}else{Format-MonitorCount $View.usage.discoveryLimit}
     $aiColor=if($null -ne $reqs -and $View.policy.dailyAiRequestLimit -gt 0 -and $reqs -ge $View.policy.dailyAiRequestLimit){'Yellow'}else{'White'}
     & $add (New-MonitorBoxRow @(
         @{text='Ngân sách ngày: ';color='DarkGray'},
-        @{text='Ứng viên ';color='Gray'},@{text="$(Format-MonitorCount $View.usage.attempts)/$(Format-MonitorCount $View.policy.dailyAttemptLimit)";color=$attColor},
-        @{text='  ·  Tìm nguồn ';color='Gray'},@{text="$(Format-MonitorCount $View.usage.discoveryAttempts)/$(Format-MonitorCount $(if($View.usage.discoveryLimit){$View.usage.discoveryLimit}else{$View.policy.dailyDiscoveryLimit}))";color='White'},
+        @{text='Ứng viên ';color='Gray'},@{text="$(Format-MonitorCount $View.usage.attempts)/$attemptLimit";color=$attColor},
+        @{text='  ·  Tìm nguồn ';color='Gray'},@{text="$(Format-MonitorCount $View.usage.discoveryAttempts)/$discoveryLimit";color='White'},
         @{text='  ·  AI ';color='Gray'},@{text="$(Format-MonitorCount $reqs)/$(Format-MonitorCount $View.policy.dailyAiRequestLimit)";color=$aiColor},
         @{text='  ·  Token ';color='Gray'},@{text=(Format-MonitorCount $View.ledger.tokens);color='White'},
         @{text='  ·  ';color='Gray'},@{text=$costText;color='White'}

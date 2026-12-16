@@ -9,10 +9,12 @@ export interface AutomationPolicy {
   timezone: 'Asia/Ho_Chi_Minh';
   schedule: { enabled: boolean; start: string; end: string };
   topics: string[];
+  keywordPool?: Array<{topic:string; query:string; enabled:boolean}>;
+  pronunciationReviewTtlHours?: number;
   productionMode: 'INVENTORY' | 'DAILY_TARGET';
   dailyVideoLimit: number;
-  dailyAttemptLimit: number;
-  dailyDiscoveryLimit: number;
+  dailyAttemptLimit: number | null;
+  dailyDiscoveryLimit: number | null;
   dailyRerenderLimit: number;
   dailyAiRequestLimit: number;
   maxPendingVideos: number;
@@ -32,6 +34,7 @@ export const defaultAutomationPolicy = (): AutomationPolicy => ({
   timezone: 'Asia/Ho_Chi_Minh',
   schedule: { enabled: true, start: '23:00', end: '07:00' },
   topics: [],
+  pronunciationReviewTtlHours: 72,
   productionMode: 'INVENTORY',
   dailyVideoLimit: 3,
   dailyAttemptLimit: 15,

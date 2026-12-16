@@ -33,9 +33,14 @@ export function sourceId(item: {
   return item.sourceId ?? item.sourceReference.entityId;
 }
 
-export function countOpenExceptionReviews(reviews: ReviewRequest[], videos: ProducedVideo[]) {
+function pronunciationExpiry(review: ReviewRequest, hours: number) {
+  return review.expiresAt ?? (review.type==='PRONUNCIATION'&&!review.videoId&&Number.isFinite(Date.parse(review.createdAt))
+    ?new Date(Date.parse(review.createdAt)+hours*3600000).toISOString():null);
+}
+
+export function countOpenExceptionReviews(reviews: ReviewRequest[], videos: ProducedVideo[], hours=72) {
   return reviews.filter(review => review.status === 'OPEN' &&
-    (!review.expiresAt || Date.parse(review.expiresAt) > Date.now()) &&
+    !(Date.parse(pronunciationExpiry(review,hours)??'')<=Date.now()) &&
     !videos.some(video => video.id === review.videoId && video.sessionId === review.sessionId &&
       video.versions.some(version => version.version === review.videoVersion &&
         version.sessionRevision === review.sourceRevision))).length;
@@ -47,6 +52,15 @@ export class AutomationReviewService {
     readonly store: AutomationStore,
     readonly studio: StudioService,
   ) {}
+
+  async expirePronunciation(now: Date, hours: number) {
+    for(const review of await this.store.list<ReviewRequest>('reviews')){
+      if(review.status!=='OPEN'||review.type!=='PRONUNCIATION'||review.videoId)continue;
+      const expiresAt=pronunciationExpiry(review,hours);
+      if(expiresAt&&Date.parse(expiresAt)<=now.getTime())
+        await this.store.put('reviews',review.id,{...review,expiresAt,status:'EXPIRED',revision:review.revision+1});
+    }
+  }
 
   async video(key: string) {
     const row = (await this.store.list<ProducedVideo>('videos')).find(
@@ -125,6 +139,7 @@ export class AutomationReviewService {
     result: AutonomousVideoResult,
     video?: ProducedVideo,
     maxOpenExceptions = Infinity,
+    pronunciationTtlHours = 72,
   ) {
     if (video) return this.parkVersion(video, batch.id);
     const all = await this.store.list<ReviewRequest>('reviews');
@@ -164,18 +179,21 @@ export class AutomationReviewService {
       (sameContent(review) && ((['SELECT', 'APPROVE'].includes(review.resolution?.decision) && review.sourceRevision === revision) ||
         (review.resolution?.decision === 'PRONUNCIATION' && revision !== null && review.sourceRevision === revision - 1)))));
     const current = resolved ?? matching.find(review => review.sourceRevision === revision && review.status === 'OPEN' &&
-      (!review.expiresAt || Date.parse(review.expiresAt) > Date.now()));
+      !(Date.parse(pronunciationExpiry(review,pronunciationTtlHours)??'')<=Date.now()));
     if (current) {
       await this.cancelOpen(related, 'SUPERSEDED', current.id);
       return current;
     }
+    const expired=matching.find(review=>review.sourceRevision===revision&&review.type==='PRONUNCIATION'&&
+      (review.status==='EXPIRED'||review.status==='OPEN'&&Date.parse(pronunciationExpiry(review,pronunciationTtlHours)??'')<=Date.now()));
+    if(expired)return expired;
     // Generate a new identity even if an earlier, now cancelled snapshot had
     // the same inputs. An old optimistic revision must never become usable again.
     const snapshot = automationKey('review-obligation', batch.id, result.sourceUrl, revision, type, reason, termKey(terms), options);
     const superseded = new Set(related.filter(review => review.status === 'OPEN').map(review => review.id));
     const videos = Number.isFinite(maxOpenExceptions) ? await this.store.list<ProducedVideo>('videos') : [];
     const otherReviews = all.filter(review => !superseded.has(review.id));
-    let hasCapacity = countOpenExceptionReviews(otherReviews, videos) < maxOpenExceptions;
+    let hasCapacity = countOpenExceptionReviews(otherReviews, videos, pronunciationTtlHours) < maxOpenExceptions;
     if (!hasCapacity) {
       // Another draft can be reconciled later in this tick. A review whose
       // source revision is already stale cannot reserve an actionable slot.
@@ -190,7 +208,7 @@ export class AutomationReviewService {
         }
       }
       hasCapacity = countOpenExceptionReviews(otherReviews.filter(review =>
-        !revisions.has(review.sessionId) || revisions.get(review.sessionId) === review.sourceRevision), videos) < maxOpenExceptions;
+        !revisions.has(review.sessionId) || revisions.get(review.sessionId) === review.sourceRevision), videos, pronunciationTtlHours) < maxOpenExceptions;
     }
     const key = automationKey(snapshot, matching.filter(review => review.sourceRevision === revision).length);
     await this.cancelOpen(related, 'SUPERSEDED', hasCapacity ? key : null);
@@ -200,7 +218,8 @@ export class AutomationReviewService {
       id: key, shortId: key.slice(0, 12), revision: 1, type, batchId: batch.id,
       sessionId: result.sessionId, sourceRevision: revision, candidateUrl: result.sourceUrl,
       evaluationVersion: result.editorial?.version, options, status: 'OPEN',
-      createdAt: new Date().toISOString(), expiresAt: null, reason,
+      createdAt: new Date().toISOString(),
+      expiresAt:type==='PRONUNCIATION'?new Date(Date.now()+pronunciationTtlHours*3600000).toISOString():null, reason,
       ...(terms ? { ambiguousTerms: terms } : {}),
     };
     await this.store.put('reviews', key, review);
@@ -268,7 +287,7 @@ export class AutomationReviewService {
     await this.store.put('reviews', key, review);
     return review;
   }
-  async resolve(key: string, body: any) {
+  async resolve(key: string, body: any, pronunciationTtlHours=72) {
     const requestId = automationRequestId(body?.requestId);
     const row = await this.review(key);
     const digest =
@@ -291,7 +310,7 @@ export class AutomationReviewService {
     if (
       row.status !== 'OPEN' ||
       row.revision !== body.revision ||
-      (row.expiresAt && Date.parse(row.expiresAt) <= Date.now())
+      Date.parse(pronunciationExpiry(row,pronunciationTtlHours)??'') <= Date.now()
     )
       throw new ConflictException('STALE_REVIEW');
     const session = row.sessionId && (body.decision!=='REJECT'||row.videoId)

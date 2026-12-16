@@ -7,6 +7,7 @@ import {
   AutomationService,
   productionUsage,
   productionWindow,
+  validateAutomationPolicy,
 } from './automation.service';
 import { AutomationReviewService } from './automation-review.service';
 import {
@@ -15,6 +16,7 @@ import {
   type ReviewRequest,
 } from './automation.types';
 import { ProductPipelineService } from './product-pipeline';
+import { keywordOutcome, nextDiscovery } from './automation-discovery';
 
 let root: string;
 const keys = [
@@ -49,6 +51,44 @@ afterEach(async () => {
 function store() {
   return Object.assign(new AutomationStore(), { root });
 }
+
+it('migrates to exact topics and paces unlimited discovery',()=>{
+  const policy={...defaultAutomationPolicy(),topics:['công sở']};
+  const now=new Date('2026-12-16T08:00:00+07:00');
+  expect(nextDiscovery(policy,[],[],[],now)).toMatchObject({keyword:'công sở'});
+  const keywords=[{topic:'công sở',query:'đi làm',enabled:true},{topic:'công sở',query:'đồng nghiệp',enabled:true}];
+  const queryPolicy={...policy,keywordPool:keywords,dailyDiscoveryLimit:null,dailyAttemptLimit:null};
+  expect(validateAutomationPolicy(queryPolicy)).toEqual(queryPolicy);
+  expect(()=>validateAutomationPolicy({...queryPolicy,keywordPool:[{topic:'khác',query:'đi làm',enabled:true}]}))
+    .toThrow('INVALID_AUTOMATION_POLICY');
+  const saturated={dispatch:{topic:'công sở',discoveryKeyword:'đi làm'},finishedAt:new Date(+now-1000).toISOString(),
+    discoveryErrors:['CONVERSATION_NO_NEW_CANDIDATES'],discoveryOutcome:'EMPTY'} as any;
+  expect(keywordOutcome(saturated)).toBe('DUPLICATE_SATURATION');
+  expect(nextDiscovery(queryPolicy,[saturated],[saturated],[],now)).toMatchObject({blocker:'DISCOVERY_RECOVERY_COOLDOWN'});
+  expect(nextDiscovery(queryPolicy,[saturated],[saturated],[],new Date(+now+60000))).toMatchObject({keyword:'đồng nghiệp'});
+  expect(nextDiscovery({...queryPolicy,keywordPool:keywords.map(row=>({...row,enabled:false}))},[],[],[],now))
+    .toMatchObject({blocker:'NO_ENABLED_DISCOVERY_KEYWORDS'});
+});
+
+it('migrates legacy pronunciation expiry without approving or reopening the same obligation',async()=>{
+  const db=store(), now=new Date();
+  const studio={load:async()=>({revision:2,items:[]})};
+  const review=new AutomationReviewService(db,studio as any);
+  const batch={id:'batch'} as any;
+  const row={sessionId:'draft',sourceUrl:'https://www.threads.com/@author/post/OLD',warnings:['PRONUNCIATION_REVIEW_REQUIRED','25t']} as any;
+  const opened=await review.park(batch,row);
+  const older={...opened,createdAt:new Date(+now-73*3600000).toISOString(),expiresAt:null};
+  await db.put('reviews',opened.id,older);
+  await db.put('videos','video',{schemaVersion:'automation-video/1',id:'video',sessionId:'draft',
+    currentVersion:1,reviewStatus:'PENDING',versions:[{version:1,sessionRevision:2}]});
+  await db.put('reviews','finished',{...older,id:'finished',type:'VIDEO_REVIEW',videoId:'video',videoVersion:1});
+  await review.expirePronunciation(now,72);
+  expect(await review.park(batch,row)).toMatchObject({id:opened.id,status:'EXPIRED',revision:opened.revision+1});
+  expect(await review.review(opened.id)).not.toHaveProperty('resolution');
+  expect(await review.review('finished')).toMatchObject({status:'OPEN',expiresAt:null});
+  expect(await review.park(batch,{...row,sessionId:'new',sourceUrl:'https://www.threads.com/@author/post/NEW'},undefined,1))
+    .toMatchObject({status:'OPEN'});
+});
 
 it('RetryAI wakes only the existing scheduler when a provider probe is due',async()=>{
   const db=store();
@@ -884,7 +924,8 @@ it.each(['EMPTY','UNKNOWN'] as const)('bounds %s discovery independently of cand
     listAuto:async()=>batches,hasActiveAuto:()=>false,productionLiveAuthorized:()=>true,startAuto:dispatch,
   } as any,studio as any);
   Object.assign(service,{owned:true,runtimePreflight:async()=>true});
-  await service.configure({requestId:'configure',revision:0,policy:{topics:[topic]}},'PATCH');
+  await service.configure({requestId:'configure',revision:0,policy:{topics:[topic],keywordPool:
+    [topic,'chia sẻ '+topic,topic+' thực tế'].map(query=>({topic,query,enabled:true}))}},'PATCH');
   await service.configure({requestId:'enable',revision:1},'START');
   const tick=async(offset:number)=>{moment=new Date(+date+offset);await service.tick(moment);};
   await tick(0);

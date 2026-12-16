@@ -5,6 +5,7 @@ import { promises as fs } from 'fs';
 import * as path from 'path';
 import { replaceFile } from './atomic-file';
 import { prepareTtsInput } from './speech-normalizer';
+import { offlineNormalize } from './offline-normalization';
 import type { StudioSession } from './studio.contracts';
 import { isOperatorRenderPreset, type OperatorRenderPreset, type RenderManifest } from './render.types';
 import { StudioService } from './studio.service';
@@ -114,6 +115,8 @@ export interface AutonomousVideoResult {
   editorial?: { version: string; routes: RoutingDecision[]; deferredSourceIds: string[];
     collectedReplies: number; latencyMs?: number; providerFailures?: number; completedReplyCoverage?: boolean };
   durationPool?: DurationSource[];
+  durationFeasible?: boolean;
+  pronunciationAlternative?: string[];
   durationCorrection?: string[];
   failureCode?: 'AI_BUDGET_EXHAUSTED' | 'AI_PROVIDER_FAILED' | 'AI_SCHEMA_INVALID' |
     'CONTENT_NOT_ENOUGH' | 'CONTENT_DURATION_TOO_LONG' | 'CONTENT_QUALITY_FAILED';
@@ -195,6 +198,7 @@ export interface AutonomousProductBatch {
   discoveryRunId: string | null;
   discoveryProvider?: DiscoveryProviderId;
   collected?: { discoveredRoots: number; collectedReplies: number; collectedRoots?:number;
+    duplicateSourceIds?: string[];
     discoveredSourceIds?:string[]; collectedSourceIds?:string[]; attemptedRootIds?:string[]; execution?:'LIVE'|'SYNTHETIC' };
   inference?: import('../data-engine/ai-provider').AiRequestSummary;
   ttsWait?: TtsResourceWait;
@@ -550,6 +554,31 @@ export function productStageSnapshot(
 
 export function activeTtsRecovery(batch: AutonomousProductBatch) {
   return batch.ttsAdmissionContinuation??batch.ttsTimeoutRecovery??batch.ttsWait;
+}
+
+export function pronunciationAlternative(session: StudioSession, root: DurationSource, replies: DurationSource[], speed: number) {
+  const items=new Map(session.items.map(item=>[canonicalPost(item.sourceUrl)?.id,item]));
+  const clean=(source:DurationSource)=>{
+    const item=items.get(source.id);
+    if(!item||item.displayText!==source.text||
+      (item.sourceReference.entityType==='COMMENT'&&classifyReplyPromotion(item.displayText)==='ADVERTISEMENT'))return false;
+    const proposed=offlineNormalize(item).proposedSpokenText;
+    return !!proposed&&draftSpeechEligibility(proposed,item.pronunciationOverrides).eligible;
+  };
+  if(!clean(root))return null;
+  const measured=(source:DurationSource)=>({
+    ...source,measuredSeconds:currentNarration(session,items.get(source.id))?.durationMs/1000||undefined,
+  });
+  // One selection is committed. Inspect at most three ranked verified subsets.
+  for(const plan of durationPlans(measured(root),replies.filter(clean).map(measured),speed,true).slice(0,3)){
+    const ids=[root.id,...plan.ids];
+    const selected=new Set(ids);
+    if(session.items.filter(item=>item.selected).length===ids.length&&
+      session.items.filter(item=>item.selected).every(item=>selected.has(canonicalPost(item.sourceUrl)?.id)))continue;
+    const projected={...session,items:session.items.map(item=>({...item,selected:selected.has(canonicalPost(item.sourceUrl)?.id)}))};
+    if(!sourceBlockers(projected).length)return ids;
+  }
+  return null;
 }
 
 @Injectable()
@@ -1162,7 +1191,7 @@ export class ProductPipelineService {
       record.historicalReplay??=this.savedPronunciationEvidence(row,items);
       await this.saveAuto(batch);
     }
-    if(!row.editorialRecovery?.speechRecovery&&!row.editorialRecovery?.mediaRecovery&&!attempt&&targets.length&&targets.length<=24&&targets.reduce((n,row)=>n+row.originalText.length+row.text.length,0)<=12000&&
+    if(!row.pronunciationAlternative&&!row.editorialRecovery?.speechRecovery&&!row.editorialRecovery?.mediaRecovery&&!attempt&&targets.length&&targets.length<=24&&targets.reduce((n,row)=>n+row.originalText.length+row.text.length,0)<=12000&&
       (!record.fallback||correctLegacy)&&config?.credential==='present'&&spent()<limit&&Date.now()<deadlineAt&&
       !batch.dispatch?.recovery?.cacheOnly){
       attempt={version:DRAFT_PRONUNCIATION_VERSION,inputHash,status:'RESERVED'};
@@ -1251,7 +1280,7 @@ export class ProductPipelineService {
         current=await this.applyDurationSelection(current,result.durationCorrection??result.selectedSourceIds);
       current = await this.studio.restoreOperatorAvatars(id, current.revision);
       current = await this.studio.applyAutomaticSeriousAssets(id, current.revision, 'DEFER');
-      const prepare=async()=>{
+      const prepare=async():Promise<boolean>=>{
         if(current.items.some(item=>item.selected&&item.metadata?.media?.length))
           current=await this.studio.prepareAutomaticSourceMedia(id,current.revision);
         current=await this.studio.normalizeAutomaticDraft(id,current.revision);
@@ -1276,6 +1305,26 @@ export class ProductPipelineService {
           }
         }
         if(ambiguous.length||unsafe.length){
+          if(!continuation&&!result.audioExecution?.length&&!result.pronunciationAlternative&&!result.durationCorrection&&!result.reviewedChoice&&
+            !result.editorialRecovery&&result.collectionId&&result.assessmentId&&result.durationPool?.length){
+            const {collection}=await this.conversations.engine.collection(result.collectionId);
+            const assessment=await this.ai.evaluator.get(result.assessmentId);
+            const cascade=cascadeConversation(collection,new Date().toISOString(),[batch.request.topic]);
+            if(assessment.collectionId!==result.collectionId||assessment.rootSourceId!==cascade.root.id||
+              canonicalPost(collection.root.url)?.url!==canonicalPost(result.sourceUrl)?.url)throw Error('AUTOMATION_ASSESSMENT_SOURCE_MISMATCH');
+            const accepted=new Set(assessment.candidates.filter(row=>assessedReplyDecision(row)==='ACCEPT').map(row=>row.sourceId));
+            const originallyEligible=new Set(result.durationPool.map(row=>row.id));
+            const pool=cascade.pool.filter(row=>accepted.has(row.id)&&originallyEligible.has(row.id));
+            const alternative=pronunciationAlternative(current,cascade.root,pool,batch.request.speed);
+            if(alternative){
+              await this.checkAuto(batch);
+              result.pronunciationAlternative=alternative;
+              result.selectedSourceIds=alternative;
+              await this.saveAuto(batch);
+              current=await this.applyDurationSelection(current,alternative);
+              return prepare();
+            }
+          }
           result.status='WAITING_HUMAN';result.warnings=['PRONUNCIATION_REVIEW_REQUIRED',...new Set([...ambiguous,...unsafe])];return false;
         }
         result.warnings=(result.pronunciation.advisories.length||result.pronunciation.literalFallbacks.length)?['DRAFT_PRONUNCIATION_ADVISORY']:[];
@@ -1431,7 +1480,7 @@ export class ProductPipelineService {
       report.rejected.push({sourceId:collection.root.id,reason:rootPromotion});
       row.status='QUALITY_FAILED';row.failureCode='CONTENT_QUALITY_FAILED';row.warnings=[rootPromotion];return;
     }
-    const cascade=cascadeConversation(collection,new Date().toISOString(),[batch.request.topic,...batch.request.keywords]);
+    const cascade=cascadeConversation(collection,new Date().toISOString(),[batch.request.topic]);
     const retained=cascade.rows.filter(entry=>{
       const candidate=assessment.candidates.find(row=>row.sourceId===entry.row.id);
       if(!report.originalSourceIds.includes(entry.row.id)&&(!session.items.some(item=>canonicalPost(item.sourceUrl)?.id===entry.row.id&&
@@ -1477,7 +1526,7 @@ export class ProductPipelineService {
     }
     let cascade:ReturnType<typeof cascadeConversation>;
     try {
-      cascade=cascadeConversation(collection,new Date().toISOString(),[batch.request.topic,...batch.request.keywords]);
+      cascade=cascadeConversation(collection,new Date().toISOString(),batch.dispatch?[batch.request.topic]:[batch.request.topic,...batch.request.keywords]);
     }catch(error){
       if(!/^QUALITY_(CAPTURE|ROOT)_/.test((error as Error).message))throw error;
       rejectRoot((error as Error).message);return;
@@ -1499,6 +1548,7 @@ export class ProductPipelineService {
     result.editorial={version:EVALUATION_VERSION,routes:[],deferredSourceIds:[],collectedReplies:collection.replies.length};
     for(const item of evidence.values())if(item.hardBlockers.length)remember(routeEvaluation(item));
     const plans=durationPlans(cascade.root,cascade.pool,batch.request.speed,true);
+    result.durationFeasible=plans.length>0;
     if(rootEvidence.hardBlockers.length||!plans.length){
       if(!plans.length)rootEvidence.hardBlockers.push('NO_DURATION_FEASIBLE_SOURCE_SUBSET');
       remember(routeEvaluation(rootEvidence));persistRoutes();
@@ -1655,7 +1705,7 @@ export class ProductPipelineService {
         !Number.isFinite(observedAt) || observedAt > now || now-observedAt > 24*60*60_000)
       return null;
     if(cacheOnly){
-      const cascade=cascadeConversation(record.collection,new Date(now).toISOString(),[batch.request.topic,...batch.request.keywords]);
+      const cascade=cascadeConversation(record.collection,new Date(now).toISOString(),[batch.request.topic]);
       const input={collectionId:result.collectionId,collection:record.collection,style:'SERIOUS' as const,heuristic:record.evaluation};
       const exact=await this.ai.evaluator.cachedAssessment(input,new Set(cascade.legacyIds));
       const cachedTopic=await this.ai.evaluator.rootTopic(root.id,root.originalText,batch.request.topic,false);
@@ -1978,6 +2028,9 @@ export class ProductPipelineService {
             attemptedRootIds:run.attemptedRootIds??(run.urls??[]).slice(0,run.targetCursor).map(url=>canonicalPost(url)?.id).filter(Boolean),
             collectedReplies:run.collections.reduce((n,c)=>n+c.replies.length,0),
           };
+          const duplicateObservations=(run.accessAudits??[]).flatMap(audit=>
+            'searchEvidence' in audit&&audit.searchEvidence?.duplicateRootIds?[audit.searchEvidence.duplicateRootIds]:[]);
+          if(duplicateObservations.length)job.collected.duplicateSourceIds=[...new Set(duplicateObservations.flat())];
           job.errors = [...new Set([...job.errors,...autonomousDiscoveryErrors(run)])];
           const cleanupUnverified=(run.accessAudits??[]).some(a=>a.resources&&
             (!a.resources.cleanupVerified||!a.resources.monitorExited||a.resources.remainingPids?.length!==0));

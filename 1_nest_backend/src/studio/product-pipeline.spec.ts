@@ -750,3 +750,23 @@ it.each(['DRAFT_CREATED','PREPARED'])('rechecks a cached selected course catalog
   expect(studio.normalizeAutomaticDraft).not.toHaveBeenCalled();
   expect(studio.productionRenderHandoff).not.toHaveBeenCalled();
 });
+import { pronunciationAlternative } from './product-pipeline';
+
+it('uses a verified alternative after a numeric pronunciation blocker',()=>{
+  const rootText='kinh nghiệm học tập '.repeat(35).trim();
+  const safeText='mình thường trao đổi với đồng nghiệp về cách chuẩn bị hồ sơ '.repeat(12).trim();
+  const blockedText='Mình làm việc từ khi 25t.';
+  const make=(id:string,type:'POST'|'COMMENT',body:string,selected:boolean)=>{
+    const url='https://www.threads.com/@fixture/post/'+id;
+    return {id,revision:0,sourceUrl:url,selected,originalText:body,spokenText:body,displayText:body,
+      author:{handle:'fixture'},rawExtraction:{url,handle:'fixture',text:body},
+      sourceReference:{entityType:type,entityId:id},observationEvidence:{level:'PARENT_VERIFIED',targetUrl:'https://www.threads.com/@fixture/post/root'}};
+  };
+  const current={project:{style:'SERIOUS'},items:[make('root','POST',rootText,true),
+    make('blocked','COMMENT',blockedText,true),make('safe','COMMENT',safeText,false)]} as any;
+  const root={id:'root',text:rootText,score:80};
+  const pool=[{id:'safe',text:safeText,score:80,parentId:'root'}, {id:'blocked',text:blockedText,score:90,parentId:'root'}];
+  expect(pronunciationAlternative(current,root,pool,1.3)).toEqual(['root','safe']);
+  current.items[2].observationEvidence.level='OBSERVED_ON_TARGET_PAGE';
+  expect(pronunciationAlternative(current,root,pool,1.3)).toBeNull();
+});

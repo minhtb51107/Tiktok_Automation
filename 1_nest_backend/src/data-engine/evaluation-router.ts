@@ -178,6 +178,9 @@ export interface DurationSource {
   measuredSeconds?: number;
   mixedPromotion?: boolean;
 }
+// Fitted from 15 hash-matched historical my_yen WAVs across three sessions.
+// The final render guard still uses measured duration.
+export const PRE_SYNTHESIS_TOKENS_PER_MINUTE = 209;
 export function durationPlans(
   root: DurationSource,
   replies: DurationSource[],
@@ -232,11 +235,10 @@ export function durationPlans(
       0,
     );
     if (min > 90 || max < 60) continue;
-    // The incident replay measured 50.076 seconds of speech for 245 source
-    // tokens at 1.3x (~226 tokens/min at 1x). Require a margin over optimistic
-    // estimates before buying audio. Measured assets always take precedence.
-    if(preSynthesis&&members.reduce((sum,row)=>sum+(row.measuredSeconds??duration(row.tokens,225)),0)<60)continue;
-    const expectedSeconds = (min + max) / 2;
+    const expectedSeconds=preSynthesis
+      ?members.reduce((sum,row)=>sum+(row.measuredSeconds??duration(row.tokens,PRE_SYNTHESIS_TOKENS_PER_MINUTE)),0)
+      :(min+max)/2;
+    if(preSynthesis&&expectedSeconds<60)continue;
     const utility =
       members.slice(1).reduce((sum, row) => sum + row.score, 0) /
         Math.max(1, members.length - 1) +

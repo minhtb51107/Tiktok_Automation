@@ -31,6 +31,10 @@ param(
     [ValidateSet('INVENTORY','DAILY_TARGET')][string]$ProductionMode,
     [ValidateRange(1,100)][int]$InventoryCapacity,
     [ValidateRange(1,100)][int]$DiscoveryBudget,
+    [string]$KeywordPoolFile,
+    [ValidateRange(1,720)][int]$PronunciationReviewTtlHours,
+    [switch]$UnlimitedDiscovery,
+    [switch]$UnlimitedCandidates,
     [ValidateRange(1,100)][int]$AdditionalVideos = 1,
     [ValidateRange(1,120)][int]$AiRequestBudget = 120,
     [switch]$UseSchedule,
@@ -78,9 +82,26 @@ $policyPatch=@{}
 if ($policyAction) {
     foreach($field in @{
         VideoTarget='dailyVideoLimit';AttemptBudget='dailyAttemptLimit';ProductionMode='productionMode'
-        InventoryCapacity='maxPendingVideos';DiscoveryBudget='dailyDiscoveryLimit'
+        InventoryCapacity='maxPendingVideos';DiscoveryBudget='dailyDiscoveryLimit';PronunciationReviewTtlHours='pronunciationReviewTtlHours'
     }.GetEnumerator()) {
         if($PSBoundParameters.ContainsKey($field.Key)){$policyPatch[$field.Value]=$PSBoundParameters[$field.Key]}
+    }
+    if($KeywordPoolFile){
+        $poolJson=[IO.File]::ReadAllText((Resolve-Path -LiteralPath $KeywordPoolFile).Path,[Text.Encoding]::UTF8)
+        if(!$poolJson.TrimStart().StartsWith('[')){throw 'KeywordPoolFile must contain a JSON array.'}
+        $parsedPool=ConvertFrom-Json -InputObject $poolJson
+        $policyPatch.keywordPool=@(foreach($entry in $parsedPool){
+            if($null -eq $entry){throw 'KeywordPoolFile entries must be keyword objects.'}
+            $entry
+        })
+    }
+    if($UnlimitedDiscovery){
+        if($PSBoundParameters.ContainsKey('DiscoveryBudget')){throw 'Choose DiscoveryBudget or UnlimitedDiscovery.'}
+        $policyPatch.dailyDiscoveryLimit=$null
+    }
+    if($UnlimitedCandidates){
+        if($PSBoundParameters.ContainsKey('AttemptBudget')){throw 'Choose AttemptBudget or UnlimitedCandidates.'}
+        $policyPatch.dailyAttemptLimit=$null
     }
     if ($Action -eq 'Configure' -and !$policyPatch.Count) { throw 'Provide at least one policy option to Configure.' }
 }
@@ -233,6 +254,7 @@ function Assert-OrdinalTopics($Expected,$Actual,[string]$Source) {
     }
 }
 function Set-VerifiedPilotPolicy($Requested,[int]$Revision) {
+    $Requested.keywordPool=@($Requested.topics | ForEach-Object {@{topic=$_;query=$_;enabled=$true}})
     $wire=@{}
     $patched=Call-Api policy PATCH @{requestId=[guid]::NewGuid().ToString();revision=$Revision;policy=$Requested} $wire
     $readBack=Call-Api policy

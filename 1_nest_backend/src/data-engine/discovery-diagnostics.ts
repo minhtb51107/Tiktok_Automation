@@ -36,6 +36,7 @@ export interface PublicSearchEvidence {
   cards: number;
   permalinkAnchors: number;
   candidates: number;
+  duplicateRootIds?: string[];
   emptyMarker: 'EN' | 'VI' | null;
   loginMarker: 'REQUIRED' | 'PROMPT' | null;
   ssrSearchEdges: 'NONEMPTY' | 'EMPTY' | 'UNOBSERVED';

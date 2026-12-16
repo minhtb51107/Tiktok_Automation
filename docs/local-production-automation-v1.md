@@ -37,6 +37,46 @@ use this default for ongoing production. Bounded pilots retain their daily
 target. Setting a daily target explicitly selects `DAILY_TARGET`; selecting
 `INVENTORY` keeps the saved number available for a later switch.
 
+### Phase 1 keyword policy
+
+Policies without a keyword pool search each saved topic verbatim. To approve
+new search terms for an existing topic, provide a UTF-8 JSON array of
+`{"topic":"kinh nghiệm đi làm","query":"đi làm","enabled":true}` objects
+to `Configure -KeywordPoolFile`. The file replaces the explicit pool. Set
+`enabled:false` to pause a query, omit it to remove it, or include an empty
+array to pause fresh discovery. Keep the full approved editorial topic in
+`topic` when using a short search query.
+
+Proposed query groups for operator review
+
+| Group | Queries |
+| --- | --- |
+| Công sở | đi làm, công sở, đồng nghiệp |
+| Tuyển dụng | phỏng vấn, tìm việc, deal lương |
+| Sinh viên | thực tập, mới ra trường, sinh viên năm cuối |
+| Trải nghiệm | nghỉ việc, sếp, bài học đi làm |
+
+The scheduler uses recorded yield and prioritizes finished, editorially
+accepted and duration-feasible work. Up to one in four eligible discovery
+opportunities favors the least explored query. A saturated query is
+deprioritized while another eligible query is available. `GET /report`
+includes per-topic and per-query counts, failure categories and elapsed
+batch time. Legacy records may lack duplicate observations, and the report
+includes the number of searches with duplicate telemetry.
+
+The existing `Configure` action accepts `-UnlimitedDiscovery` and
+`-UnlimitedCandidates` independently. The equivalent policy values are
+`dailyDiscoveryLimit:null` and `dailyAttemptLimit:null`. Unlimited mode
+paces fresh discovery by at least one minute after the last settled search
+batch and retains per-query cooldown, the per-batch limit, the inventory
+target and all AI and resource admission checks.
+
+`Configure -PronunciationReviewTtlHours 72` controls new pronunciation
+reviews and provides a legacy fallback where a review has no saved expiry.
+Legacy expiry is measured from the original creation time. Expired
+review history remains available and the same unchanged obligation stays
+expired. Finished-video review states retain their existing rules.
+
 Build once in the official workspace after a code update. Then run this in
 terminal A from the repository root.
 
@@ -405,6 +445,59 @@ contains discovery, collection and editorial outcomes, open reviews,
 provider usage, per-video audio and render telemetry, verified MP4 paths and
 SHA-256 hashes, and the final scheduler state. PASS requires three distinct,
 machine-validated MP4s from LIVE-discovered roots in that pilot window.
+
+## Phase 1 acceptance protocol
+
+Build the backend and run the read-only replay against recorded data:
+
+```powershell
+node .\1_nest_backend\scripts\replay-production-strategy.cjs 'D:\TikTokAutomationData\production\pilot-20261206' '2026-12-16T17:44:14+07:00'
+```
+
+The replay measures historical outcomes by exact query, checks local WAV
+headers against FFprobe evidence and the saved narration hash, compares
+duration errors, and previews expiry without writing reviews. Query filtering
+is a retrospective comparison of observed searches. Untried keywords need
+LIVE measurement before making claims about yield.
+
+The December 16 replay found 19 distinct candidates with recorded usable
+duration evidence across 30 historical reservations. The existing exact
+topic accounts for 18 across 16 of those reservations. Four parked drafts
+had a verified alternative subset in the replay. The 72-hour expiry would
+release all ten open pronunciation reviews while preserving two linked
+finished-video reviews.
+
+All 15 measured WAV assets across three sessions were matched to saved
+source text. Mean absolute narration error was 1.05 seconds at the preceding
+225-token rate and 0.88 seconds at the fitted 209-token rate. Holding out
+one session at a time gave 1.17 seconds of mean absolute error. Both rates
+had zero false rejections among the two measured drafts in the 60–90-second
+range.
+
+For the later LIVE acceptance, obtain approval for a specific source scope,
+three or four queries, a monetary ceiling and an AI request ceiling. Use the
+existing owned backend and an isolated acceptance root with a documented
+baseline inventory. Set a target of three added DRAFT videos with at least
+three free inventory slots. Bound the run to two hours, 12 discovery
+attempts and 15 candidate acquisitions, with the tighter provider and AI
+ceilings taking precedence. Keep publishing disabled and collect the report
+once the target or the first stop condition is reached. Stop sooner on access
+restrictions, unresolved resource failure or budget exhaustion.
+
+Configure the isolated backend with the authenticated policy API while it is
+disabled. Patch the approved `topics` and `keywordPool`, `productionMode:
+INVENTORY`, `maxPendingVideos` equal to current occupancy plus three,
+`dailyDiscoveryLimit:12`, `dailyAttemptLimit:15` and the approved
+`dailyAiRequestLimit`. Use the same spending ceiling in the provider
+configuration. Call `POST /start` once with the new policy revision. At the
+two-hour deadline, use `POST /stop` to drain any already-admitted work.
+
+Record each query, unique roots, exact verified collections, editorial
+outcomes, provider cost and requests, post-TTS duration, saved video ID,
+MP4 hash and final inventory count. Require three distinct usable 60–90
+second videos, correct inventory entries and zero manual intervention
+between candidates. Verify that an individual rejected or parked candidate
+allows the next eligible candidate to run. Document final publication state.
 
 ## Terminal production dashboard
 
