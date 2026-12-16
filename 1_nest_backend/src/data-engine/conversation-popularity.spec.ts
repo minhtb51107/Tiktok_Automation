@@ -65,7 +65,7 @@ describe('DATA04 popularity — synthetic', () => {
     });
     expect(ranked.selected).toEqual([unknown.url]);
     expect(ranked.ranked[0].thresholdStatus).toBe('UNKNOWN');
-    expect(ranked.status).toBe('PARTIAL');
+    expect(ranked.status).toBe('UNKNOWN');
   });
   test('ranks observed query relevance before unrelated engagement without inventing metadata', () => {
     const relevant=p('A',10),popular=p('B',1000);
@@ -113,4 +113,19 @@ describe('DATA04 popularity — synthetic', () => {
     expect(emptyRow.rootWords).toBe(0);
     expect(emptyRow.reportedReplies).toBeNull();
   });
+});
+
+
+test('content-first ranks available discussion signals even with no observed engagement', () => {
+  const brief={...p('BRIEF',null),publishedAt:null,originalText:'Hay quá!'};
+  const useful={...p('USEFUL',null),publishedAt:null,originalText:
+    'Mình trồng rau trên ban công ba năm. Khi chuyển sang tưới vào sáng sớm, lá ít héo hơn. ' +
+    'Chậu sâu giữ nước tốt nhưng cần thêm lỗ thoát nước. Mọi người có kinh nghiệm với đất pha xơ dừa không?'};
+  const candidates=[brief,useful].map((post,observedOrder)=>({url:post.url,post,observedOrder}));
+  const result=rankCandidates(candidates,1,'2026-11-01T02:00:00Z',{contentFirst:true});
+  expect(result.selected).toEqual([useful.url]);
+  expect(result.ranked).toEqual([
+    expect.objectContaining({url:useful.url,score:null,interactionTotal:null}),
+    expect.objectContaining({url:brief.url,score:null,interactionTotal:null}),
+  ]);
 });

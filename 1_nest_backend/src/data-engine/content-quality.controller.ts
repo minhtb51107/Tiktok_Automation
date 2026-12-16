@@ -3,7 +3,7 @@ import { DataStudioService } from './data.controller';
 import { ContentDiscovery, type QualityProvider } from './content-discovery';
 import { createTinySearchDiscover, tinySearchCollectionAuthorized } from './tinysearch';
 import { canonicalPost } from './conversation-identity';
-import { discoverConversations,enrichConversation } from './conversation-public';
+import { canonicalPublicFeed,discoverPublicFeed,discoverConversations,enrichConversation } from './conversation-public';
 import { CONTENT_SELECTION } from './content-selection';
 import { ConversationStudioService } from './conversation.controller';
 @Injectable()
@@ -15,13 +15,23 @@ export class ContentQualityService {
     const discover:QualityProvider['discover']=id==='TINYSEARCH'
       ?createTinySearchDiscover(data.engine.store)
       :(keyword,audit,limit,options)=>discoverConversations(keyword,audit,limit,options?.excludeRootIds);
-    this.engine=new ContentDiscovery(data.engine,{id,execution:'LIVE',discover,enrich:(url,audit,budget)=>{
+    this.engine=new ContentDiscovery(data.engine,{id,execution:'LIVE',discover,
+      ...(id==='THREADS_PUBLIC_BROWSER'?{authorizedFeeds:()=>this.authorizedFeeds(),
+        discoverFeed:(url,audit,limit,options)=>discoverPublicFeed(url,audit,limit,options.excludeRootIds)}:{}),
+      enrich:(url,audit,budget)=>{
       if(id==='TINYSEARCH'){
         const root=canonicalPost(url);
         if(!root||!tinySearchCollectionAuthorized(root.id))throw new ForbiddenException('QUALITY_TINYSEARCH_COLLECTION_AUTHORIZATION_REQUIRED');
       }
       return enrichConversation(url,audit,undefined,budget?.maxDurationMs??180000,budget);
     }});
+  }
+  private authorizedFeeds(){
+    if(!process.env.STUDIO_THREADS_COLLECTION_AUTHORIZATION?.trim()||
+      !process.env.STUDIO_THREADS_CONTENT_USE_AUTHORIZATION?.trim())return [];
+    const configured=(process.env.STUDIO_CONTENT_FIRST_AUTHORIZED_FEEDS??'').split(',').map(value=>value.trim()).filter(Boolean);
+    const feeds=configured.map(canonicalPublicFeed);
+    return feeds.length<=10&&feeds.every(Boolean)?[...new Set<string>(feeds)]:[];
   }
   collectionEnabled(){
     return this.engine.providerId!=='TINYSEARCH'||tinySearchCollectionAuthorized();

@@ -1,5 +1,5 @@
 import { prepareTtsInput } from './speech-normalizer';
-import { autonomousDiscoveryErrors, autonomousProductRequest, measuredMp4Duration, partitionAutomaticResumeResults, ProductPipelineService, productStageSnapshot, resumableAutomaticVoiceResult, seriousDraftDurationStatus } from './product-pipeline';
+import { autonomousDiscoveryErrors, autonomousProductRequest, classifyDiscoveredTopic, measuredMp4Duration, partitionAutomaticResumeResults, ProductPipelineService, productStageSnapshot, resumableAutomaticVoiceResult, seriousDraftDurationStatus } from './product-pipeline';
 import { describe, expect, it, jest } from '@jest/globals';
 import { mkdtemp, writeFile, rm } from 'fs/promises';
 import * as os from 'os';
@@ -769,4 +769,15 @@ it('uses a verified alternative after a numeric pronunciation blocker',()=>{
   expect(pronunciationAlternative(current,root,pool,1.3)).toEqual(['root','safe']);
   current.items[2].observationEvidence.level='OBSERVED_ON_TARGET_PAGE';
   expect(pronunciationAlternative(current,root,pool,1.3)).toBeNull();
+});
+
+
+it('uses no keyword in feed production and labels collected content outside the saved topics',()=>{
+  const request=autonomousProductRequest({topic:'Khám phá Threads'},undefined,'https://www.threads.com/@authorized');
+  expect(request).toMatchObject({topic:'Khám phá Threads',keywords:[]});
+  const originalText='Cách ủ cà phê bằng bình thủy tinh ở nhà. Mình thử vài mẻ khác nhau.';
+  expect(classifyDiscoveredTopic({originalText} as any)).toMatchObject({label:originalText,basis:'ROOT_TEXT'});
+  expect(classifyDiscoveredTopic({originalText,topic:'Cà phê'} as any)).toEqual({label:'Cà phê',basis:'SOURCE_TOPIC'});
+  expect(classifyDiscoveredTopic({originalText:'Mình đổi công sở và gặp đồng nghiệp mới.'} as any))
+    .toEqual({label:'Công việc và đi làm',basis:'LEXICAL_TOPIC'});
 });

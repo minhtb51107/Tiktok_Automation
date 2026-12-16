@@ -10,17 +10,19 @@ import { crawlerInput } from './crawler-adapter';
 import { GoldShadowEngine } from './gold-shadow';
 import { DISCOVERY_TOPICS } from './gold-v2';
 import { discoveryFailure, type DiscoveryOutcome } from './discovery-diagnostics';
-import type { PublicAccessAudit } from './conversation-public';
+import { canonicalPublicFeed, type PublicAccessAudit } from './conversation-public';
 const isBlockedDiscovery=(code:string)=>/ACCESS|HTTP_(401|403|429)|RESOURCE|BROWSER_MISSING|TINYSEARCH_QUOTA_EXHAUSTED|QUALITY_TINYSEARCH_COLLECTION_AUTHORIZATION_REQUIRED/.test(code);
-export interface QualityRequest {requestId:string;style:ContentStyle;topic:string;keywords:string[];maxPosts:number;maxEnrich:number;priority:'BALANCED'|'HOT'|'RECENT';minInteractions:number;maxRunMs:number;collectionBudget?:ConversationCollectionBudget;excludeRootIds?:string[]}
+export interface QualityRequest {requestId:string;style:ContentStyle;topic:string;keywords:string[];maxPosts:number;maxEnrich:number;priority:'BALANCED'|'HOT'|'RECENT';minInteractions:number;maxRunMs:number;collectionBudget?:ConversationCollectionBudget;excludeRootIds?:string[];feedUrl?:string}
 export function qualityRequest(b:any):QualityRequest {
   const maxEnrich=b?.maxEnrich??Math.min(b?.maxPosts??0,10),priority=b?.priority??'BALANCED',minInteractions=b?.minInteractions??0,collectionBudget=b?.collectionBudget;
   const invalidBudget=collectionBudget&&(!Number.isInteger(collectionBudget.maxDurationMs)||collectionBudget.maxDurationMs<30000||collectionBudget.maxDurationMs>180000||!Number.isInteger(collectionBudget.maxActions)||collectionBudget.maxActions<0||collectionBudget.maxActions>15||!Number.isInteger(collectionBudget.maxCards)||collectionBudget.maxCards<1||collectionBudget.maxCards>100||!Number.isInteger(collectionBudget.maxRequestEvents)||collectionBudget.maxRequestEvents<50||collectionBudget.maxRequestEvents>500||!Number.isInteger(collectionBudget.maxUnchangedActions)||collectionBudget.maxUnchangedActions<1||collectionBudget.maxUnchangedActions>5||!Number.isInteger(collectionBudget.maxPermalinkValidations)||collectionBudget.maxPermalinkValidations<0||collectionBudget.maxPermalinkValidations>2);
+  const feedUrl=canonicalPublicFeed(b?.feedUrl);
+  if(b?.feedUrl!==undefined&&!feedUrl)throw Error('QUALITY_INVALID_FEED');
   const excluded=b?.excludeRootIds;
   if(excluded!==undefined&&(!Array.isArray(excluded)||excluded.length>1000||
     excluded.some(id=>typeof id!=='string'||!/^[a-zA-Z0-9_-]{1,64}$/.test(id))))throw Error('QUALITY_INVALID_EXCLUDED_ROOTS');
-  if(!b||!/^[-\w]{1,100}$/.test(b.requestId)||!['SERIOUS','FUNNY'].includes(b.style)||typeof b.topic!=='string'||!b.topic.trim()||b.topic.length>120||!Array.isArray(b.keywords)||b.keywords.length<1||b.keywords.length>8||b.keywords.some((q:any)=>typeof q!=='string'||!q.trim()||q.length>120)||!Number.isInteger(b.maxPosts)||b.maxPosts<1||b.maxPosts>50||!Number.isInteger(maxEnrich)||maxEnrich<1||maxEnrich>10||maxEnrich>b.maxPosts||!['BALANCED','HOT','RECENT'].includes(priority)||!Number.isSafeInteger(minInteractions)||minInteractions<0||minInteractions>1_000_000_000||!Number.isInteger(b.maxRunMs)||b.maxRunMs<1000||b.maxRunMs>3600000||invalidBudget)throw Error('QUALITY_INVALID_REQUEST');
-  return {requestId:b.requestId,style:b.style,topic:b.topic.trim(),keywords:[...new Set<string>(b.keywords.map((x:string)=>x.trim()))],maxPosts:b.maxPosts,maxEnrich,priority,minInteractions,maxRunMs:b.maxRunMs,...(excluded?.length?{excludeRootIds:[...new Set<string>(excluded)].sort()}:{}),...(collectionBudget?{collectionBudget:structuredClone(collectionBudget)}:{})};
+  if(!b||!/^[-\w]{1,100}$/.test(b.requestId)||!['SERIOUS','FUNNY'].includes(b.style)||typeof b.topic!=='string'||!b.topic.trim()||b.topic.length>120||!Array.isArray(b.keywords)||(feedUrl?b.keywords.length!==0:b.keywords.length<1)||b.keywords.length>8||b.keywords.some((q:any)=>typeof q!=='string'||!q.trim()||q.length>120)||!Number.isInteger(b.maxPosts)||b.maxPosts<1||b.maxPosts>50||!Number.isInteger(maxEnrich)||maxEnrich<1||maxEnrich>10||maxEnrich>b.maxPosts||!['BALANCED','HOT','RECENT'].includes(priority)||!Number.isSafeInteger(minInteractions)||minInteractions<0||minInteractions>1_000_000_000||!Number.isInteger(b.maxRunMs)||b.maxRunMs<1000||b.maxRunMs>3600000||invalidBudget)throw Error('QUALITY_INVALID_REQUEST');
+  return {requestId:b.requestId,style:b.style,topic:b.topic.trim(),keywords:[...new Set<string>(b.keywords.map((x:string)=>x.trim()))],maxPosts:b.maxPosts,maxEnrich,priority,minInteractions,maxRunMs:b.maxRunMs,...(feedUrl?{feedUrl}:{}),...(excluded?.length?{excludeRootIds:[...new Set<string>(excluded)].sort()}:{}),...(collectionBudget?{collectionBudget:structuredClone(collectionBudget)}:{})};
 }
 export type DiscoveryProviderId = 'THREADS_PUBLIC_BROWSER' | 'TINYSEARCH' | 'SYNTHETIC';
 export interface DiscoveryOptions {excludeRootIds?: ReadonlySet<string>; deadlineAt?: number; forCollection?:boolean}
@@ -32,6 +34,8 @@ export interface QualityProvider {
   id?:DiscoveryProviderId;
   execution:'LIVE'|'SYNTHETIC';
   discover(keyword:string,audit?:(event:DiscoveryAudit)=>void,limit?:number,options?:DiscoveryOptions):Promise<PopularityCandidate[]>;
+  authorizedFeeds?():string[];
+  discoverFeed?(url:string,audit:(event:DiscoveryAudit)=>void,limit:number,options:DiscoveryOptions):Promise<PopularityCandidate[]>;
   enrich(url:string,audit?:(event:PublicAccessAudit)=>void,budget?:ConversationCollectionBudget):Promise<ThreadCollection>;
 }
 export interface QualityRun {schemaVersion:typeof DATA_SCHEMA;version:'content-discovery/1';discoveryProvider?:DiscoveryProviderId;diagnosis?:{stage:string;outcome:DiscoveryOutcome};accessAudits?:DiscoveryAudit[];configHash:string;captureHashes:Record<string,string>;id:string;request:QualityRequest;execution:'LIVE'|'SYNTHETIC';status:'RUNNING'|'COMPLETED'|'PARTIAL'|'BLOCKED';stage:string;startedAt:string;completedAt:string|null;elapsedMs:number;keywordCursor:number;targetCursor:number;attemptedRootIds?:string[];candidates:PopularityCandidate[];urls:string[]|null;collections:ThreadCollection[];imports:string[];errors:string[];result:ReturnType<typeof rankConversations>|null;history:Array<{at:string;stage:string}>}
@@ -46,6 +50,7 @@ export function contentSearchRequest(b:any):ContentSearchRequest {
 export class ContentDiscovery {
   private busy=false;
   constructor(readonly data:DataEngine,readonly provider:QualityProvider,private now=()=>Date.now()){}
+  get authorizedFeeds(){return this.provider.authorizedFeeds?.()??[]}
   get providerId():DiscoveryProviderId {return this.provider.id??(this.provider.execution==='SYNTHETIC'?'SYNTHETIC':'THREADS_PUBLIC_BROWSER')}
   private assertProvider(run:Pick<QualityRun,'discoveryProvider'|'execution'>){
     const pinned=run.discoveryProvider??(run.execution==='SYNTHETIC'?'SYNTHETIC':'THREADS_PUBLIC_BROWSER');
@@ -104,9 +109,13 @@ export class ContentDiscovery {
   }
   async linkSearchConversation(id:string,url:string,conversationId:string){const run=await this.getSearch(id),identity=canonicalPost(url);if(!identity||!run.collections.some(c=>c.root.url===identity.url)||!/^[a-f0-9]{64}$/.test(conversationId))throw Error('QUALITY_INVALID_CONVERSATION_LINK');run.conversationIds[identity.url]=conversationId;await this.saveSearch(run);return run}
   private async save(r:QualityRun){r.elapsedMs=this.now()-Date.parse(r.startedAt);r.history.push({at:new Date(this.now()).toISOString(),stage:r.stage});await this.data.store.write(this.key(r.id),r)}
-  async start(body:unknown){const input=qualityRequest(body),id=hash({qualityRequest:input.requestId}),old=await this.data.store.read<QualityRun>(this.key(id));if(old){if(hash(input)!==hash(old.request))throw Error('QUALITY_IDEMPOTENCY_CONFLICT');this.assertProvider(old);return old}return this.execute({schemaVersion:DATA_SCHEMA,version:'content-discovery/1',discoveryProvider:this.providerId,configHash:hash(CONTENT_SELECTION),captureHashes:{},id,request:input,execution:this.provider.execution,status:'RUNNING',stage:'DISCOVERY',startedAt:new Date(this.now()).toISOString(),completedAt:null,elapsedMs:0,keywordCursor:0,targetCursor:0,candidates:[],urls:null,collections:[],imports:[],errors:[],result:null,history:[]})}
+  async start(body:unknown){const input=qualityRequest(body);this.requireAuthorizedFeed(input);const id=hash({qualityRequest:input.requestId}),old=await this.data.store.read<QualityRun>(this.key(id));if(old){if(hash(input)!==hash(old.request))throw Error('QUALITY_IDEMPOTENCY_CONFLICT');this.assertProvider(old);return old}return this.execute({schemaVersion:DATA_SCHEMA,version:'content-discovery/1',discoveryProvider:this.providerId,configHash:hash(CONTENT_SELECTION),captureHashes:{},id,request:input,execution:this.provider.execution,status:'RUNNING',stage:'DISCOVERY',startedAt:new Date(this.now()).toISOString(),completedAt:null,elapsedMs:0,keywordCursor:0,targetCursor:0,candidates:[],urls:null,collections:[],imports:[],errors:[],result:null,history:[]})}
   async resume(id:string){const r=await this.get(id);if(r.status==='COMPLETED')return r;this.assertProvider(r);if(r.status==='BLOCKED'||r.errors.some(x=>isBlockedDiscovery(x)||/TIME_BUDGET/.test(x)))throw Error('QUALITY_NEW_APPROVAL_AND_PREFLIGHT_REQUIRED');return this.execute(r)}
-  private async execute(r:QualityRun){if(this.busy)throw Error('QUALITY_BUSY');this.busy=true;try{
+  private requireAuthorizedFeed(request:QualityRequest){
+    if(request.feedUrl&&(!this.provider.discoverFeed||!this.authorizedFeeds.includes(request.feedUrl)))
+      throw Error('CONTENT_FIRST_AUTHORIZED_SOURCE_REQUIRED');
+  }
+  private async execute(r:QualityRun){this.requireAuthorizedFeed(r.request);if(this.busy)throw Error('QUALITY_BUSY');this.busy=true;try{
     // Compatibility view for durable runs created before discovery and
     // enrichment limits were separated. The persisted request remains intact.
     const maxEnrich=r.request.maxEnrich??Math.min(r.request.maxPosts,10),priority=r.request.priority??'BALANCED',minInteractions=r.request.minInteractions??0;
@@ -117,9 +126,11 @@ export class ContentDiscovery {
     const audit=(event:DiscoveryAudit)=>{(r.accessAudits??=[]).push(structuredClone(event))};
     const excluded=new Set(r.request.excludeRootIds);
     const seen=new Set([...excluded,...r.candidates.flatMap(row=>canonicalPost(row.url)?.id??[])]);
-    while(r.keywordCursor<r.request.keywords.length&&r.candidates.length<r.request.maxPosts){
+    const queries=r.request.feedUrl?[r.request.feedUrl]:r.request.keywords;
+    while(r.keywordCursor<queries.length&&r.candidates.length<r.request.maxPosts){
       budget();r.stage='DISCOVERY';await this.save(r);
-      const rows=await this.provider.discover(r.request.keywords[r.keywordCursor],audit,Math.min(30,r.request.maxPosts-r.candidates.length),
+      const discover=r.request.feedUrl?this.provider.discoverFeed.bind(this.provider):this.provider.discover.bind(this.provider);
+      const rows=await discover(queries[r.keywordCursor],audit,Math.min(30,r.request.maxPosts-r.candidates.length),
         {excludeRootIds:seen,deadlineAt:Date.parse(r.startedAt)+r.request.maxRunMs,forCollection:true}).catch(error=>{
           if(this.providerId==='TINYSEARCH'&&['NO_RESULTS','NO_NEW_CANDIDATES'].includes(discoveryFailure(error)))return [];
           throw error;
@@ -137,7 +148,7 @@ export class ContentDiscovery {
         ?'TINYSEARCH_NO_NEW_CANDIDATES':'TINYSEARCH_NO_RESULTS');
     }
     const topicTerms=[...new Set([r.request.topic,...r.request.keywords,...Object.entries(DISCOVERY_TOPICS).filter(([key,value])=>r.request.topic.includes(key)||r.request.keywords.includes(value.keyword)).flatMap(([,value])=>[...value.terms])])];
-    if(!r.urls)r.urls=rankCandidates(r.candidates.filter(row=>!excluded.has(canonicalPost(row.url)?.id)),maxEnrich,new Date(this.now()).toISOString(),{priority,minInteractions,queryTerms:topicTerms}).selected;
+    if(!r.urls)r.urls=rankCandidates(r.candidates.filter(row=>!excluded.has(canonicalPost(row.url)?.id)),maxEnrich,new Date(this.now()).toISOString(),{priority,minInteractions,queryTerms:r.request.feedUrl?[]:topicTerms,contentFirst:!!r.request.feedUrl}).selected;
     while(r.targetCursor<r.urls.length){budget();const url=r.urls[r.targetCursor];let collection=r.collections.find(c=>c.root.url===url);r.stage='EXACT_ROOT_AND_REPLIES';await this.save(r);
       if(!collection){
         try{
@@ -161,5 +172,5 @@ export class ContentDiscovery {
     }
     r.status=r.errors.length&&!r.collections.length?'PARTIAL':'COMPLETED';r.stage='WAITING_HUMAN_REVIEW';
   }catch(e){r.diagnosis={stage:r.stage,outcome:discoveryFailure(e)};const code=e instanceof Error?e.message:'QUALITY_FAILED';r.errors.push(/^[A-Z0-9_]+$/.test(code)?code:'QUALITY_FAILED');r.status=isBlockedDiscovery(code)?'BLOCKED':'PARTIAL';r.stage='STOPPED_NO_AUTOMATIC_RETRY';}
-  finally{try{try{const terms=[...r.request.keywords,...Object.entries(DISCOVERY_TOPICS).filter(([key,value])=>r.request.topic.includes(key)||r.request.keywords.includes(value.keyword)).flatMap(([,value])=>[...value.terms])];r.result=rankConversations(r.collections,r.request.style,new Date(this.now()).toISOString(),terms)}catch{r.result=null;r.status='PARTIAL';r.errors.push('QUALITY_SCORING_FAILED')}r.completedAt=new Date(this.now()).toISOString();await this.save(r)}finally{this.busy=false}}return r}
+  finally{try{try{const terms=[...r.request.keywords,...Object.entries(DISCOVERY_TOPICS).filter(([key,value])=>r.request.topic.includes(key)||r.request.keywords.includes(value.keyword)).flatMap(([,value])=>[...value.terms])];r.result=rankConversations(r.collections,r.request.style,new Date(this.now()).toISOString(),r.request.feedUrl?[]:terms)}catch{r.result=null;r.status='PARTIAL';r.errors.push('QUALITY_SCORING_FAILED')}r.completedAt=new Date(this.now()).toISOString();await this.save(r)}finally{this.busy=false}}return r}
 }

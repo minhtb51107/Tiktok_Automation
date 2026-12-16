@@ -23,6 +23,7 @@ export interface PopularityRankingOptions {
   priority?: 'BALANCED' | 'HOT' | 'RECENT';
   minInteractions?: number;
   queryTerms?: string[];
+  contentFirst?: boolean;
 }
 const QUERY_STOPWORDS = new Set([
   'mot',
@@ -344,6 +345,10 @@ export function rankCandidates(
       x.interactionTotal! >= minInteractions,
   );
   eligible.sort((a, b) => {
+    if (options.contentFirst) {
+      return (b.supply?.score ?? -1) - (a.supply?.score ?? -1) ||
+        a.candidate.observedOrder - b.candidate.observedOrder;
+    }
     if (priority === 'RECENT') {
       const aEmpty = a.supply ? a.supply.rootWords === 0 : false,
         bEmpty = b.supply ? b.supply.rootWords === 0 : false;
@@ -416,7 +421,9 @@ export function rankCandidates(
     priority,
     minInteractions,
     reasons: [
-      sufficient
+      options.contentFirst
+        ? 'Ranked by observed root substance and discussion supply; unavailable popularity remains UNKNOWN'
+        : sufficient
         ? 'Comparable observed metrics; ranked by supply-feasibility/1 + popularity/1'
         : priority === 'HOT'
           ? 'Sparse observed metrics ranked by supply feasibility and engagement; HOT status remains unproven'

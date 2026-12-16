@@ -2,6 +2,7 @@ import type { OperatorRenderPreset } from './render.types';
 
 export type AutomationMode = 'DISABLED' | 'ENABLED' | 'DRAINING' | 'BLOCKED';
 export type ApprovalPolicy = 'EXCEPTION_ONLY' | 'REVIEW_BEFORE_RENDER';
+export const CONTENT_FIRST_LABEL = 'Khám phá Threads';
 export interface AutomationPolicy {
   schemaVersion: 'automation-policy/1';
   revision: number;
@@ -9,6 +10,7 @@ export interface AutomationPolicy {
   timezone: 'Asia/Ho_Chi_Minh';
   schedule: { enabled: boolean; start: string; end: string };
   topics: string[];
+  discoveryStrategy?: 'CONTENT_FIRST' | 'TOPIC_FIRST';
   keywordPool?: Array<{topic:string; query:string; enabled:boolean}>;
   pronunciationReviewTtlHours?: number;
   productionMode: 'INVENTORY' | 'DAILY_TARGET';
@@ -34,6 +36,7 @@ export const defaultAutomationPolicy = (): AutomationPolicy => ({
   timezone: 'Asia/Ho_Chi_Minh',
   schedule: { enabled: true, start: '23:00', end: '07:00' },
   topics: [],
+  discoveryStrategy: 'CONTENT_FIRST',
   pronunciationReviewTtlHours: 72,
   productionMode: 'INVENTORY',
   dailyVideoLimit: 3,
@@ -88,6 +91,8 @@ export interface ProductionReservation {
     reviewBeforeRender: boolean;
     policyRevision: number;
     discoveryKeyword?: string;
+    feedUrl?: string;
+    excludedRootIds?: string[];
     recovery?: {
       batchId: string;
       collectionId: string;

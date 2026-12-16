@@ -29,6 +29,7 @@ param(
     [ValidateRange(1,100)][int]$VideoTarget = 3,
     [ValidateRange(1,100)][int]$AttemptBudget = 15,
     [ValidateSet('INVENTORY','DAILY_TARGET')][string]$ProductionMode,
+    [ValidateSet('CONTENT_FIRST','TOPIC_FIRST')][string]$DiscoveryStrategy,
     [ValidateRange(1,100)][int]$InventoryCapacity,
     [ValidateRange(1,100)][int]$DiscoveryBudget,
     [string]$KeywordPoolFile,
@@ -81,7 +82,7 @@ $policyAction=$Action -in @('Configure','Produce','RetryAI','RejectReview')
 $policyPatch=@{}
 if ($policyAction) {
     foreach($field in @{
-        VideoTarget='dailyVideoLimit';AttemptBudget='dailyAttemptLimit';ProductionMode='productionMode'
+        VideoTarget='dailyVideoLimit';AttemptBudget='dailyAttemptLimit';ProductionMode='productionMode';DiscoveryStrategy='discoveryStrategy'
         InventoryCapacity='maxPendingVideos';DiscoveryBudget='dailyDiscoveryLimit';PronunciationReviewTtlHours='pronunciationReviewTtlHours'
     }.GetEnumerator()) {
         if($PSBoundParameters.ContainsKey($field.Key)){$policyPatch[$field.Value]=$PSBoundParameters[$field.Key]}
@@ -178,7 +179,7 @@ if ($BatchPilot) {
     }
     $pilotPolicy=@{
         topics=@($Topics.Split(',') | ForEach-Object { $_.Trim() } | Where-Object { $_ } | Select-Object -Unique)
-        productionMode='DAILY_TARGET'; dailyVideoLimit=$VideoTarget; dailyAttemptLimit=$AttemptBudget; dailyAiRequestLimit=$AiRequestBudget
+        discoveryStrategy='TOPIC_FIRST'; productionMode='DAILY_TARGET'; dailyVideoLimit=$VideoTarget; dailyAttemptLimit=$AttemptBudget; dailyAiRequestLimit=$AiRequestBudget
         schedule=@{enabled=$UseSchedule.IsPresent;start=$ScheduleStart;end=$ScheduleEnd}
         renderPreset='1080P60'; approvalPolicy='EXCEPTION_ONLY'; dailyRerenderLimit=0
     }
@@ -450,8 +451,8 @@ try {
     }
     $reattach = $BatchPilot -and $policy.mode -in @('ENABLED','DRAINING')
     if ($BatchPilot) {
-        if ($Daily -and ($policy.autoPublish -ne $false -or !$policy.topics.Count)) {
-            throw 'Daily requires a saved policy with a topic and autoPublish disabled.'
+        if ($Daily -and ($policy.autoPublish -ne $false -or ($policy.discoveryStrategy -eq 'TOPIC_FIRST' -and !$policy.topics.Count))) {
+            throw 'Daily requires autoPublish disabled and a topic when using TOPIC_FIRST.'
         }
         if ($Daily -and ($policy.mode -eq 'BLOCKED' -or ($reattach -and $policy.pilotWindow))) {
             throw 'Resolve the existing production blocker or drain the bounded pilot before starting Daily.'

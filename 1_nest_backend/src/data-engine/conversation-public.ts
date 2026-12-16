@@ -988,14 +988,33 @@ export async function discoverConversations(
   limit = 6,
   excludeRootIds?: ReadonlySet<string>,
 ): Promise<PopularityCandidate[]> {
+  return discoverDocument(discoveryUrl('SEARCH',keyword),audit,limit,excludeRootIds);
+}
+
+export function canonicalPublicFeed(value: unknown) {
+  if(typeof value!=='string')return null;
+  const match=/^https:\/\/(?:www\.)?threads\.com(?:\/|\/@([\w.]{1,35})\/?)?$/.exec(value);
+  return match ? 'https://www.threads.com/'+(match[1]?'@'+match[1].toLowerCase():'') : null;
+}
+
+export function discoverPublicFeed(feed: string, audit?: (event:PublicAccessAudit)=>void,
+  limit=6, excluded?:ReadonlySet<string>) {
+  const url=canonicalPublicFeed(feed);
+  if(!url)throw Error('CONVERSATION_INVALID_FEED');
+  return discoverDocument(url,audit,limit,excluded,true);
+}
+
+async function discoverDocument(url:string, audit:((event:PublicAccessAudit)=>void)|undefined, limit:number,
+  excludeRootIds?:ReadonlySet<string>, feed=false):Promise<PopularityCandidate[]> {
   if (!Number.isInteger(limit) || limit < 1 || limit > 30)
     throw Error('CONVERSATION_INVALID_LIMIT');
-  const url = discoveryUrl('SEARCH', keyword);
+  const profile=feed?new URL(url).pathname.slice(2):'';
   return withTransientPublicRetry((attempt) =>
     visit(
       url,
       1,
       async (page, structured, recordSearch) => {
+      if(feed&&canonicalPublicFeed(page.url())!==url)throw Error('CONVERSATION_ACCESS_BLOCKED_FEED_REDIRECT');
       const observed = await page.evaluate(observePublicDocument),
         now = new Date().toISOString(),
         seen = new Set(excludeRootIds),
@@ -1008,6 +1027,7 @@ export async function discoverConversations(
           unique = [...new Set(identities.map((x) => x.url))];
         // Ambiguous container may include context cards: keep URLs but never attribute their counters.
         for (const identity of identities) {
+          if(profile&&identity.handle.toLowerCase()!==profile)continue;
           if (seen.has(identity.id)) { duplicates.add(identity.id); continue; }
           if (out.length >= limit) continue;
           seen.add(identity.id);
@@ -1052,6 +1072,7 @@ export async function discoverConversations(
         candidates: out.length, duplicateRootIds:[...duplicates], emptyMarker, loginMarker, ssrSearchEdges: structured.searchEdges,
       };
       recordSearch(evidence);
+      if(feed&&evidence.loginMarker==='REQUIRED')throw Error('CONVERSATION_ACCESS_BLOCKED_FEED_LOGIN');
       if (!out.length) {
         if (duplicates.size) throw Error('CONVERSATION_NO_NEW_CANDIDATES');
         const outcome = inspectPublicDiscovery(evidence);

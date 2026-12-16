@@ -11,12 +11,14 @@ import {
 } from './automation.service';
 import { AutomationReviewService } from './automation-review.service';
 import {
-  defaultAutomationPolicy,
+  defaultAutomationPolicy as productionDefaults,
   type ProductionDay,
   type ReviewRequest,
 } from './automation.types';
 import { ProductPipelineService } from './product-pipeline';
 import { keywordOutcome, nextDiscovery } from './automation-discovery';
+
+const defaultAutomationPolicy = () => ({...productionDefaults(), discoveryStrategy:'TOPIC_FIRST' as const});
 
 let root: string;
 const keys = [
@@ -184,7 +186,7 @@ it('reserves before dispatch, reconciles a crash, and drains without new work', 
   await before.tick(date);
   expect(start).not.toHaveBeenCalled();
   const p = await before.configure(
-    { requestId: 'configure', revision: 0, policy: { topics: ['công việc'] } },
+    { requestId: 'configure', revision: 0, policy: { discoveryStrategy:'TOPIC_FIRST', topics: ['công việc'] } },
     'PATCH',
   );
   await before.configure(
@@ -895,7 +897,7 @@ it('pins the pilot budget and drains at its persisted window end instead of disp
     listAuto:async()=>[],hasActiveAuto:()=>false,productionLiveAuthorized:()=>true,startAuto:dispatch,
   } as any,studio as any);
   Object.assign(service,{owned:true,runtimePreflight:async()=>true});
-  await service.configure({requestId:'pilot-config',revision:0,policy:{topics:['kinh nghiệm đi làm'],
+  await service.configure({requestId:'pilot-config',revision:0,policy:{discoveryStrategy:'TOPIC_FIRST',topics:['kinh nghiệm đi làm'],
     schedule:{enabled:false,start:'23:00',end:'07:00'},dailyVideoLimit:3,dailyAttemptLimit:15,dailyAiRequestLimit:120}},'PATCH');
   const policy=await service.configure({requestId:'pilot-start',revision:1},'START');
   expect(policy.pilotWindow.dayKey).toMatch(/^\d{4}-\d{2}-\d{2}$/);
@@ -924,7 +926,7 @@ it.each(['EMPTY','UNKNOWN'] as const)('bounds %s discovery independently of cand
     listAuto:async()=>batches,hasActiveAuto:()=>false,productionLiveAuthorized:()=>true,startAuto:dispatch,
   } as any,studio as any);
   Object.assign(service,{owned:true,runtimePreflight:async()=>true});
-  await service.configure({requestId:'configure',revision:0,policy:{topics:[topic],keywordPool:
+  await service.configure({requestId:'configure',revision:0,policy:{discoveryStrategy:'TOPIC_FIRST',topics:[topic],keywordPool:
     [topic,'chia sẻ '+topic,topic+' thực tế'].map(query=>({topic,query,enabled:true}))}},'PATCH');
   await service.configure({requestId:'enable',revision:1},'START');
   const tick=async(offset:number)=>{moment=new Date(+date+offset);await service.tick(moment);};
@@ -1233,4 +1235,44 @@ it('fills 8 free slots across batches, refills released slots and accepts live t
   expect(startAuto.mock.calls[6][0].targetVideos).toBe(2);
   expect(productionUsage(await db.day(dayKey,stamp))).toMatchObject({attempts:14,newVideos:14,discoveryAttempts:7});
   expect((await restarted.status()).blocker).toBe('VIDEO_TARGET_REACHED');
+});
+
+it('defaults to content-first and starts a feed dispatch without predefined topics', async () => {
+  const db=store(), studio={hasHeavyWorker:()=>false};
+  const feed='https://www.threads.com/@authorized';
+  let feeds:string[]=[];
+  const startAuto=jest.fn(async (_request: any, _dispatch: any)=>({id:'feed-batch'}));
+  const pipeline={listAuto:async()=>[],hasActiveAuto:()=>false,productionLiveAuthorized:()=>true,
+    authorizedContentFeeds:()=>feeds,startAuto};
+  const service=new AutomationService(db,new AutomationReviewService(db,studio as any),pipeline as any,studio as any);
+  Object.assign(service,{owned:true,runtimePreflight:async()=>true,schedule:jest.fn()});
+  await db.savePolicy({...productionDefaults(),topics:[],schedule:{enabled:false,start:'23:00',end:'07:00'}});
+  await expect(service.configure({requestId:'without-feed',revision:0},'START')).rejects.toThrow('CONTENT_FIRST_AUTHORIZED_SOURCE_REQUIRED');
+  expect(startAuto).not.toHaveBeenCalled();
+  feeds=[feed];
+  const archived={schemaVersion:'automation-video/1',id:'archived',rootSourceId:'ARCHIVED',reviewStatus:'APPROVED',
+    versions:[{version:1}],currentVersion:1,
+    archive:{version:1,requestId:'archive',at:'2026-12-16T01:00:00Z'}};
+  await db.put('videos','archived',archived);
+  await service.configure({requestId:'with-feed',revision:0},'START');
+  await service.tick(new Date('2026-12-16T04:00:00Z'));
+  expect(startAuto).toHaveBeenCalledTimes(1);
+  expect(startAuto).toHaveBeenCalledWith(expect.objectContaining({confirmLive:true}),
+    expect.objectContaining({feedUrl:feed,excludedRootIds:['ARCHIVED'],reviewBeforeRender:false}));
+  const days=await db.list<ProductionDay>('days');
+  expect(days[0].reservations[0].dispatch).toMatchObject({feedUrl:feed,excludedRootIds:['ARCHIVED']});
+  expect(await service.status()).toMatchObject({policy:{discoveryStrategy:'CONTENT_FIRST',topics:[]},discoveryPlan:[]});
+});
+
+it('preserves source-specific cooldowns and does not retry the same restricted content feed', () => {
+  const policy=productionDefaults(), now=new Date('2026-12-16T09:00:00+07:00');
+  const first='https://www.threads.com/@authorized', second='https://www.threads.com/@other';
+  const restricted={dispatch:{topic:'Khám phá Threads',feedUrl:first},finishedAt:new Date(+now-600_000).toISOString(),
+    discoveryErrors:['CONVERSATION_ACCESS_BLOCKED_FEED_LOGIN']} as ProductionDay['reservations'][number];
+  expect(nextDiscovery(policy,[restricted],[restricted],[],now,[first,second])).toMatchObject({keyword:second});
+  expect(nextDiscovery(policy,[restricted],[restricted],[],now,[first])).toEqual({blocker:'CONTENT_FIRST_FEED_ACCESS_RESTRICTED'});
+  const limited={...restricted,discoveryErrors:['CONVERSATION_HTTP_429']};
+  expect(nextDiscovery(policy,[limited],[limited],[],now,[first,second]))
+    .toEqual({blocker:'DISCOVERY_RECOVERY_COOLDOWN',nextProbeAt:new Date(+now+20*60_000).toISOString()});
+  expect(nextDiscovery(policy,[limited],[limited],[],new Date(+now+20*60_000),[first,second])).toHaveProperty('keyword');
 });

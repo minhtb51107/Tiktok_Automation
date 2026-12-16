@@ -23,12 +23,12 @@ publishing modules.
 From `1_nest_backend` in the official workspace, run `npm run build` and then
 `npm run start:prod` with the local runtime settings above. Supply the bearer
 token to the administering client separately. Read `/status` for the current
-revision, save a topic and a pilot limit with `/policy`, then call `/start`.
+revision and call `/start` once the selected strategy's source access is configured.
 Use `/stop` to drain before shutting down the backend.
 
 ## Daily operation on Windows
 
-Use a data root with an existing policy, a topic and publishing disabled.
+Use a data root with an existing policy and publishing disabled.
 The commands below are for a future run after authorized sources are
 available and the operator has confirmed the required permissions. The browser
 remains the default discovery provider. Ongoing production fills the configured
@@ -37,7 +37,45 @@ use this default for ongoing production. Bounded pilots retain their daily
 target. Setting a daily target explicitly selects `DAILY_TARGET`; selecting
 `INVENTORY` keeps the saved number available for a later switch.
 
-### Phase 1 keyword policy
+### Content-first discovery
+
+Ongoing automation defaults to `CONTENT_FIRST`. Existing topics and keyword
+pools remain available in `TOPIC_FIRST`; historical bounded pilots keep their
+topic-first behavior. Start with an empty topics list if desired. The scheduler
+selects feeds and candidates, using observed engagement, conversation depth,
+previous production yield and existing source history. Archived and rejected
+video roots remain excluded from new discovery. Once collected, a conversation
+gets a label from its source topic, lexical evidence or a source-text excerpt.
+That label is descriptive. Editorial quality, verified parent evidence and
+duration still determine eligibility.
+
+Configure these fields locally in the backend environment before starting Daily:
+
+- `STUDIO_CONTENT_FIRST_AUTHORIZED_FEEDS` is a comma-separated list of up to
+  ten exact HTTPS Threads home/profile feeds. Example syntax, only if covered
+  by authorization, is `https://www.threads.com/@approved_profile`.
+- `STUDIO_THREADS_COLLECTION_AUTHORIZATION` references verified permission
+  for automated discovery and collection through the configured method and
+  feeds.
+- `STUDIO_THREADS_CONTENT_USE_AUTHORIZATION` references verified rights to use
+  the root posts, replies and required media in DRAFT videos. A profile grant
+  that does not cover replies from other authors is insufficient for that use.
+
+The three settings declare the scope of existing permission. They do not grant
+permission, establish individual rights or unlock Threads. The authorized feed
+is pinned to each run. The public browser uses its existing restrictions and
+ownership checks. A feed that returns a confirmed access restriction stops
+being retried by the scheduler. Other explicitly authorized feeds can still
+be selected. Read `sourceAccess.authorizedFeeds` in status to check the
+configured feed scope. With no authorized feed, content-first discovery is
+blocked. No topic or keyword list is a substitute for authorized source access.
+
+Use `Configure -DiscoveryStrategy TOPIC_FIRST` to opt into the topic policy.
+The API equivalent is `PATCH /policy` with `policy.discoveryStrategy`, the
+current revision and a unique request ID. Use `CONTENT_FIRST` to switch back.
+A running batch retains its saved source strategy.
+
+### Topic-first keyword policy
 
 Policies without a keyword pool search each saved topic verbatim. To approve
 new search terms for an existing topic, provide a UTF-8 JSON array of

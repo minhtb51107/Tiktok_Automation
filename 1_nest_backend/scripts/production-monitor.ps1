@@ -31,6 +31,8 @@ $script:monitorBlockers = @{
     CONVERSATION_RESOURCE_GUARD_STOP_COMMIT = 'Lượt thu thập đã dừng vì bộ nhớ ảo dự phòng xuống dưới ngưỡng bảo vệ.'
     DISCOVERY_EXHAUSTED = 'Đã dùng hết số lượt tìm nguồn cho phép trong ngày.'
     DISCOVERY_RECOVERY_COOLDOWN = 'Đang tạm nghỉ ngắn trước khi thử tìm nguồn lại.'
+    CONTENT_FIRST_AUTHORIZED_SOURCE_REQUIRED = 'Cần cấu hình nguồn công khai trong phạm vi được phép thu thập và sử dụng.'
+    CONTENT_FIRST_FEED_ACCESS_RESTRICTED = 'Các nguồn đã cấu hình đang hạn chế truy cập.'
     NO_ENABLED_DISCOVERY_KEYWORDS = 'Chính sách hiện không có từ khóa tìm nguồn đang bật.'
     OUTSIDE_SCHEDULE = 'Đang ngoài khung giờ sản xuất đã cấu hình.'
     AI_BUDGET_EXHAUSTED = 'Đã dùng hết ngân sách yêu cầu AI của hôm nay.'
@@ -746,8 +748,10 @@ function Get-MonitorSnapshot([string]$Root,$Status,$State,$Started,$Now) {
         if ($null -ne $dailyLimit -and $null -ne $usage.newVideos -and $usage.newVideos -ge $dailyLimit) { $offlineConstraints += 'VIDEO_TARGET_REACHED' }
     }
 
-    $topic=if($Status.active -or $wait.status -eq 'WAITING'){$batch.request.topic}
-    if (!$topic) { $topic=$policy.topics -join ', ' }
+    $topic=if($Status.active -or $wait.status -eq 'WAITING'){
+        if($row.discoveredTopic.label){$row.discoveredTopic.label}else{$batch.request.topic}
+    }
+    if (!$topic) { $topic=if($policy.discoveryStrategy -eq 'CONTENT_FIRST'){'Khám phá nội dung'}else{$policy.topics -join ', '} }
     $retry=if ($wait.status -eq 'WAITING') {$wait.nextProbeAt}
     if (!$retry -and $aiRecovery.nextProbeAt) { $retry=$aiRecovery.nextProbeAt }
     if (!$retry -and $blocker -eq 'DISCOVERY_RECOVERY_COOLDOWN') { $retry=$Status.discoveryRetryAt }

@@ -10,13 +10,14 @@ test.each([
   expect(classifyReplyPromotion(text)).toBe('ADVERTISEMENT');
 });
 /** SYNTHETIC TEST DATA ONLY. No live Threads, browser, API, inference or render. */
-import {describe,test,expect} from '@jest/globals';
+import {describe,test,expect,jest} from '@jest/globals';
 import {mkdtemp} from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
 import {editorialFixture,TEST_COMMENTARY} from './editorial-test.fixture';
 import {diversityAwareOrder,selectConversation,rankConversations} from './content-selection';
 import {ContentDiscovery,contentSearchRequest,qualityRequest} from './content-discovery';
+import {canonicalPublicFeed} from './conversation-public';
 import {DataEngine} from './engine';
 import {DataStore} from './store';
 import {ContentQualityController,ContentQualityService} from './content-quality.controller';
@@ -250,4 +251,67 @@ test.each([
   ['Bạn nên thử trang điểm trên vài tông da khác nhau vì kỹ thuật lên màu không giống lúc tập ở nhà. Em có thể tham khảo cô này nhé. Cô dạy một kèm một.','MIXED'],
 ])('classifies commercial intent independently of contact and course vocabulary (%s)',(body,classification)=>{
   expect(classifyReplyPromotion(body)).toBe(classification);
+});
+
+
+test('authorized feed discovery uses exact enrollment, durable identity and historical exclusions without topic search',async()=>{
+  const data=new DataEngine(new DataStore(await mkdtemp(path.join(os.tmpdir(),'quality-authorized-feed-'))));
+  const c=fixture(), feedUrl='https://www.threads.com/@test', other='https://www.threads.com/@another';
+  let allowed:string[]=[];
+  const provider={
+    execution:'SYNTHETIC' as const,
+    authorizedFeeds:()=>allowed,
+    discover:jest.fn(async()=>{throw Error('UNEXPECTED_TOPIC_SEARCH')}),
+    discoverFeed:jest.fn(async()=>[
+      {url:'https://www.threads.com/@test/post/OLD',observedOrder:0,post:null},
+      {url:c.root.url,observedOrder:1,post:c.root},
+    ]),
+    enrich:jest.fn(async()=>c),
+  };
+  const req={requestId:'feed-run',style:'SERIOUS',topic:'Khám phá Threads',feedUrl,keywords:[],
+    excludeRootIds:['OLD'],maxPosts:2,maxEnrich:1,maxRunMs:60_000};
+  const engine=new ContentDiscovery(data,provider);
+  await expect(engine.start(req)).rejects.toThrow('CONTENT_FIRST_AUTHORIZED_SOURCE_REQUIRED');
+  expect(provider.discoverFeed).not.toHaveBeenCalled();
+  allowed=[feedUrl,other];
+  const run=await engine.start(req);
+  expect(run.status).toBe('COMPLETED');
+  expect(run.request).toMatchObject({feedUrl,keywords:[]});
+  expect(run.attemptedRootIds).toEqual([c.root.id]);
+  expect(run.result?.ranked[0].sourceUrl).toBe(c.root.url);
+  expect(provider.discover).not.toHaveBeenCalled();
+  expect(provider.enrich).toHaveBeenCalledTimes(1);
+  await expect(engine.start({...req,feedUrl:other})).rejects.toThrow('QUALITY_IDEMPOTENCY_CONFLICT');
+  const stored=await new ContentDiscovery(data,provider).get(run.id);
+  expect(stored.request.feedUrl).toBe(feedUrl);
+});
+
+
+test('public feed identity is confined to exact home or profile addresses',()=>{
+  expect(canonicalPublicFeed('https://threads.com')).toBe('https://www.threads.com/');
+  expect(canonicalPublicFeed('https://threads.com/@Allowed.Profile/')).toBe('https://www.threads.com/@allowed.profile');
+  for(const url of ['http://threads.com/','https://threads.com.evil/','https://user@threads.com/',
+    'https://threads.com/search?q=test','https://threads.com/@allowed/post/ROOT',
+    'https://threads.com/@allowed?token=private','https://threads.com/login','https://threads.com/@allowed/media']){
+    expect(canonicalPublicFeed(url)).toBeNull();
+  }
+});
+
+test('a feed checkpoint cannot resume collection after authorization is removed',async()=>{
+  const data=new DataEngine(new DataStore(await mkdtemp(path.join(os.tmpdir(),'quality-feed-resume-'))));
+  const c=fixture(), feedUrl='https://www.threads.com/@test';
+  let allowed=[feedUrl];
+  const enrich=jest.fn<()=>Promise<typeof c>>().mockRejectedValueOnce(Error('INTERRUPTED')).mockResolvedValue(c);
+  const provider={execution:'SYNTHETIC' as const,authorizedFeeds:()=>allowed,
+    discover:jest.fn(async()=>[]),discoverFeed:jest.fn(async()=>[{url:c.root.url,observedOrder:0,post:c.root}]),enrich};
+  const first=await new ContentDiscovery(data,provider).start({requestId:'feed-resumable',style:'SERIOUS',
+    topic:'Khám phá Threads',feedUrl,keywords:[],maxPosts:1,maxRunMs:60_000});
+  expect(first.status).toBe('PARTIAL');
+  allowed=[];
+  const restarted=new ContentDiscovery(data,provider);
+  await expect(restarted.resume(first.id)).rejects.toThrow('CONTENT_FIRST_AUTHORIZED_SOURCE_REQUIRED');
+  expect(enrich).toHaveBeenCalledTimes(1);
+  allowed=[feedUrl];
+  expect((await restarted.resume(first.id)).status).toBe('COMPLETED');
+  expect(provider.discoverFeed).toHaveBeenCalledTimes(1);
 });
