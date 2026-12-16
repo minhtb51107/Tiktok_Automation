@@ -45,7 +45,7 @@ import { isBrowserInfrastructureFailure } from '../data-engine/browser-resource-
 import type { AutomationInfrastructureRecovery } from './automation.types';
 import {productionLocalClock, productionWindow} from './automation-window';
 export {productionWindow} from './automation-window';
-import { freshDiscovery, keywordPool, keywordPerformance, nextDiscovery } from './automation-discovery';
+import { CONTENT_FIRST_QUERIES, freshDiscovery, keywordPool, keywordPerformance, nextDiscovery } from './automation-discovery';
 const active = (r: ProductionReservation) =>
   r.status === 'RESERVED' || r.status === 'RUNNING';
 const terminal = (b: AutonomousProductBatch) =>
@@ -212,6 +212,10 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
     return this.pipeline.authorizedContentFeeds?.() ?? [];
   }
 
+  private authorizedContentSearch() {
+    return this.pipeline.authorizedContentSearch?.() === true;
+  }
+
   async prepareRuntimeShutdown() {
     this.requireOwner();
     return this.store.serialize(async () => {
@@ -307,7 +311,7 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
           !!continuation||!this.pipeline.productionLiveAuthorized() || (policy.discoveryStrategy==='TOPIC_FIRST'&&!policy.topics.length))
       )
         throw new ForbiddenException('AUTHORIZATION_REQUIRED');
-      if(action==='START'&&!editorialBatch&&!savedOnly&&policy.discoveryStrategy==='CONTENT_FIRST'&&!this.authorizedContentFeeds().length)
+      if(action==='START'&&!editorialBatch&&!savedOnly&&policy.discoveryStrategy==='CONTENT_FIRST'&&!this.authorizedContentFeeds().length&&!this.authorizedContentSearch())
         throw new ForbiddenException('CONTENT_FIRST_AUTHORIZED_SOURCE_REQUIRED');
       if(action==='START'&&editorialBatch){
         const saved=(await this.pipeline.listAuto()).find(batch=>batch.id===editorialBatch);
@@ -411,7 +415,7 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
       discoveryRetryAt:this.discoveryRetryAt,
       usage: { newVideos, waiting, attempts, discoveryAttempts, discoveryLimit:policy.dailyDiscoveryLimit, rerenders, aiRequests,
         deferredExceptionReviews: day.reservations.filter(row=>row.error==='EXCEPTION_REVIEW_CAPACITY').length },
-      sourceAccess: { authorizedFeeds: this.authorizedContentFeeds() },
+      sourceAccess: { authorizedFeeds: this.authorizedContentFeeds(), authorizedSearch: this.authorizedContentSearch() },
       discoveryPlan: (policy.discoveryStrategy==='TOPIC_FIRST'?policy.topics:[]).map(topic=>({topic,keywords:keywordPool(policy)
         .filter(row=>row.enabled&&row.topic===topic).map(row=>row.query)})),
     };
@@ -584,7 +588,7 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
       );
       if (!batch) {
         if (slot.batchId) throw Error('AUTOMATION_BATCH_MISSING');
-        const configured=slot.dispatch.feedUrl?this.authorizedContentFeeds().includes(slot.dispatch.feedUrl):enabledQueries.some(row=>
+        const configured=slot.dispatch.feedUrl?this.authorizedContentFeeds().includes(slot.dispatch.feedUrl):slot.dispatch.contentFirst?this.authorizedContentSearch()&&CONTENT_FIRST_QUERIES.includes(slot.dispatch.discoveryKeyword):enabledQueries.some(row=>
           row.topic===slot.dispatch.topic&&row.query===(slot.dispatch.discoveryKeyword??slot.dispatch.topic));
         if(slot.status==='RESERVED'&&freshDiscovery(slot)&&!configured){
           slot.status='CANCELLED';
@@ -793,6 +797,7 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
         reviewSlots: d.reviewSlots,
         ...(d.discoveryKeyword ? { discoveryKeyword: d.discoveryKeyword } : {}),
         ...(d.feedUrl ? { feedUrl: d.feedUrl } : {}),
+        ...(d.contentFirst ? { contentFirst: true } : {}),
         ...(d.excludedRootIds?.length ? { excludedRootIds: d.excludedRootIds } : {}),
         ...(d.recovery ? { recovery: d.recovery } : {}),
       },
@@ -925,7 +930,8 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
     for (const batch of batches
       .slice()
       .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))) {
-      if (!terminal(batch) || (batch.dispatch?.feedUrl&&!this.authorizedContentFeeds().includes(batch.dispatch.feedUrl))) continue;
+      if (!terminal(batch) || (batch.dispatch?.feedUrl&&!this.authorizedContentFeeds().includes(batch.dispatch.feedUrl)) ||
+        (batch.dispatch?.contentFirst&&!batch.dispatch.feedUrl&&!this.authorizedContentSearch())) continue;
       for (const row of batch.results) {
         const key = canonicalPost(row.sourceUrl)?.id;
         if (!key || considered.has(key)) continue;
@@ -950,7 +956,7 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
         if (recovery?.continuation && !days.some(record => record.reservations.some(slot =>
           slot.batchId===batch.id && slot.candidateKey===key && !slot.dispatch))) continue;
         if (recovery && (recovery.cacheOnly || aiLimit > 0 && (recovery.continuation || attempts > 0)))
-          return { recovery, topic: batch.request.topic, keyword: batch.dispatch?.discoveryKeyword, feedUrl: batch.dispatch?.feedUrl };
+          return { recovery, topic: batch.request.topic, keyword: batch.dispatch?.discoveryKeyword, feedUrl: batch.dispatch?.feedUrl, contentFirst: batch.dispatch?.contentFirst };
       }
     }
     return null;
@@ -1137,7 +1143,7 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
         return;
       }
       const discovery=saved?null:nextDiscovery(policy,day.reservations,
-        [...days.filter(record=>record.dayKey!==day.dayKey),day].flatMap(record=>record.reservations),batches,now,this.authorizedContentFeeds());
+        [...days.filter(record=>record.dayKey!==day.dayKey),day].flatMap(record=>record.reservations),batches,now,this.authorizedContentFeeds(),this.authorizedContentSearch());
       if(discovery?.blocker){
         this.blocker=discovery.blocker;
         this.discoveryRetryAt='nextProbeAt' in discovery?discovery.nextProbeAt:null;
@@ -1148,8 +1154,9 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
         return;
       }
       const topic = saved?.topic ?? discovery.topic;
-      const feedUrl = saved ? saved.feedUrl : policy.discoveryStrategy==='CONTENT_FIRST' ? discovery.keyword : undefined;
-      const excludedRootIds = feedUrl&&!saved ? (await this.videos()).map(video=>video.rootSourceId)
+      const contentFirst = saved ? !!(saved.contentFirst||saved.feedUrl) : policy.discoveryStrategy==='CONTENT_FIRST';
+      const feedUrl = saved ? saved.feedUrl : contentFirst&&this.authorizedContentFeeds().includes(discovery.keyword) ? discovery.keyword : undefined;
+      const excludedRootIds = contentFirst&&!saved ? (await this.videos()).map(video=>video.rootSourceId)
         .filter(id=>/^[a-zA-Z0-9_-]{1,64}$/.test(id)).slice(-1000) : [];
       const id = randomUUID(),
         slot: ProductionReservation = {
@@ -1170,12 +1177,13 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
             ...(saved ? { recovery: saved.recovery, ...(saved.keyword ? {discoveryKeyword:saved.keyword} : {}) }
               : feedUrl ? {} : { discoveryKeyword: discovery.keyword }),
             ...(feedUrl ? {feedUrl} : {}),
+            ...(contentFirst ? {contentFirst:true} : {}),
             ...(excludedRootIds.length ? {excludedRootIds} : {}),
             aiLimit: saved?.recovery.cacheOnly ? 0 : aiLimit,
             reviewSlots: slots.exceptionReviewSlots,
             preset: policy.renderPreset,
             reviewBeforeRender:
-              !feedUrl && policy.approvalPolicy === 'REVIEW_BEFORE_RENDER',
+              !contentFirst && policy.approvalPolicy === 'REVIEW_BEFORE_RENDER',
             policyRevision: policy.revision,
           },
         };

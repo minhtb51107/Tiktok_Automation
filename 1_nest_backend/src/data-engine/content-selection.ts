@@ -241,7 +241,7 @@ export function rankConversations(collections:ThreadCollection[],style:ContentSt
 
 // The cascade reuses the existing source-quality pass. It records structural
 // disqualifiers separately from the existing editorial usefulness gate.
-export function cascadeConversation(c:ThreadCollection, asOf:string, topicTerms:string[]) {
+export function cascadeConversation(c:ThreadCollection, asOf:string, topicTerms:string[], options: {allowSynthetic?: boolean} = {}) {
   const prior=selectConversation(c,'SERIOUS',asOf,topicTerms);
   const verified=new Map(c.replies.map(row=>[row.id,row]));
   const ordered=prior.comments.filter(row=>verified.has(row.id)&&row.useful&&row.relationship==='PARENT_VERIFIED')
@@ -250,7 +250,7 @@ export function cascadeConversation(c:ThreadCollection, asOf:string, topicTerms:
     const reply=verified.get(row.id);
     const blockers=[
       ...(!reply || row.relationship!=='PARENT_VERIFIED' ? ['PARENT_EVIDENCE_REQUIRED']:[]),
-      ...(reply?.provenance.synthetic ? ['SYNTHETIC_SOURCE']:[]),
+      ...(reply?.provenance.synthetic&&!options.allowSynthetic ? ['SYNTHETIC_SOURCE']:[]),
       ...(!row.displayText.trim() ? ['EMPTY_SOURCE']:[]),
       ...row.reasons.filter(reason=>['DUPLICATE','COMMERCIAL_CALL_TO_ACTION','SOURCE_AUTHOR_IDENTITY_MISMATCH'].includes(reason)),
     ];

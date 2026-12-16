@@ -92,6 +92,7 @@ export interface ProductionReservation {
     policyRevision: number;
     discoveryKeyword?: string;
     feedUrl?: string;
+    contentFirst?: boolean;
     excludedRootIds?: string[];
     recovery?: {
       batchId: string;

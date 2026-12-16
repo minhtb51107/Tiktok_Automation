@@ -315,3 +315,29 @@ test('a feed checkpoint cannot resume collection after authorization is removed'
   expect((await restarted.resume(first.id)).status).toBe('COMPLETED');
   expect(provider.discoverFeed).toHaveBeenCalledTimes(1);
 });
+
+
+test('filters a known advertisement before enrichment and exposes each saved collection before moving on',async()=>{
+  const data=new DataEngine(new DataStore(await mkdtemp(path.join(os.tmpdir(),'quality-streamed-capture-'))));
+  const fixtureRoot=fixture();
+  const ad={...fixtureRoot.root,id:'OFFER',url:'https://www.threads.com/@shop/post/OFFER',
+    originalText:'Inbox Zalo 0901234567 để nhận giá chỉ hôm nay, sale và miễn ship.'};
+  const feedUrl='https://www.threads.com/@test';
+  const enrich=jest.fn(async (url:string)=>{
+    if(url!==fixtureRoot.root.url)throw Error('ADVERTISEMENT_SHOULD_NOT_ENRICH');
+    return fixtureRoot;
+  });
+  const engine=new ContentDiscovery(data,{execution:'SYNTHETIC',authorizedFeeds:()=>[feedUrl],discover:async()=>[],
+    discoverFeed:async()=>[ad,fixtureRoot.root].map((post,observedOrder)=>({url:post.url,post,observedOrder})),enrich});
+  const committed:string[]=[];
+  const run=await engine.start({requestId:'durable-capture',style:'SERIOUS',topic:'Khám phá Threads',feedUrl,keywords:[],
+    maxPosts:2,maxEnrich:2,maxRunMs:60000}, {
+      collectionSaved:async (run,collection)=>{
+        expect((await engine.get(run.id)).collections[0].root.id).toBe(collection.root.id);
+        committed.push(collection.root.id);
+      },
+    });
+  expect(committed).toEqual([fixtureRoot.root.id]);
+  expect(run.attemptedRootIds).toEqual([fixtureRoot.root.id]);
+  expect(enrich).toHaveBeenCalledTimes(1);
+});

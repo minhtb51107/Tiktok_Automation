@@ -632,7 +632,7 @@ try {
     }
     $final.initialStatus=$current
     if ($Daily -and !$reattach -and $current.policy.discoveryStrategy -eq 'CONTENT_FIRST' -and
-        !@($current.sourceAccess.authorizedFeeds | Where-Object { $_ }).Count) {
+        !$current.sourceAccess.authorizedSearch -and !@($current.sourceAccess.authorizedFeeds | Where-Object { $_ }).Count) {
         $final.result='BLOCKED'
         throw 'CONTENT_FIRST_AUTHORIZED_SOURCE_REQUIRED'
     }

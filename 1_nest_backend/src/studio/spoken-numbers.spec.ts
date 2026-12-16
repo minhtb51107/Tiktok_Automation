@@ -21,4 +21,11 @@ describe('Vietnamese TTS number golden cases — OFFLINE', () => {
     const out = n('22 tuổi, TOEIC 700');
     expect(n(out.text).text).toBe(out.text);
   });
+  it('uses clock and age context without treating measurements or bare ranges as time', () => {
+    expect(n('Hẹn lúc 8g30 sáng.').text).toBe('Hẹn lúc tám giờ ba mươi sáng.');
+    expect(n('Năm nay mình 25t.').text).toBe('Năm nay mình hai mươi lăm tuổi.');
+    expect(n('Tăng đến 8g bột').text).toBe('Tăng đến tám gam bột');
+    expect(n('Giá bên mình 25t.').warnings.join()).toContain('REVIEW_NUMBER_CONTEXT');
+    expect(n('30-17').warnings.join()).toContain('REVIEW_NUMBER_CONTEXT');
+  });
 });

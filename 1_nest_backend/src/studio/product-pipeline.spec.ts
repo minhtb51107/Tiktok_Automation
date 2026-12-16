@@ -1,5 +1,5 @@
 import { prepareTtsInput } from './speech-normalizer';
-import { autonomousDiscoveryErrors, autonomousProductRequest, classifyDiscoveredTopic, measuredMp4Duration, partitionAutomaticResumeResults, ProductPipelineService, productStageSnapshot, resumableAutomaticVoiceResult, seriousDraftDurationStatus } from './product-pipeline';
+import { automaticRenderRequestId, autonomousDiscoveryErrors, autonomousProductRequest, classifyDiscoveredTopic, measuredMp4Duration, partitionAutomaticResumeResults, ProductPipelineService, productStageSnapshot, resumableAutomaticVoiceResult, seriousDraftDurationStatus } from './product-pipeline';
 import { describe, expect, it, jest } from '@jest/globals';
 import { mkdtemp, writeFile, rm } from 'fs/promises';
 import * as os from 'os';
@@ -742,7 +742,7 @@ it.each(['DRAFT_CREATED','PREPARED'])('rechecks a cached selected course catalog
     normalizeAutomaticDraft:jest.fn(),
   };
   const pipeline=new ProductPipelineService(studio as any,null,null,null);
-  const row={sessionId:'existing-session',checkpoint,selectedSourceIds:[sourceId],durationPool:[{id:sourceId}]};
+  const row={sessionId:'existing-session',sourceUrl:'https://www.threads.com/@example/post/ROOT',checkpoint,selectedSourceIds:[sourceId],durationPool:[{id:sourceId}]};
   await (pipeline as any).continueAutomaticDraft({id:'batch',request:{}},row);
   expect(row).toMatchObject({
     status:'QUALITY_FAILED',failureCode:'CONTENT_QUALITY_FAILED',warnings:['COMMERCIAL_CALL_TO_ACTION'],
@@ -780,4 +780,15 @@ it('uses no keyword in feed production and labels collected content outside the 
   expect(classifyDiscoveredTopic({originalText,topic:'Cà phê'} as any)).toEqual({label:'Cà phê',basis:'SOURCE_TOPIC'});
   expect(classifyDiscoveredTopic({originalText:'Mình đổi công sở và gặp đồng nghiệp mới.'} as any))
     .toEqual({label:'Công việc và đi làm',basis:'LEXICAL_TOPIC'});
+});
+
+
+it('keeps historical render keys and creates valid distinct retry keys for Threads IDs with underscores',()=>{
+  const batch='5ffe9fd3-06e0-44a7-bea2-4a9ceebc164f';
+  expect(automaticRenderRequestId(batch,'ROOT-POST')).toBe('auto-render-'+batch+'-ROOT-POST');
+  const key=automaticRenderRequestId(batch,'ROOT_POST');
+  expect(key).toMatch(/^[a-zA-Z0-9-]{1,100}$/);
+  expect(automaticRenderRequestId(batch,'ROOT_POST')).toBe(key);
+  expect(key).not.toBe(automaticRenderRequestId(batch,'ROOT-POST'));
+  expect(key).not.toBe(automaticRenderRequestId('other-batch','ROOT_POST'));
 });

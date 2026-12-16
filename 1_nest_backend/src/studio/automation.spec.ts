@@ -1299,3 +1299,15 @@ it('releases warm runtime workers only after owned automation has drained',async
   expect(release).toHaveBeenCalledTimes(1);
   expect((await db.policy()).mode).toBe('DISABLED');
 });
+
+it('selects a short content-first discovery query only from an authorized search source',()=>{
+  const policy={...productionDefaults(),topics:[]};
+  const now=new Date('2026-12-17T09:00:00+07:00');
+  expect(nextDiscovery(policy,[],[],[],now,[],false)).toMatchObject({blocker:'CONTENT_FIRST_AUTHORIZED_SOURCE_REQUIRED'});
+  expect(nextDiscovery(policy,[],[],[],now,[],true)).toMatchObject({topic:'Khám phá Threads',keyword:'chuyện vui'});
+  const restricted={dispatch:{topic:'Khám phá Threads',contentFirst:true,discoveryKeyword:'chuyện vui'},
+    finishedAt:now.toISOString(),discoveryErrors:['CONVERSATION_ACCESS_BLOCKED']} as ProductionDay['reservations'][number];
+  expect(nextDiscovery(policy,[restricted],[restricted],[],now,[],true)).toMatchObject({blocker:'CONTENT_FIRST_FEED_ACCESS_RESTRICTED'});
+  const feed='https://www.threads.com/@authorized';
+  expect(nextDiscovery(policy,[restricted],[restricted],[],now,[feed],true)).toMatchObject({keyword:feed});
+});

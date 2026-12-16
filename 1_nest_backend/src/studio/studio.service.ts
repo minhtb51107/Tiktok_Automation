@@ -1377,8 +1377,13 @@ export class StudioService {
   async productionRenderHandoff() {
     assertBrowserResourceHandoff();
     await this.voice.closeAndWait().catch(()=>{throw Error('RESOURCE_CLEANUP_UNVERIFIED');});
-    if (process.platform === 'win32' && !(await this.voice.resourceAdmission('RENDER')).allowed)
-      throw Error('RESOURCE_GUARD_STOP: render handoff headroom denied');
+    if (process.platform === 'win32') {
+      const admission = await this.voice.resourceAdmission('RENDER');
+      if (!admission.allowed)
+        throw Error('RESOURCE_GUARD_STOP: render handoff headroom denied (' + admission.denialReason +
+          ', availableMiB=' + (admission.minimumAvailableMiB ?? 'UNKNOWN') +
+          ', commitReserveMiB=' + (admission.minimumCommitReserveMiB ?? 'UNKNOWN') + ')');
+    }
   }
   async productionRuntimeReady() {
     assertNoLocalProbe();
@@ -1575,6 +1580,7 @@ export class StudioService {
         if (!records.some((x) => canonicalPost(x.url)?.id === reply.id))
           records.push(this.replyRecord(reply, collection));
       this.append(s, root.url, rootRaw, records);
+      s.project.sources[0].synthetic = root.provenance.synthetic;
       s.derivedFrom = derivedFrom;
       s.draftProvenance = {
         collectionId: review.collectionId,

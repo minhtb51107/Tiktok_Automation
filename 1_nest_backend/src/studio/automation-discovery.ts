@@ -1,6 +1,8 @@
 import { CONTENT_FIRST_LABEL, type AutomationPolicy, type ProductionReservation } from './automation.types';
 import type { AutonomousProductBatch } from './product-pipeline';
 
+export const CONTENT_FIRST_QUERIES = ['chuyện vui','kể chuyện','mẹo hay','đời sống','tâm sự','chuyện phố','đi làm','học hỏi'];
+
 export const freshDiscovery = (row: ProductionReservation) => row.dispatch && !row.dispatch.recovery;
 export const keywordPool = (policy: AutomationPolicy) => policy.keywordPool ??
   policy.topics.map(topic => ({topic,query:topic,enabled:true}));
@@ -66,18 +68,22 @@ export function keywordPerformance(reservations: ProductionReservation[], batche
 }
 
 export function nextDiscovery(policy: AutomationPolicy, today: ProductionReservation[], history: ProductionReservation[],
-  batches: AutonomousProductBatch[], now: Date, authorizedFeeds: string[] = []) {
+  batches: AutonomousProductBatch[], now: Date, authorizedFeeds: string[] = [], authorizedSearch = false) {
   const fresh=today.filter(freshDiscovery);
   if(policy.dailyDiscoveryLimit!==null&&fresh.length>=policy.dailyDiscoveryLimit)return {blocker:'DISCOVERY_EXHAUSTED'} as const;
   const contentFirst=policy.discoveryStrategy==='CONTENT_FIRST';
-  const queries=contentFirst ? authorizedFeeds.map(query=>({topic:CONTENT_FIRST_LABEL,query})) : keywordPool(policy).filter(row=>row.enabled);
+  const queries=contentFirst ? [...authorizedFeeds,...(authorizedSearch?CONTENT_FIRST_QUERIES:[])].map(query=>({topic:CONTENT_FIRST_LABEL,query})) : keywordPool(policy).filter(row=>row.enabled);
   if(!queries.length)return {blocker:contentFirst?'CONTENT_FIRST_AUTHORIZED_SOURCE_REQUIRED':'NO_ENABLED_DISCOVERY_KEYWORDS'} as const;
   const past=history.filter(row=>freshDiscovery(row)&&row.error!=='DISCOVERY_KEYWORD_DISABLED'&&row.finishedAt&&Date.parse(row.finishedAt)<=now.getTime())
     .sort((a,b)=>Date.parse(a.finishedAt)-Date.parse(b.finishedAt));
   const stats=new Map(keywordPerformance(past,batches).map(row=>[key(row.topic,row.query),row]));
   const last=past[past.length-1];
-  const lastFeed=contentFirst?past.filter(row=>row.dispatch.feedUrl).slice(-1)[0]:undefined;
-  if(lastFeed&&(lastFeed.discoveryErrors??[]).some(code=>/HTTP_429|DISCOVERY_RATE_LIMIT/.test(code))){
+  const rateLimited = (row: ProductionReservation) =>
+    (row.discoveryErrors??[]).some(code=>/HTTP_429|DISCOVERY_RATE_LIMIT/.test(code));
+  const lastBroadSearch=contentFirst?past.filter(row=>row.dispatch.contentFirst&&!row.dispatch.feedUrl).slice(-1)[0]:undefined;
+  const broadSearchBlocked=lastBroadSearch&&keywordOutcome(lastBroadSearch)==='ACCESS_RESTRICTED'&&!rateLimited(lastBroadSearch);
+  const lastFeed=contentFirst?past.filter(row=>row.dispatch.feedUrl||row.dispatch.contentFirst).slice(-1)[0]:undefined;
+  if(lastFeed&&rateLimited(lastFeed)){
     const retryAt=Date.parse(lastFeed.finishedAt)+minutes(30);
     if(retryAt>now.getTime())return {blocker:'DISCOVERY_RECOVERY_COOLDOWN',nextProbeAt:new Date(retryAt).toISOString()} as const;
   }
@@ -86,11 +92,12 @@ export function nextDiscovery(policy: AutomationPolicy, today: ProductionReserva
   let earliest=Infinity;
   const choices:Array<{topic:string;keyword:string;n:number;score:number;lastAt:string;saturated:boolean}>=[];
   for(const row of queries){
+    if(broadSearchBlocked&&CONTENT_FIRST_QUERIES.includes(row.query))continue;
     const id=key(row.topic,row.query);
     const attempts=past.filter(slot=>key(slot.dispatch.topic,queryFor(slot))===id);
     const recent=attempts[attempts.length-1];
     const outcome=recent?keywordOutcome(recent):'RESULTS';
-    if(contentFirst&&outcome==='ACCESS_RESTRICTED'&&!(recent.discoveryErrors??[]).some(code=>/HTTP_429|DISCOVERY_RATE_LIMIT/.test(code)))continue;
+    if(contentFirst&&outcome==='ACCESS_RESTRICTED'&&!rateLimited(recent))continue;
     let failures=0;
     for(let i=attempts.length-1;i>=0&&keywordOutcome(attempts[i])===outcome;i--)failures++;
     const delay=outcome==='RESULTS'?0:

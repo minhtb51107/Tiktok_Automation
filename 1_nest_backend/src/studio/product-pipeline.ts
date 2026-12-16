@@ -1,3 +1,4 @@
+import type { QualityRun } from '../data-engine/content-discovery';
 import { ttsAdmission, type TtsFailureEvidence } from './tts-resource-policy';
 import { BadRequestException, ConflictException, Injectable, Optional } from '@nestjs/common';
 import { createHash, randomUUID } from 'crypto';
@@ -120,6 +121,7 @@ export interface AutonomousVideoResult {
   discoveredTopic?: {label:string; basis:'ROOT_TEXT'|'SOURCE_TOPIC'|'LEXICAL_TOPIC'};
   pronunciationAlternative?: string[];
   durationCorrection?: string[];
+  durationCorrections?: string[][];
   failureCode?: 'AI_BUDGET_EXHAUSTED' | 'AI_PROVIDER_FAILED' | 'AI_SCHEMA_INVALID' |
     'CONTENT_NOT_ENOUGH' | 'CONTENT_DURATION_TOO_LONG' | 'CONTENT_QUALITY_FAILED';
   reviewChoice?: {type:'SELECT_ROOT'|'SELECT_REPLIES';options:{sourceId:string;preview:string}[]};
@@ -155,6 +157,7 @@ export interface AutomaticDispatch {
   dayKey: string;
   discoveryKeyword?: string;
   feedUrl?: string;
+  contentFirst?: boolean;
   excludedRootIds?: string[];
   recovery?: { batchId: string; collectionId: string; sourceUrl: string; cacheOnly?: boolean; continuation?: boolean };
 }
@@ -246,6 +249,11 @@ export function seriousDraftDurationStatus(seconds: number) {
   return seconds < SERIOUS_DRAFT_DURATION_POLICY.preferredMinimumSeconds
     ? ('PASS_BELOW_PREFERRED' as const)
     : ('PASS_PREFERRED' as const);
+}
+
+export function automaticRenderRequestId(batchId: string, sourceId: string) {
+  const legacy = 'auto-render-' + batchId + '-' + sourceId;
+  return /^[a-zA-Z0-9-]{1,100}$/.test(legacy) ? legacy : 'auto-render-' + hash({batchId,sourceId});
 }
 
 export function measuredMp4Duration(manifest: Pick<RenderManifest, 'probe'>) {
@@ -618,15 +626,25 @@ export class ProductPipelineService {
     if((job.discoveryProvider??'THREADS_PUBLIC_BROWSER')!==this.automaticDiscoveryProvider())
       throw new ConflictException('QUALITY_DISCOVERY_PROVIDER_CONFLICT');
   }
+  private authoredAcceptanceSource() {
+    return this.quality?.engine?.providerId==='SYNTHETIC' &&
+      process.env.STUDIO_DATA04_LIVE_ENABLED==='0' &&
+      process.env.STUDIO_DATA_QUALITY_LIVE_ENABLED==='0' &&
+      process.env.STUDIO_PRODUCT_AUTOMATION_LIVE_ENABLED==='0' && !!process.env.STUDIO_DATA_ROOT;
+  }
   productionLiveAuthorized() {
+    if(this.authoredAcceptanceSource())return true;
     return ['STUDIO_PRODUCT_AUTOMATION_LIVE_ENABLED','STUDIO_DATA_QUALITY_LIVE_ENABLED','STUDIO_DATA04_LIVE_ENABLED']
       .every(key => process.env[key] === '1') && this.quality?.collectionEnabled?.()!==false;
   }
   authorizedContentFeeds() {
     return this.quality?.engine?.authorizedFeeds ?? [];
   }
-  private requireContentFeed(feedUrl?:string) {
-    if(feedUrl&&!this.authorizedContentFeeds().includes(feedUrl))
+  authorizedContentSearch() {
+    return this.quality?.engine?.authorizedSearch===true;
+  }
+  private requireContentSource(dispatch?:AutomaticDispatch) {
+    if(dispatch?.feedUrl ? !this.authorizedContentFeeds().includes(dispatch.feedUrl) : dispatch?.contentFirst&&!this.authorizedContentSearch())
       throw new ConflictException('CONTENT_FIRST_AUTHORIZED_SOURCE_REQUIRED');
   }
   aiAvailability(now = new Date()) {
@@ -708,7 +726,7 @@ export class ProductPipelineService {
         throw new BadRequestException('AUTONOMOUS_LIVE_APPROVAL_REQUIRED');
       if (process.env.STUDIO_AUTOMATION_ENABLED==='1'&&!dispatch)throw new ConflictException('USE_AUTOMATION_SCHEDULER');
       if (!this.quality) throw new BadRequestException('AUTONOMOUS_DISCOVERY_UNAVAILABLE');
-      this.requireContentFeed(dispatch?.feedUrl);
+      this.requireContentSource(dispatch);
       const request = autonomousProductRequest(body, dispatch?.discoveryKeyword,dispatch?.feedUrl);
       const dispatchRequestId: string | undefined = body.requestId;
       if (dispatchRequestId !== undefined &&
@@ -1274,7 +1292,9 @@ export class ProductPipelineService {
     if (!result.sessionId) throw Error('AUTONOMOUS_DRAFT_SESSION_MISSING');
     const continuation=batch.ttsAdmissionContinuation;
     const id = result.sessionId, preset = batch.dispatch?.preset ?? '1080P60';
-    const requestId = 'auto-render-' + batch.id + '-' + canonicalPost(result.sourceUrl)?.id;
+    const sourceId=canonicalPost(result.sourceUrl)?.id;
+    if(!sourceId)throw Error('INVALID_SOURCE_PROJECTION');
+    const requestId=automaticRenderRequestId(batch.id,sourceId);
     let current = await this.studio.load(id);
     const existing = result.renderJobId
       ? await this.studio.jobs.load(result.renderJobId)
@@ -1330,7 +1350,7 @@ export class ProductPipelineService {
             !result.editorialRecovery&&result.collectionId&&result.assessmentId&&result.durationPool?.length){
             const {collection}=await this.conversations.engine.collection(result.collectionId);
             const assessment=await this.ai.evaluator.get(result.assessmentId);
-            const cascade=cascadeConversation(collection,new Date().toISOString(),batch.dispatch?.feedUrl?[]:[batch.request.topic]);
+            const cascade=cascadeConversation(collection,new Date().toISOString(),(batch.dispatch?.feedUrl||batch.dispatch?.contentFirst)?[]:[batch.request.topic]);
             if(assessment.collectionId!==result.collectionId||assessment.rootSourceId!==cascade.root.id||
               canonicalPost(collection.root.url)?.url!==canonicalPost(result.sourceUrl)?.url)throw Error('AUTOMATION_ASSESSMENT_SOURCE_MISMATCH');
             const accepted=new Set(assessment.candidates.filter(row=>assessedReplyDecision(row)==='ACCEPT').map(row=>row.sourceId));
@@ -1399,17 +1419,28 @@ export class ProductPipelineService {
       };
       if(!await prepare())return;
       const outside=()=>['TOO_SHORT','TOO_LONG'].includes(seriousDraftDurationStatus(result.timelineSeconds));
-      if(outside()&&!result.durationCorrection&&result.durationPool?.length&&!result.reviewedChoice){
+      const corrections=result.durationCorrections??(result.durationCorrection?[result.durationCorrection]:[]);
+      while(outside()&&corrections.length<2&&result.durationPool?.length&&!result.reviewedChoice){
+        const itemsById=new Map(current.items.map(item=>[canonicalPost(item.sourceUrl)?.id,item]));
         const measured=new Map(current.items.map(item=>[canonicalPost(item.sourceUrl)?.id,currentNarration(current,item)?.durationMs]));
         const pool=result.durationPool.map(row=>({...row,measuredSeconds:measured.get(row.id)?measured.get(row.id)!/1000:undefined}));
-        const prior=new Set(result.selectedSourceIds);
-        const plan=durationPlans(pool[0],pool.slice(1),batch.request.speed).find(choice=>{
-          const ids=new Set([pool[0].id,...choice.ids]);
-          return [...ids].filter(key=>!prior.has(key)).length<=(continuation?0:1) && (ids.size!==prior.size||[...ids].some(key=>!prior.has(key)));
+        const eligible=pool.slice(1).filter(row=>{
+          const item=itemsById.get(row.id);
+          return item&&draftSpeechEligibility(offlineNormalize(item).proposedSpokenText,item.pronunciationOverrides).eligible;
         });
-        if(plan){
+        const prior=new Set(result.selectedSourceIds);
+        const plan=durationPlans(pool[0],eligible,batch.request.speed).find(choice=>{
+          const ids=new Set([pool[0].id,...choice.ids]);
+          return [...ids].filter(key=>!prior.has(key)&&!measured.get(key)).length<=(continuation?0:1) &&
+            (ids.size!==prior.size||[...ids].some(key=>!prior.has(key))) &&
+            !corrections.some(previous=>previous.length===ids.size&&previous.every(key=>ids.has(key)));
+        });
+        if(!plan)break;
+        {
           await this.checkAuto(batch);
           result.durationCorrection=[pool[0].id,...plan.ids];
+          corrections.push(result.durationCorrection);
+          result.durationCorrections=corrections;
           result.selectedSourceIds=result.durationCorrection;
           await this.saveAuto(batch);
           current=await this.applyDurationSelection(current,result.durationCorrection);
@@ -1501,7 +1532,7 @@ export class ProductPipelineService {
       report.rejected.push({sourceId:collection.root.id,reason:rootPromotion});
       row.status='QUALITY_FAILED';row.failureCode='CONTENT_QUALITY_FAILED';row.warnings=[rootPromotion];return;
     }
-    const cascade=cascadeConversation(collection,new Date().toISOString(),batch.dispatch?.feedUrl?[]:[batch.request.topic]);
+    const cascade=cascadeConversation(collection,new Date().toISOString(),(batch.dispatch?.feedUrl||batch.dispatch?.contentFirst)?[]:[batch.request.topic]);
     const retained=cascade.rows.filter(entry=>{
       const candidate=assessment.candidates.find(row=>row.sourceId===entry.row.id);
       if(!report.originalSourceIds.includes(entry.row.id)&&(!session.items.some(item=>canonicalPost(item.sourceUrl)?.id===entry.row.id&&
@@ -1542,22 +1573,22 @@ export class ProductPipelineService {
       result.status='QUALITY_FAILED';result.failureCode='CONTENT_QUALITY_FAILED';result.warnings=[code];
     };
     if (!identity || identity.id!==collection.root.id || identity.handle!==collection.root.author.handle ||
-        collection.root.provenance.synthetic || !collection.root.originalText.trim()){
+        collection.root.provenance.synthetic!==this.authoredAcceptanceSource() || !collection.root.originalText.trim()){
       rejectRoot('INVALID_SOURCE_PROJECTION');return;
     }
     let cascade:ReturnType<typeof cascadeConversation>;
     try {
-      cascade=cascadeConversation(collection,new Date().toISOString(),batch.dispatch?.feedUrl?[]:batch.dispatch?[batch.request.topic]:[batch.request.topic,...batch.request.keywords]);
+      cascade=cascadeConversation(collection,new Date().toISOString(),(batch.dispatch?.feedUrl||batch.dispatch?.contentFirst)?[]:batch.dispatch?[batch.request.topic]:[batch.request.topic,...batch.request.keywords],{allowSynthetic:this.authoredAcceptanceSource()});
     }catch(error){
       if(!/^QUALITY_(CAPTURE|ROOT)_/.test((error as Error).message))throw error;
       rejectRoot((error as Error).message);return;
     }
-    if(batch.dispatch?.feedUrl)result.discoveredTopic=classifyDiscoveredTopic(collection.root);
+    if(batch.dispatch?.feedUrl||batch.dispatch?.contentFirst)result.discoveredTopic=classifyDiscoveredTopic(collection.root);
     const rootEvidence:EvaluationEvidence={sourceId:collection.root.id,
       hardBlockers:[...(!cascade.root.text.trim()?['EMPTY_SOURCE']:[]),
         ...(cascade.prior.reasons.includes('ROOT_COMMERCIAL_SIGNAL_REQUIRES_REVIEW')?['COMMERCIAL_CALL_TO_ACTION']:[])],
       heuristicScore:null,signals:{lexicalMatch:cascade.prior.topicRelevance.status==='OBSERVED_LEXICAL_MATCH'},
-      uncertaintyReasons:batch.dispatch?.feedUrl?[]:['ROOT_TOPIC_UNCERTAIN'],policyVersion:EVALUATION_VERSION};
+      uncertaintyReasons:(batch.dispatch?.feedUrl||batch.dispatch?.contentFirst)?[]:['ROOT_TOPIC_UNCERTAIN'],policyVersion:EVALUATION_VERSION};
     const evidence=new Map(cascade.rows.map(({row,blockers})=>[row.id,{sourceId:row.id,hardBlockers:blockers,
       heuristicScore:row.score,signals:{verified:row.relationship==='PARENT_VERIFIED',lexicalOverlap:row.relevance,useful:row.useful},
       uncertaintyReasons:['EDITORIAL_UTILITY_UNCERTAIN'],policyVersion:EVALUATION_VERSION} satisfies EvaluationEvidence]));
@@ -1601,7 +1632,7 @@ export class ProductPipelineService {
     let assessment: AiContentAssessment;
     let diagnosticPool=cascade.pool;
     try {
-      if(batch.dispatch?.feedUrl){
+      if(batch.dispatch?.feedUrl||batch.dispatch?.contentFirst){
         const route=routeEvaluation(rootEvidence,{validated:'ACCEPT'});
         route.reasons=['NO_PREDEFINED_TOPIC_FILTER'];
         remember(route);
@@ -1733,12 +1764,12 @@ export class ProductPipelineService {
         !Number.isFinite(observedAt) || observedAt > now || now-observedAt > 24*60*60_000)
       return null;
     if(cacheOnly){
-      const cascade=cascadeConversation(record.collection,new Date(now).toISOString(),batch.dispatch?.feedUrl?[]:[batch.request.topic]);
+      const cascade=cascadeConversation(record.collection,new Date(now).toISOString(),(batch.dispatch?.feedUrl||batch.dispatch?.contentFirst)?[]:[batch.request.topic]);
       const input={collectionId:result.collectionId,collection:record.collection,style:'SERIOUS' as const,heuristic:record.evaluation};
       const exact=await this.ai.evaluator.cachedAssessment(input,new Set(cascade.legacyIds));
-      const cachedTopic=batch.dispatch?.feedUrl?null:await this.ai.evaluator.rootTopic(root.id,root.originalText,batch.request.topic,false);
+      const cachedTopic=(batch.dispatch?.feedUrl||batch.dispatch?.contentFirst)?null:await this.ai.evaluator.rootTopic(root.id,root.originalText,batch.request.topic,false);
       if(!exact||exact.id!==result.assessmentId||
-        (!batch.dispatch?.feedUrl&&!(cachedTopic?cachedTopic.assessment.verdict==='RELEVANT':corroboratedRootTopic(root.originalText,batch.request.topic,root.topic)))||
+        (!(batch.dispatch?.feedUrl||batch.dispatch?.contentFirst)&&!(cachedTopic?cachedTopic.assessment.verdict==='RELEVANT':corroboratedRootTopic(root.originalText,batch.request.topic,root.topic)))||
         !durationPlans(cascade.root,cascade.pool.filter(reply=>exact.candidates.some(row=>row.sourceId===reply.id&&assessedReplyDecision(row)==='ACCEPT')),batch.request.speed,true).length)return null;
     }
     return {batchId:batch.id,collectionId:result.collectionId,sourceUrl:identity.url,
@@ -1955,7 +1986,7 @@ export class ProductPipelineService {
     let job: AutonomousProductBatch;
     try {
       job = await this.getAuto(id);
-      this.requireContentFeed(job.dispatch?.feedUrl);
+      this.requireContentSource(job.dispatch);
       await this.studio.withProductionWorker(async () => {
         await this.checkAuto(job);
         job.status = 'RUNNING';
@@ -2034,14 +2065,36 @@ export class ProductPipelineService {
           const acceptedRoots=process.env.STUDIO_AUTOMATION_BATCH_PILOT==='1'?
             (process.env.STUDIO_AUTOMATION_PILOT_EXCLUDED_ROOTS??'').split(',').filter(id=>/^[a-zA-Z0-9_-]{1,64}$/.test(id)):[];
           const excludeRootIds=[...new Set([...previousRoots.filter(Boolean),...acceptedRoots,...(job.dispatch?.excludedRootIds??[])])].slice(-1000);
+          const checkpoint={
+            runStarted:async(run:QualityRun)=>{
+              job.discoveryRunId=run.id;
+              await this.saveAuto(job);
+            },
+            collectionSaved:async(run:QualityRun, collection:ThreadCollection,index:number)=>{
+              if(!job.dispatch || (run.execution!=='LIVE'&&!this.authoredAcceptanceSource()))return;
+              const key=canonicalPost(collection.root.url)?.id;
+              if(!key||!(run.attemptedRootIds??job.collected?.attemptedRootIds??[]).includes(key)||
+                job.results.some(row=>canonicalPost(row.sourceUrl)?.id===key))return;
+              if(run.captureHashes?.[collection.root.url]!==hash(collection))
+                throw Error('QUALITY_CAPTURE_INTEGRITY');
+              const imported=await this.conversations.engine.importCollection(collection,'auto-'+job.id+'-'+index);
+              const collectionId=imported.results[0]?.collectionId;
+              if(!collectionId)throw Error('AUTONOMOUS_COLLECTION_IMPORT_FAILED');
+              job.results.push({sourceUrl:collection.root.url,collectionId,assessmentId:null,sessionId:null,
+                renderJobId:null,status:'PENDING_EDITORIAL',checkpoint:'COLLECTED',selectedSourceIds:[],
+                estimatedSeconds:null,measuredSeconds:null,timelineSeconds:null,warnings:[]});
+              await this.saveAuto(job);
+            },
+          };
           let run = job.discoveryRunId ? await this.quality.engine.get(job.discoveryRunId)
             : await this.quality.data.studio.withControlledCollection(() => this.quality.engine.start({
               requestId:'auto-'+id, style:'SERIOUS', topic:job.request.topic, keywords:job.request.keywords,
-              maxPosts:job.request.maxCandidates, maxEnrich:job.request.maxEnrich, priority:job.dispatch?.feedUrl?'BALANCED':'HOT',
+              maxPosts:job.request.maxCandidates, maxEnrich:job.request.maxEnrich, priority:'BALANCED',
+              ...(job.dispatch?.contentFirst?{contentFirst:true}:{}),
               ...(job.dispatch?.feedUrl?{feedUrl:job.dispatch.feedUrl}:{}),
               minInteractions:0, maxRunMs:job.request.maxRunMs, collectionBudget:DEEP_CONVERSATION_BUDGET,
               ...(excludeRootIds.length?{excludeRootIds}:{}),
-            }));
+            },checkpoint));
           job.discoveryRunId=run.id;
           if((run.discoveryProvider??'THREADS_PUBLIC_BROWSER')!==this.automaticDiscoveryProvider())
             throw new ConflictException('QUALITY_DISCOVERY_PROVIDER_CONFLICT');
@@ -2049,7 +2102,7 @@ export class ProductPipelineService {
             if(job.discoveryResumeAttempted)throw Error('DISCOVERY_INTERRUPTED');
             job.discoveryResumeAttempted=true;
             await this.saveAuto(job);
-            run=await this.quality.data.studio.withControlledCollection(()=>this.quality.engine.resume(run.id));
+            run=await this.quality.data.studio.withControlledCollection(()=>this.quality.engine.resume(run.id,checkpoint));
           }
           job.collected={
             discoveredRoots:run.candidates.length,collectedRoots:run.collections.length,execution:run.execution,
@@ -2071,31 +2124,12 @@ export class ProductPipelineService {
               cleanupVerified:!cleanupUnverified&&audits.length>0&&audits.every(a=>a.resources?.cleanupVerified&&a.resources.monitorExited&&a.resources.remainingPids?.length===0)};
           }
           await this.saveAuto(job);
-          // Keep imports ahead of editorial work. A later browser or provider
-          // failure must not strand completed, already charged captures.
-          if (job.dispatch && run.execution === 'LIVE') {
-            for (const [index,collection] of run.collections.entries()) {
-              const key=canonicalPost(collection.root.url)?.id;
-              if (!key || !job.collected.attemptedRootIds.includes(key) ||
-                job.results.some(row=>canonicalPost(row.sourceUrl)?.id===key)) continue;
-              if (run.captureHashes?.[collection.root.url] !== hash(collection)) {
-                job.errors.push('QUALITY_CAPTURE_INTEGRITY');
-                continue;
-              }
-              await this.checkAuto(job);
-              const imported=await this.conversations.engine.importCollection(collection,'auto-'+job.id+'-'+index);
-              const collectionId=imported.results[0]?.collectionId;
-              if (!collectionId) throw Error('AUTONOMOUS_COLLECTION_IMPORT_FAILED');
-              job.results.push({sourceUrl:collection.root.url,collectionId,assessmentId:null,sessionId:null,renderJobId:null,
-                status:'PENDING_EDITORIAL',checkpoint:'COLLECTED',selectedSourceIds:[],estimatedSeconds:null,
-                measuredSeconds:null,timelineSeconds:null,warnings:[]});
-              await this.saveAuto(job);
-            }
-          }
+          for(const [index,collection] of run.collections.entries())
+            await checkpoint.collectionSaved(run,collection,index);
           if (fault || run.status === 'BLOCKED') {job.status='BLOCKED';return;}
           collections=run.collections.filter(collection=>!job.dispatch || run.execution!=='LIVE' ||
             job.results.some(row=>row.sourceUrl===collection.root.url));
-          if(job.dispatch?.feedUrl&&run.result){
+          if((job.dispatch?.feedUrl||job.dispatch?.contentFirst)&&run.result){
             const rank=new Map(run.result.ranked.map((entry,index)=>[entry.sourceUrl,index]));
             collections.sort((a,b)=>(rank.get(a.root.url)??Infinity)-(rank.get(b.root.url)??Infinity));
             const duplicates=new Set(run.result.ranked.filter(entry=>entry.reasons.some(reason=>reason.startsWith('DUPLICATE_ROOT_OF ')))

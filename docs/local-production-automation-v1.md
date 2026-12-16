@@ -75,6 +75,32 @@ The API equivalent is `PATCH /policy` with `policy.discoveryStrategy`, the
 current revision and a unique request ID. Use `CONTENT_FIRST` to switch back.
 A running batch retains its saved source strategy.
 
+#### Short discovery searches
+
+If the existing browser search method is expressly authorized, set
+`STUDIO_CONTENT_FIRST_AUTHORIZED_SEARCH=1` alongside the same collection and
+reuse authorization references. Only enable it if the authorization covers
+the search results and conversations the runtime may use. The scheduler chooses
+from short Vietnamese queries across several subjects, retains its existing
+budgets and persisted cooldowns, and uses BALANCED selection before deep
+collection. Search terms guide acquisition. The collected root and replies
+determine editorial relevance to each other. Each verified collection is saved
+in the discovery run and imported into the product checkpoint before the next
+root is enriched.
+
+The authored acceptance runner uses an isolated temporary data root and builds
+new DRAFTs from synthetic conversations written for this project. The original
+source records remain marked synthetic. The browser discovery flags and TikTok
+LIVE are disabled. From `1_nest_backend`, run `npm run build` and then
+`node scripts/authored-production-acceptance.cjs --check-inputs` to check
+fixture identities and approximate duration feasibility. With no other
+production worker running, `node scripts/authored-production-acceptance.cjs`
+runs the real scheduler with the configured AI provider, Kokoro and 720P
+renderer. It uses at most twelve requests under the existing provider
+limits, prints its isolated data root and writes `acceptance-report.json`.
+This verifies production from authored data. LIVE Threads access has its
+own authorization requirements.
+
 #### Authorized source options
 
 The shortest configuration-only path is an existing public profile feed with

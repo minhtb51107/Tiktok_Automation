@@ -17,6 +17,7 @@ export class ContentQualityService {
       :(keyword,audit,limit,options)=>discoverConversations(keyword,audit,limit,options?.excludeRootIds);
     this.engine=new ContentDiscovery(data.engine,{id,execution:'LIVE',discover,
       ...(id==='THREADS_PUBLIC_BROWSER'?{authorizedFeeds:()=>this.authorizedFeeds(),
+        authorizedSearch:()=>this.hasContentAuthorization()&&process.env.STUDIO_CONTENT_FIRST_AUTHORIZED_SEARCH==='1',
         discoverFeed:(url,audit,limit,options)=>discoverPublicFeed(url,audit,limit,options.excludeRootIds)}:{}),
       enrich:(url,audit,budget)=>{
       if(id==='TINYSEARCH'){
@@ -26,9 +27,11 @@ export class ContentQualityService {
       return enrichConversation(url,audit,undefined,budget?.maxDurationMs??180000,budget);
     }});
   }
+  private hasContentAuthorization(){
+    return !!process.env.STUDIO_THREADS_COLLECTION_AUTHORIZATION?.trim()&&!!process.env.STUDIO_THREADS_CONTENT_USE_AUTHORIZATION?.trim();
+  }
   private authorizedFeeds(){
-    if(!process.env.STUDIO_THREADS_COLLECTION_AUTHORIZATION?.trim()||
-      !process.env.STUDIO_THREADS_CONTENT_USE_AUTHORIZATION?.trim())return [];
+    if(!this.hasContentAuthorization())return [];
     const configured=(process.env.STUDIO_CONTENT_FIRST_AUTHORIZED_FEEDS??'').split(',').map(value=>value.trim()).filter(Boolean);
     const feeds=configured.map(canonicalPublicFeed);
     return feeds.length<=10&&feeds.every(Boolean)?[...new Set<string>(feeds)]:[];

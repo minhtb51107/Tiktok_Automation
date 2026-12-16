@@ -435,6 +435,14 @@ export function numberEdits(
     'TIME_H',
     (m) => hhmm(m[1]),
   );
+  // Social shorthand is ambiguous with grams and tonnes outside clear context.
+  scan(/(?<![\p{L}\p{N}.,/-])(\d{1,2})g(\d{2})?(?![\p{L}\p{N}]|[.,/-]\d)/gu, 'SOCIAL_CLOCK', (m, at) => {
+    const before=text.slice(0,at).toLocaleLowerCase('vi');
+    const after=text.slice(at+m[0].length).toLocaleLowerCase('vi');
+    const scheduled=/(?:lúc|hẹn|bắt đầu|tan ca)\s*$/u.test(before) ||
+      /^\s*(?:sáng|trưa|chiều|tối|đêm)(?![\p{L}])/u.test(after);
+    return scheduled ? hhmm(m[1],m[2]) : null;
+  });
   // 13. Minutes shorthand (15p, 30p) only with explicit duration context
   scan(
     new RegExp(`${NOT_ALNUM_BEFORE}(\\d{1,3})p${NOT_ALNUM_AFTER}`, 'gu'),
@@ -462,13 +470,16 @@ export function numberEdits(
   }
   // 15. Age written as 28t only with explicit age evidence.
   scan(
-    new RegExp(`${NOT_ALNUM_BEFORE}(\\d{2})t${NOT_ALNUM_AFTER}`, 'giu'),
+    new RegExp(`${NOT_ALNUM_BEFORE}(\\d{1,2})t${NOT_ALNUM_AFTER}`, 'giu'),
     'AGE_T',
     (m, s) => {
-      const age = Number(m[1]);
-      if (age < 16 || age > 70) return null;
+      const age = Number(m[1]), previous = prevWord(s);
+      const child = previous === 'bé' || previous === 'cháu';
+      if (age < (child ? 1 : 16) || age > 70) return null;
       const around = text.slice(Math.max(0, s - 60), s + 60);
-      if (AGE_BLOCK.test(around) || !AGE_PREV.has(prevWord(s))) return null;
+      const precedingClause = text.slice(Math.max(0, s - 40), s).split(/[.!?;\n]/u).pop();
+      const money = /(?:^|[^\p{L}])(?:giá|tiền|lương|mua|bán)(?![\p{L}])/iu.test(precedingClause);
+      if (money || AGE_BLOCK.test(around) || (!child && !AGE_PREV.has(previous))) return null;
       return readInteger(m[1]) + ' tuổi';
     },
   );
