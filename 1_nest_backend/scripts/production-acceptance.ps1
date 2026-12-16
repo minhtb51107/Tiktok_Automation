@@ -227,8 +227,8 @@ function Invoke-JsonApi([string]$Uri,[string]$Method,$Body,[int]$TimeoutSec,$Req
     if ($null -ne $json.data) { return $json.data }
     $json
 }
-function Call-Api([string]$Route, [string]$Method = 'GET', $Body = $null, $RequestEvidence = $null) {
-    Invoke-JsonApi "$api/$Route" $Method $Body 10 $RequestEvidence
+function Call-Api([string]$Route, [string]$Method = 'GET', $Body = $null, $RequestEvidence = $null, [int]$TimeoutSec = 10) {
+    Invoke-JsonApi "$api/$Route" $Method $Body $TimeoutSec $RequestEvidence -NoRedirect
 }
 function Read-ProductionStatus($State) {
     $delay=1
@@ -286,9 +286,65 @@ function Request-Drain {
         $current = Call-Api status
         if ($current.policy.mode -in @('DISABLED','DRAINING')) { return $current }
         try {
-            return (Call-Api stop POST @{ requestId=[guid]::NewGuid().ToString(); revision=$current.policy.revision })
+            $null=Call-Api stop POST @{ requestId=[guid]::NewGuid().ToString(); revision=$current.policy.revision }
+            return (Call-Api status)
         } catch { if ($attempt -eq 2) { throw }; Start-Sleep -Milliseconds 300 }
     }
+}
+function Test-IdleOwnedStatus($Status) {
+    $Status.owned -eq $true -and $Status.active -eq $false -and $Status.heavyWorkerActive -ne $true -and $Status.policy.mode -in @('DISABLED','BLOCKED')
+}
+function Get-OwnedWorkerChildren([int]$OwnerPid) {
+    Get-CimInstance Win32_Process -Filter "ParentProcessId=$OwnerPid" -ErrorAction Stop | Where-Object { $_.Name -ne 'conhost.exe' }
+}
+function Stop-IdleOwnedRuntime($State,$Status) {
+    if (!(Test-IdleOwnedStatus $Status)) { return $false }
+    $owner=Get-Owned $State
+    if (!$owner) { return $true }
+    if (!(Test-OwnedLoopbackListener $Port $owner.Id)) { return $false }
+    if (@(Get-OwnedWorkerChildren $owner.Id).Count) {
+        try {
+            $released=Call-Api 'prepare-shutdown' POST -TimeoutSec 15
+            if ($released.status -ne 'WORKERS_RELEASED') { return $false }
+        } catch { return $false }
+        $Status=Call-Api status -TimeoutSec 5
+        if (!(Test-IdleOwnedStatus $Status)) { return $false }
+    }
+    $owner=Get-Owned $State
+    if (!$owner) { return $true }
+    if (@(Get-OwnedWorkerChildren $owner.Id).Count -or !(Test-OwnedLoopbackListener $Port $owner.Id)) { return $false }
+    try {
+        $owner.Kill()
+        return $owner.WaitForExit(5000)
+    } catch {
+        if (!(Get-Owned $State)) { return $true }
+        throw
+    }
+}
+function Stop-ProductionRuntime($State) {
+    if (!(Get-Owned $State)) { return @{status='ALREADY_STOPPED';api=$null} }
+    $deadline=(Get-Date).AddSeconds(45)
+    $last=$null
+    do {
+        $owner=Get-Owned $State
+        if (!$owner) { return @{status='STOPPED';api=$null} }
+        try {
+            if (!(Test-OwnedLoopbackListener $Port $owner.Id)) { throw 'LOOPBACK_UNAVAILABLE' }
+            $last=Call-Api status -TimeoutSec 5
+            if (!$last.owned) { return @{status='OWNERSHIP_UNVERIFIED';api=$last} }
+            if ($last.policy.mode -in @('ENABLED','BLOCKED')) {
+                $null=Call-Api stop POST @{requestId=[guid]::NewGuid().ToString();revision=$last.policy.revision} -TimeoutSec 5
+                Start-Sleep -Seconds 1
+                continue
+            }
+            if (Stop-IdleOwnedRuntime $State $last) { return @{status='STOPPED';api=$null} }
+        } catch {
+            $last=$null
+        }
+        Start-Sleep -Seconds 1
+    } while ((Get-Date) -lt $deadline)
+    if (!(Get-Owned $State)) { return @{status='STOPPED';api=$null} }
+    return @{status=$(if($last){'DRAIN_PENDING'}else{'STOP_STATUS_UNAVAILABLE'});api=$last}
 }
 function Read-Outcome {
     $batch = Read-Json $batchPath
@@ -369,7 +425,7 @@ if ($Action -eq 'Monitor') {
 
 if ($inventoryAction -or $policyAction -or $Action -in @('Status','Stop')) {
     $state = if (Test-Path -LiteralPath $statePath) { Read-Json $statePath }
-    if ($policyAction -and $state -and !$PSBoundParameters.ContainsKey('Port') -and $state.port -ge 1024 -and $state.port -le 65535) {
+    if (($policyAction -or $Action -in @('Status','Stop')) -and $state -and !$PSBoundParameters.ContainsKey('Port') -and $state.port -ge 1024 -and $state.port -le 65535) {
         $Port=[int]$state.port
         $api="http://127.0.0.1:$Port/api/studio/automation"
     }
@@ -377,6 +433,19 @@ if ($inventoryAction -or $policyAction -or $Action -in @('Status','Stop')) {
     $live = $null
     $statusError=$null
     $ownedBackend = Get-Owned $state
+    if ($Action -eq 'Stop') {
+        if ($state -and $PSBoundParameters.ContainsKey('Port') -and [int]$state.port -ne $Port) {
+            throw 'STOP_PORT_DOES_NOT_MATCH_LAUNCHER_STATE'
+        }
+        if ($ownedBackend) {
+            $token = [Net.NetworkCredential]::new('', (ConvertTo-SecureString $state.credential)).Password
+        }
+        $stopped=Stop-ProductionRuntime $state
+        [pscustomobject]@{stopStatus=$stopped.status;backendOwned=[bool](Get-Owned $state);
+            runtimeOnline=$(if($stopped.api){$true}elseif(Get-Owned $state){$null}else{$false});api=$stopped.api;dataRoot=$root;logDirectory=$state.logDirectory;report=$reportPath} |
+            ConvertTo-Json -Depth 12
+        return
+    }
     if ($ownedBackend -and (Test-OwnedLoopbackListener $Port $ownedBackend.Id)) {
         $token = [Net.NetworkCredential]::new('', (ConvertTo-SecureString $state.credential)).Password
         if ($Action -eq 'RetryAI') {
@@ -406,7 +475,6 @@ if ($inventoryAction -or $policyAction -or $Action -in @('Status','Stop')) {
             ConvertTo-Json -InputObject $result -Depth 12
             return
         }
-        if ($Action -eq 'Stop') { $null = Request-Drain }
         try { $live = Call-Api status } catch {
             if ($Action -ne 'Status') { throw }
             $statusError='STATUS_TEMPORARILY_UNAVAILABLE'
@@ -441,7 +509,8 @@ $originalReviewLimit = $null
 $final = [ordered]@{ result='ERROR'; startedAt=(Get-Date).ToString('o'); dataRoot=$root; batchId=$BatchId; sessionId=$SessionId; sourceId=$SourceId }
 try {
     if (Test-Path -LiteralPath $statePath) {
-        if (Get-Owned (Read-Json $statePath)) { throw 'An owned backend is already present. Use Status or Stop.' }
+        $existing=Read-Json $statePath
+        if (Get-Owned $existing ([int]$existing.port)) { throw 'An owned backend is already present. Use Status or Stop.' }
     }
     Assert-LoopbackPort $Port
     $outcome = if (!$BatchPilot) { Read-Outcome }
@@ -562,6 +631,11 @@ try {
         throw 'The loopback listener does not belong to the launched backend.'
     }
     $final.initialStatus=$current
+    if ($Daily -and !$reattach -and $current.policy.discoveryStrategy -eq 'CONTENT_FIRST' -and
+        !@($current.sourceAccess.authorizedFeeds | Where-Object { $_ }).Count) {
+        $final.result='BLOCKED'
+        throw 'CONTENT_FIRST_AUTHORIZED_SOURCE_REQUIRED'
+    }
     if ($BatchPilot) {
         $providerStatus=Invoke-JsonApi "http://127.0.0.1:$Port/api/studio/data/ai/status" 'GET' $null 10
         $final.provider=$providerStatus.config
@@ -608,7 +682,6 @@ try {
     }
     if ($worker.HasExited) { throw 'Backend exited before starting production.' }
     if ($BatchPilot) {
-        $productionMayBeRunning=$true
         if (!$reattach) {
             $current=Read-ProductionStatus $state
             if ($current.policy.mode -eq 'BLOCKED') { $current=Request-Drain }
@@ -617,13 +690,31 @@ try {
                 $final.unicodeRoundtrip=Set-VerifiedPilotPolicy $pilotPolicy $revision
                 $revision=$final.unicodeRoundtrip.revision
             }
-            $null=Call-Api start POST @{requestId=[guid]::NewGuid().ToString();revision=$revision}
+            $productionMayBeRunning=$true
+            try {
+                $null=Call-Api start POST @{requestId=[guid]::NewGuid().ToString();revision=$revision}
+            } catch {
+                if ($_.Exception.Response -and [int]$_.Exception.Response.StatusCode -eq 403) {
+                    # A rejected mutation starts no work. Re-read the owned runtime before closing it.
+                    try { $current=Call-Api status } catch { $current=$null }
+                    if (Test-IdleOwnedStatus $current) {
+                        $productionMayBeRunning=$false
+                        $final.result='BLOCKED'
+                    }
+                }
+                throw
+            }
         }
         $final.startedProductionAt=(Get-Date).ToString('o')
         $deadline=(Get-Date).AddMinutes($MaxRunMinutes)
         do {
-            if ($worker.HasExited) { throw 'Backend exited before the pilot settled. Durable checkpoints remain in the pilot root.' }
-            $current=Read-ProductionStatus $state
+            try { $current=Read-ProductionStatus $state } catch {
+                if (!$worker.HasExited -or $_.Exception.Message -ne 'BACKEND_EXITED_OR_OWNERSHIP_LOST' -or
+                    (Read-Json $policyPath).mode -ne 'DISABLED') { throw }
+                $final.stopReason='OPERATOR_STOPPED'
+                $current=$null
+                break
+            }
             if (!$current.active) {
                 if ($current.policy.mode -in @('DISABLED','BLOCKED')) {
                     $final.stopReason=if($current.blocker){$current.blocker}else{$current.policy.mode}
@@ -720,6 +811,9 @@ try {
         if ($worker -and !$worker.HasExited -and $productionMayBeRunning -and !$shutdownAuthorized) {
             $final.lastObservedStatus=$current
             Write-Warning 'Monitoring ended while the backend may still be producing. Use Status or explicit Stop to manage it.'
+        } elseif ($worker -and !$worker.HasExited -and !$productionMayBeRunning -and (Test-IdleOwnedStatus $current)) {
+            $final.finalStatus=$current
+            $final.backendStopped=Stop-IdleOwnedRuntime $state $current
         } elseif ($worker -and !$worker.HasExited -and $current.owned) {
             if (!($Daily -and $current.policy.mode -eq 'BLOCKED' -and !$current.active)) {
                 $null=Request-Drain
@@ -734,17 +828,26 @@ try {
                     $current=Call-Api status
                 }
                 $final.finalStatus=$current
-                $final.applicationReport=Call-Api report
-                if ($BatchPilot -and $Action -eq 'Start') {
-                    $final.inventory=@(Call-Api videos)
-                    $final.reviews=@(Call-Api reviews)
+                try {
+                    $final.applicationReport=Call-Api report
+                    if ($BatchPilot -and $Action -eq 'Start') {
+                        $final.inventory=@(Call-Api videos)
+                        $final.reviews=@(Call-Api reviews)
+                    }
+                } catch {
+                    $final.reportStatus='STATUS_TEMPORARILY_UNAVAILABLE'
+                } finally {
+                    $final.backendStopped=Stop-IdleOwnedRuntime $state $current
                 }
-                if (Get-Owned $state) { Stop-Process -Id $worker.Id; $worker.WaitForExit() }
             }
         } elseif ($worker -and !$worker.HasExited -and (Get-Owned $state)) {
-            # The startup never reached authorized readiness. No work was started.
-            Stop-Process -Id $worker.Id
-            $worker.WaitForExit()
+            # The startup never reached authorized readiness. Check for children before ending it.
+            if (!@(Get-OwnedWorkerChildren $worker.Id).Count) {
+                try { $worker.Kill(); $final.backendStopped=$worker.WaitForExit(5000) }
+                catch { if (Get-Owned $state) { throw } }
+            } else {
+                Write-Warning 'Startup ended with worker cleanup unverified. The owned backend was preserved.'
+            }
         }
     } finally {
         try {

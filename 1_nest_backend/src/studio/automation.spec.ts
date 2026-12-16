@@ -1276,3 +1276,26 @@ it('preserves source-specific cooldowns and does not retry the same restricted c
     .toEqual({blocker:'DISCOVERY_RECOVERY_COOLDOWN',nextProbeAt:new Date(+now+20*60_000).toISOString()});
   expect(nextDiscovery(policy,[limited],[limited],[],new Date(+now+20*60_000),[first,second])).toHaveProperty('keyword');
 });
+
+it('releases warm runtime workers only after owned automation has drained',async()=>{
+  const db=store();
+  let active=false, heavy=false;
+  const release=jest.fn(async (next:()=>Promise<void>)=>next());
+  const studio={hasHeavyWorker:()=>heavy,withControlledCollection:release};
+  const pipeline={hasActiveAuto:()=>active};
+  const service=new AutomationService(db,null,pipeline as any,studio as any);
+  Object.assign(service,{owned:true});
+  await db.savePolicy({...productionDefaults(),mode:'ENABLED'});
+  await expect(service.prepareRuntimeShutdown()).rejects.toThrow('RUNTIME_NOT_IDLE');
+  await db.savePolicy(productionDefaults());
+  active=true;
+  await expect(service.prepareRuntimeShutdown()).rejects.toThrow('RUNTIME_NOT_IDLE');
+  active=false;
+  heavy=true;
+  await expect(service.prepareRuntimeShutdown()).rejects.toThrow('RUNTIME_NOT_IDLE');
+  expect(release).not.toHaveBeenCalled();
+  heavy=false;
+  await expect(service.prepareRuntimeShutdown()).resolves.toEqual({status:'WORKERS_RELEASED'});
+  expect(release).toHaveBeenCalledTimes(1);
+  expect((await db.policy()).mode).toBe('DISABLED');
+});

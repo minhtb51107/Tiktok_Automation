@@ -212,6 +212,18 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
     return this.pipeline.authorizedContentFeeds?.() ?? [];
   }
 
+  async prepareRuntimeShutdown() {
+    this.requireOwner();
+    return this.store.serialize(async () => {
+      const policy = await this.policy();
+      if (!['DISABLED','BLOCKED'].includes(policy.mode) ||
+          this.pipeline.hasActiveAuto() || this.studio.hasHeavyWorker())
+        throw new ConflictException('RUNTIME_NOT_IDLE');
+      await this.studio.withControlledCollection(async () => undefined);
+      return { status: 'WORKERS_RELEASED' };
+    });
+  }
+
   async retryAi() {
     this.requireOwner();
     const policy=await this.policy();
@@ -389,6 +401,7 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
         'browser',
       ),
       active: this.pipeline.hasActiveAuto(),
+      heavyWorkerActive: this.studio.hasHeavyWorker(),
       aiAvailability: this.pipeline.aiAvailability?.() ?? null,
       aiRecovery: this.pipeline.ai?.provider?.recoveryStatus?.() ?? null,
       blocker: this.blocker,

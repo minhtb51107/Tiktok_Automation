@@ -51,6 +51,10 @@ export class AutomationController {
     this.authorize(req);
     return this.automation.configure(body, 'STOP');
   }
+  @Post('prepare-shutdown') prepareShutdown(@Req() req: Request) {
+    this.authorize(req);
+    return this.automation.prepareRuntimeShutdown();
+  }
   @Post('retry-ai') retryAi(@Req() req: Request) {
     this.authorize(req);
     return this.automation.retryAi();

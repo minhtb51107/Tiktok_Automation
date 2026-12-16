@@ -75,6 +75,46 @@ The API equivalent is `PATCH /policy` with `policy.discoveryStrategy`, the
 current revision and a unique request ID. Use `CONTENT_FIRST` to switch back.
 A running batch retains its saved source strategy.
 
+#### Authorized source options
+
+The shortest configuration-only path is an existing public profile feed with
+express permission for automated collection through the browser and documented
+rights for the root, replies and media used in a video. Configure the feed once.
+The existing launcher then needs no keyword list or manual collection.
+
+For an API integration, prefer an owned or partner-managed Vietnamese Threads
+account. With the account owner's OAuth consent and the applicable Meta app
+access, enumerate that account's posts via `/me/threads` and read its conversations
+using `threads_read_replies`. Use `root_post` and `replied_to` for source evidence.
+Connect this read-only source to `QualityProvider.discoverFeed/enrich` using the
+existing Threads API transport. The repository's current API client supports
+keyword discovery. It lacks those two read routes. Verify app/OAuth access and
+rights for the actual posts, replies and media before adding the adapter or
+starting production. No paid search intermediary is required for this option.
+[Post retrieval](https://developers.facebook.com/documentation/threads/retrieve-and-discover-posts/retrieve-posts)
+and [reply permissions](https://developers.facebook.com/documentation/threads/retrieve-and-manage-replies)
+describe the supported access.
+
+The documented Trending Topics API requires Advanced Access for posts,
+currently lists the US and Japan, and restricts transferring or modifying the
+retrieved trend data. Public profile discovery and keyword search do not grant
+arbitrary third-party reply access. An API token does not grant video reuse
+rights. [Trending Topics API](https://developers.facebook.com/documentation/threads/trending-topics)
+and [reply permissions](https://developers.facebook.com/documentation/threads/retrieve-and-manage-replies)
+describe those boundaries.
+
+#### Stop behavior
+
+`Stop -BatchPilot -DataRoot $root` reads the saved listener port unless one is
+explicitly supplied. It waits for drain, releases owned idle workers, and
+verifies process exit. `DRAIN_PENDING` means the backend is still owned and
+requires more time or cleanup verification. `STOP_STATUS_UNAVAILABLE` means
+the launcher could not confirm idle state, so it preserves the process.
+Run Stop again after status returns. A rejected fresh Start closes only its
+verified idle backend. An ambiguous Start result leaves the runtime available
+for Status or explicit Stop.
+
+
 ### Topic-first keyword policy
 
 Policies without a keyword pool search each saved topic verbatim. To approve
