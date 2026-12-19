@@ -254,6 +254,30 @@ test.each([
 });
 
 
+test('browser discovery configures global search or optional feed URLs without internal grant references',()=>{
+  const env=jest.replaceProperty(process,'env',{STUDIO_DISCOVERY_PROVIDER:'THREADS_PUBLIC_BROWSER'});
+  try {
+    const {engine}=new ContentQualityService({engine:{}} as any,undefined);
+    expect(engine.authorizedSearch).toBe(false);
+    process.env.STUDIO_CONTENT_FIRST_BROWSER_SEARCH='1';
+    expect(engine.authorizedSearch).toBe(true);
+    expect(engine.authorizedFeeds).toEqual([]);
+
+    process.env.STUDIO_CONTENT_FIRST_AUTHORIZED_SEARCH='1';
+    process.env.STUDIO_CONTENT_FIRST_BROWSER_SEARCH='0';
+    expect(engine.authorizedSearch).toBe(false);
+    delete process.env.STUDIO_CONTENT_FIRST_BROWSER_SEARCH;
+    expect(engine.authorizedSearch).toBe(true);
+
+    process.env.STUDIO_CONTENT_FIRST_AUTHORIZED_FEEDS='https://www.threads.com/@example';
+    expect(engine.authorizedFeeds).toEqual(['https://www.threads.com/@example']);
+    process.env.STUDIO_CONTENT_FIRST_AUTHORIZED_FEEDS='https://www.threads.com/login';
+    expect(engine.authorizedFeeds).toEqual([]);
+  } finally {
+    env.restore();
+  }
+});
+
 test('authorized feed discovery uses exact enrollment, durable identity and historical exclusions without topic search',async()=>{
   const data=new DataEngine(new DataStore(await mkdtemp(path.join(os.tmpdir(),'quality-authorized-feed-'))));
   const c=fixture(), feedUrl='https://www.threads.com/@test', other='https://www.threads.com/@another';

@@ -49,26 +49,21 @@ gets a label from its source topic, lexical evidence or a source-text excerpt.
 That label is descriptive. Editorial quality, verified parent evidence and
 duration still determine eligibility.
 
-Configure these fields locally in the backend environment before starting Daily:
+For the Threads browser provider, set `STUDIO_CONTENT_FIRST_BROWSER_SEARCH=1`
+locally to enable automatic search across topics. With this route, operators
+need only the existing run-level confirmation when starting Daily. Optional
+feed-only deployments can configure up to ten exact HTTPS Threads home or
+profile URLs using `STUDIO_CONTENT_FIRST_AUTHORIZED_FEEDS`. The legacy search
+switch `STUDIO_CONTENT_FIRST_AUTHORIZED_SEARCH` remains a fallback when the new
+switch is unset. The public browser uses neither internal grant-reference
+variable at startup or during discovery.
 
-- `STUDIO_CONTENT_FIRST_AUTHORIZED_FEEDS` is a comma-separated list of up to
-  ten exact HTTPS Threads home/profile feeds. Example syntax, only if covered
-  by authorization, is `https://www.threads.com/@approved_profile`.
-- `STUDIO_THREADS_COLLECTION_AUTHORIZATION` references verified permission
-  for automated discovery and collection through the configured method and
-  feeds.
-- `STUDIO_THREADS_CONTENT_USE_AUTHORIZATION` references verified rights to use
-  the root posts, replies and required media in DRAFT videos. A profile grant
-  that does not cover replies from other authors is insufficient for that use.
-
-The three settings declare the scope of existing permission. They do not grant
-permission, establish individual rights or unlock Threads. The authorized feed
-is pinned to each run. The public browser uses its existing restrictions and
-ownership checks. A feed that returns a confirmed access restriction stops
-being retried by the scheduler. Other explicitly authorized feeds can still
-be selected. Read `sourceAccess.authorizedFeeds` in status to check the
-configured feed scope. With no authorized feed, content-first discovery is
-blocked. No topic or keyword list is a substitute for authorized source access.
+The browser switches control local routing. Meta permission for automated
+access and the rights for the intended use still apply. Status reports the
+configured routes in `sourceAccess`. The chosen feed or search query is
+pinned to each run. Confirmed access restrictions stop the affected browser
+route, and HTTP 429 triggers cooldown.
+[Meta's automated collection guidance](https://www.meta.com/actions/privacy-progress/)
 
 Use `Configure -DiscoveryStrategy TOPIC_FIRST` to opt into the topic policy.
 The API equivalent is `PATCH /policy` with `policy.discoveryStrategy`, the
@@ -77,10 +72,7 @@ A running batch retains its saved source strategy.
 
 #### Short discovery searches
 
-If the existing browser search method is expressly authorized, set
-`STUDIO_CONTENT_FIRST_AUTHORIZED_SEARCH=1` alongside the same collection and
-reuse authorization references. Only enable it if the authorization covers
-the search results and conversations the runtime may use. The scheduler chooses
+For the enabled browser search route, the scheduler chooses
 from short Vietnamese queries across several subjects, retains its existing
 budgets and persisted cooldowns, and uses BALANCED selection before deep
 collection. Search terms guide acquisition. The collected root and replies
