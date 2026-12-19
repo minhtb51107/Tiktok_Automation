@@ -26,7 +26,7 @@ export function keywordPerformance(reservations: ProductionReservation[], batche
   const originByCollection = new Map<string,ReturnType<typeof newMetrics>>();
   const newMetrics = (topic:string, query:string) => ({
     topic,query,searchAttempts:0,roots:new Set<string>(),duplicates:new Set<string>(),
-    duplicateCoverage:0,collections:new Set<string>(),verifiedCollections:0,
+    duplicateCoverage:0,collections:new Set<string>(),verifiedCollections:0,capturedSearches:0,
     feasible:new Set<string>(),accepted:new Set<string>(),videos:new Set<string>(),
     failureCategories:{} as Record<string,number>,processingMs:0,
   });
@@ -48,17 +48,19 @@ export function keywordPerformance(reservations: ProductionReservation[], batche
     }
     for(const id of batch?.collected?.collectedSourceIds??[])metric.collections.add(id);
     metric.verifiedCollections+=batch?.collected?.collectedRoots??0;
+    if(batch?.collected?.collectedRoots>0)metric.capturedSearches++;
     for(const row of batch?.results??[]){
       if(row.collectionId && !originByCollection.has(row.collectionId))originByCollection.set(row.collectionId,metric);
     }
   }
   for(const batch of batches){
     for(const row of batch.results??[]){
-      const metric=originByCollection.get(row.collectionId);
+      const collectionId=row.collectionId??batch.dispatch?.recovery?.collectionId;
+      const metric=originByCollection.get(collectionId);
       if(!metric)continue;
-      if(row.durationFeasible||row.selectedSourceIds?.length)metric.feasible.add(row.collectionId);
-      if(row.assessmentId&&row.selectedSourceIds?.length)metric.accepted.add(row.collectionId);
-      if(row.status==='COMPLETED'&&row.artifact?.validation==='MACHINE_VALIDATED')metric.videos.add(row.collectionId);
+      if(row.durationFeasible||row.selectedSourceIds?.length)metric.feasible.add(collectionId);
+      if(row.assessmentId&&row.selectedSourceIds?.length)metric.accepted.add(collectionId);
+      if(row.status==='COMPLETED'&&row.artifact?.validation==='MACHINE_VALIDATED')metric.videos.add(collectionId);
     }
   }
   return [...rows.values()].map(({roots,duplicates,collections,feasible,accepted,videos,...metric})=>({
@@ -107,11 +109,15 @@ export function nextDiscovery(policy: AutomationPolicy, today: ProductionReserva
     earliest=Math.min(earliest,due);
     if(due>now.getTime())continue;
     const metric=stats.get(id);
+    // Prioritize learning something new after repeated searches that consume
+    // collection budget but fail the editorial funnel.
+    const lowConversion=!!metric&&metric.capturedSearches>=2&&
+      metric.uniqueVerifiedCollections>=6&&metric.editorialAccepted/metric.uniqueVerifiedCollections<0.15;
     const n=attempts.length;
     const score=metric?(metric.finishedVideos*12+metric.editorialAccepted*4+metric.durationFeasible*2+
-      metric.uniqueVerifiedCollections+Math.min(metric.uniqueRoots,10)*0.1)/(n+2):0;
+      Math.min(metric.uniqueVerifiedCollections,metric.durationFeasible*2)+Math.min(metric.uniqueRoots,10)*0.1)/(n+2):0;
     choices.push({topic:row.topic,keyword:row.query,n,score,lastAt:recent?.finishedAt??'',
-      saturated:['EMPTY','DUPLICATE_SATURATION'].includes(outcome)});
+      saturated:lowConversion||['EMPTY','DUPLICATE_SATURATION'].includes(outcome)});
   }
   // Every fourth fresh opportunity explores the least tried eligible query.
   const explore=past.length%4===0;

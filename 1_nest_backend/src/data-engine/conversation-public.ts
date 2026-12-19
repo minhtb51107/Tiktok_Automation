@@ -47,6 +47,10 @@ import {
   PassiveStructuredResponseObserver,
   type StructuredExtraction,
 } from './conversation-structured';
+import { MAX_VERIFIED_CONVERSATION_REPLIES } from './conversation-contracts';
+import { normalize, tokens } from './rules';
+import { MAX_DURATION_SELECTED_REPLIES, PRE_SYNTHESIS_TOKENS_PER_MINUTE } from './evaluation-router';
+
 export const DEFAULT_CONVERSATION_BUDGET: ConversationCollectionBudget = {
   maxDurationMs: 180000,
   maxActions: 4,
@@ -747,7 +751,9 @@ export async function drivePublicConversation(
       cardBudgetReached = true;
       break;
     }
-    if (unchanged >= budget.maxUnchangedActions) break;
+    const replySupplyWindow=budget.expandReplySupply&&uniqueAcrossSnapshots>=8
+      ?Math.max(budget.maxUnchangedActions,5):budget.maxUnchangedActions;
+    if (unchanged >= replySupplyWindow) break;
   }
   const merged = mergeConversationSnapshots(snapshots, budget.maxCards),
     contexts = snapshots.flatMap((snapshot) => snapshot.context.regions),
@@ -1336,6 +1342,8 @@ export async function enrichConversation(
             waitUntil: 'domcontentloaded',
             timeout: 12000,
           });
+          if(response&&[401,403,429].includes(response.status()))
+            throw Error('CONVERSATION_HTTP_'+response.status());
           if (response && response.status() >= 400) {
             relationshipDiagnostics.push({
               source: 'PERMALINK_DETAIL',
@@ -1370,7 +1378,7 @@ export async function enrichConversation(
           });
           if (detail.candidate) relationshipCandidates.push(detail.candidate);
         } catch (error: any) {
-          if (error?.message === 'CONVERSATION_ACCESS_BLOCKED') throw error;
+          if (/^CONVERSATION_(?:ACCESS_BLOCKED|HTTP_(?:401|403|429))$/.test(error?.message??'')) throw error;
           relationshipDiagnostics.push({
             source: 'PERMALINK_DETAIL',
             url: detailUrl,
@@ -1392,7 +1400,17 @@ export async function enrichConversation(
         domReplies: context.replies,
         relationshipCandidates,
       };
-      const collection = resolveRelationships(root, doc, 20);
+      let collection = resolveRelationships(root, doc, 20);
+      if(collectionBudget.expandReplySupply&&collection.replies.length===20&&
+        collection.unverified.some(reply=>reply.reason==='VERIFIED_REPLY_BUDGET_EXCEEDED')){
+        const replyWords=[...new Set(collection.replies.map(reply=>normalize(reply.originalText)))]
+          .map(text=>tokens(text).length).sort((a,b)=>b-a);
+        const potentialWords=tokens(root.originalText).length+
+          replyWords.slice(0,MAX_DURATION_SELECTED_REPLIES).reduce((sum,n)=>sum+n,0);
+        // This is a generous pre-editorial upper bound, not a duration approval.
+        if(potentialWords<PRE_SYNTHESIS_TOKENS_PER_MINUTE*1.3)
+          collection=resolveRelationships(root,doc,MAX_VERIFIED_CONVERSATION_REPLIES);
+      }
       driven.trace.transitions.push({
         state: collection.verifiedReplyCount > 0 ? 'COMPLETE' : 'PARTIAL',
         at: new Date().toISOString(),

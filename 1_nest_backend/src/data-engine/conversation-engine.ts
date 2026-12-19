@@ -1,3 +1,4 @@
+import { MAX_VERIFIED_CONVERSATION_REPLIES } from './conversation-contracts';
 import { DATA_SCHEMA, type SourceInput, type DataPost } from './contracts';
 import { DataEngine } from './engine';
 import { hash } from './rules';
@@ -467,7 +468,7 @@ export class ConversationEngine {
       c.version !== CONVERSATION_VERSION ||
       canonicalPost(c.root.url)?.url !== url ||
       c.root.id !== canonicalPost(url)?.id ||
-      c.replies.length > 20 ||
+      c.replies.length > MAX_VERIFIED_CONVERSATION_REPLIES ||
       c.verifiedReplyCount !== c.replies.length ||
       c.status === 'COMPLETE' ||
       c.root.provenance.synthetic !== (execution === 'SYNTHETIC')

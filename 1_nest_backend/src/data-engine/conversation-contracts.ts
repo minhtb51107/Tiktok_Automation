@@ -188,7 +188,10 @@ export interface ConversationAcquisitionTrace {
   /** Effective public-browser budget. Optional for backward-compatible captures. */
   budget?: ConversationCollectionBudget;
 }
+export const MAX_VERIFIED_CONVERSATION_REPLIES = 28;
+
 export interface ConversationCollectionBudget {
+  expandReplySupply?: boolean;
   maxDurationMs: number;
   maxActions: number;
   maxCards: number;

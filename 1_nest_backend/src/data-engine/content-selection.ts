@@ -241,7 +241,7 @@ export function rankConversations(collections:ThreadCollection[],style:ContentSt
 
 // The cascade reuses the existing source-quality pass. It records structural
 // disqualifiers separately from the existing editorial usefulness gate.
-export function cascadeConversation(c:ThreadCollection, asOf:string, topicTerms:string[], options: {allowSynthetic?: boolean} = {}) {
+export function cascadeConversation(c:ThreadCollection, asOf:string, topicTerms:string[], options: {allowSynthetic?: boolean; durationPoolLimit?: number} = {}) {
   const prior=selectConversation(c,'SERIOUS',asOf,topicTerms);
   const verified=new Map(c.replies.map(row=>[row.id,row]));
   const ordered=prior.comments.filter(row=>verified.has(row.id)&&row.useful&&row.relationship==='PARENT_VERIFIED')
@@ -260,7 +260,8 @@ export function cascadeConversation(c:ThreadCollection, asOf:string, topicTerms:
   });
   const eligible=new Map(rows.filter(entry=>!entry.blockers.length && entry.row.useful).map(entry=>[entry.row.id,entry]));
   const pool: Array<{id:string; parentId?:string; text:string; score:number; mixedPromotion?:boolean}>=[];
-  for(const row of ordered){
+  const limit=options.durationPoolLimit??CONTENT_SELECTION.maxSelectedComments;
+  const add=(row:typeof ordered[number],capacity:number)=>{
     const chain:typeof pool=[];
     let entry=eligible.get(row.id);
     while(entry&&!pool.some(item=>item.id===entry.row.id)){
@@ -268,11 +269,17 @@ export function cascadeConversation(c:ThreadCollection, asOf:string, topicTerms:
       chain.unshift({id:entry.row.id,parentId:entry.parentId,text:entry.row.displayText,score:entry.row.score,
         ...(entry.row.mixedPromotion?{mixedPromotion:true}:{})});
       if(entry.parentId===c.root.id||pool.some(item=>item.id===entry.parentId)){
-        if(pool.length+chain.length<=CONTENT_SELECTION.maxSelectedComments)pool.push(...chain);
+        if(pool.length+chain.length<=capacity)pool.push(...chain);
         break;
       }
       entry=eligible.get(entry.parentId!);
     }
+  }
+  for(const row of ordered)add(row,CONTENT_SELECTION.maxSelectedComments);
+  if(limit>CONTENT_SELECTION.maxSelectedComments){
+    const longer=ordered.map(row=>({row,words:tokens(row.displayText).length}))
+      .sort((a,b)=>Number(a.row.mixedPromotion)-Number(b.row.mixedPromotion)||b.words-a.words);
+    for(const entry of longer)add(entry.row,limit);
   }
   return {prior,rows,pool,legacyIds:ordered.slice(0,CONTENT_SELECTION.maxSelectedComments).map(row=>row.id),
     root:{id:c.root.id,text:prior.quotes[0].narrationText,score:0}};

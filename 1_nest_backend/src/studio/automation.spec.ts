@@ -1311,3 +1311,16 @@ it('selects a short content-first discovery query only from an authorized search
   const feed='https://www.threads.com/@authorized';
   expect(nextDiscovery(policy,[restricted],[restricted],[],now,[feed],true)).toMatchObject({keyword:feed});
 });
+
+it('prefers another keyword when repeated collection does not produce editorially eligible conversations',()=>{
+  const now=new Date('2026-12-20T01:00:00+07:00');
+  const policy={...productionDefaults(),dailyDiscoveryLimit:100};
+  const topic='Khám phá Threads', query='chuyện vui';
+  const reservations=Array.from({length:2},(_,i)=>({
+    batchId:'low-'+i,dispatch:{topic,discoveryKeyword:query,contentFirst:true},finishedAt:new Date(+now-(i+1)*600_000).toISOString(),
+    discoveryOutcome:'RESULTS',
+  })) as unknown as ProductionDay['reservations'];
+  const batches=reservations.map((slot,i)=>({id:slot.batchId,results:[],
+    collected:{collectedRoots:3,collectedSourceIds:['a','b','c'].map(id=>id+i)}})) as any;
+  expect(nextDiscovery(policy,reservations,reservations,batches,now,[],true)).toMatchObject({keyword:'kể chuyện'});
+});

@@ -168,3 +168,13 @@ test('a topically relevant, verified reply still needs a discussion contribution
   expect(assessedReplyDecision({...assessed,contextRelation:'UNCERTAIN'})).toBe('WAITING_HUMAN');
   expect(assessedReplyDecision({...assessed,relationshipEvidence:'UNKNOWN'})).toBe('WAITING_HUMAN');
 });
+
+test('can choose longer material outside the first eight candidates and keeps at most eight replies in a draft',()=>{
+  const root={id:'root',text:'mở đầu câu hỏi',score:0,measuredSeconds:10};
+  const short=Array.from({length:8},(_,i)=>({id:'short-'+i,text:'ý ngắn '+i,score:90,measuredSeconds:3,parentId:'root'}));
+  const long={id:'long',text:'Kinh nghiệm thực tế từ một buổi làm việc',score:60,measuredSeconds:52,parentId:'root'};
+  expect(durationPlans(root,short,1.3,true)).toHaveLength(0);
+  const plans=durationPlans(root,[...short,long],1.3,true);
+  expect(plans.length).toBeGreaterThan(0);
+  expect(plans.every(plan=>plan.ids.includes(long.id)&&plan.ids.length<=8)).toBe(true);
+});

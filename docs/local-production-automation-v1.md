@@ -78,7 +78,12 @@ budgets and persisted cooldowns, and uses BALANCED selection before deep
 collection. Search terms guide acquisition. The collected root and replies
 determine editorial relevance to each other. Each verified collection is saved
 in the discovery run and imported into the product checkpoint before the next
-root is enriched.
+root is enriched. Search ranking favors observed root substance and
+estimated discussion supply. Repeated queries with poor editorial yield are
+deprioritized in favor of other eligible queries. For a candidate with substantial
+reported discussion, collection can check more replies within the existing
+browser action, request and time ceilings. The duration planner considers up to
+12 candidates while selecting at most eight replies for the video.
 
 The authored acceptance runner uses an isolated temporary data root and builds
 new DRAFTs from synthetic conversations written for this project. The original

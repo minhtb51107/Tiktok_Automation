@@ -56,6 +56,8 @@ function ownUrl(x: any) {
   return canonicalPost(typeof x === 'string' ? x : x?.url || x?.['@id']);
 }
 /** Strict, public Schema.org relationship graph. Never infer parent from author or DOM position. */
+import { MAX_VERIFIED_CONVERSATION_REPLIES } from './conversation-contracts';
+
 export function collectEvidence(
   root: PublicPost,
   doc: PublicDocument,
@@ -71,7 +73,7 @@ export function collectEvidence(
     documentIdentity.handle !== identity.handle
   )
     throw Error('CONVERSATION_ROOT_IDENTITY_MISMATCH');
-  if (!Number.isInteger(maxReplies) || maxReplies < 1 || maxReplies > 20)
+  if (!Number.isInteger(maxReplies) || maxReplies < 1 || maxReplies > MAX_VERIFIED_CONVERSATION_REPLIES)
     throw Error('CONVERSATION_INVALID_LIMIT');
   const visible = new Set(
     [...doc.visibleUrls, ...(doc.structuredVisibleUrls ?? [])]

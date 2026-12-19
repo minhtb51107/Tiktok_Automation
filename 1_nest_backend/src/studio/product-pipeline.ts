@@ -12,7 +12,7 @@ import { isOperatorRenderPreset, type OperatorRenderPreset, type RenderManifest 
 import { StudioService } from './studio.service';
 import { ConversationStudioService } from '../data-engine/conversation.controller';
 import { AiAssessmentBudgetBlocked, type AiAssessmentProgress } from '../data-engine/ai-content';
-import { assessedReplyDecision, corroboratedRootTopic, durationPlans, EVALUATION_VERSION, routeEvaluation, type DurationSource,
+import { assessedReplyDecision, corroboratedRootTopic, durationPlans, EVALUATION_VERSION, MAX_DURATION_CANDIDATES, MAX_DURATION_SELECTED_REPLIES, routeEvaluation, type DurationSource,
   type EvaluationEvidence, type RoutingDecision } from '../data-engine/evaluation-router';
 import type { AiCandidateAssessment, AiContentAssessment } from '../data-engine/ai-contracts';
 import { isBrowserInfrastructureFailure } from '../data-engine/browser-resource-policy';
@@ -1350,7 +1350,7 @@ export class ProductPipelineService {
             !result.editorialRecovery&&result.collectionId&&result.assessmentId&&result.durationPool?.length){
             const {collection}=await this.conversations.engine.collection(result.collectionId);
             const assessment=await this.ai.evaluator.get(result.assessmentId);
-            const cascade=cascadeConversation(collection,new Date().toISOString(),(batch.dispatch?.feedUrl||batch.dispatch?.contentFirst)?[]:[batch.request.topic]);
+            const cascade=cascadeConversation(collection,new Date().toISOString(),(batch.dispatch?.feedUrl||batch.dispatch?.contentFirst)?[]:[batch.request.topic],{durationPoolLimit:MAX_DURATION_CANDIDATES});
             if(assessment.collectionId!==result.collectionId||assessment.rootSourceId!==cascade.root.id||
               canonicalPost(collection.root.url)?.url!==canonicalPost(result.sourceUrl)?.url)throw Error('AUTOMATION_ASSESSMENT_SOURCE_MISMATCH');
             const accepted=new Set(assessment.candidates.filter(row=>assessedReplyDecision(row)==='ACCEPT').map(row=>row.sourceId));
@@ -1578,7 +1578,7 @@ export class ProductPipelineService {
     }
     let cascade:ReturnType<typeof cascadeConversation>;
     try {
-      cascade=cascadeConversation(collection,new Date().toISOString(),(batch.dispatch?.feedUrl||batch.dispatch?.contentFirst)?[]:batch.dispatch?[batch.request.topic]:[batch.request.topic,...batch.request.keywords],{allowSynthetic:this.authoredAcceptanceSource()});
+      cascade=cascadeConversation(collection,new Date().toISOString(),(batch.dispatch?.feedUrl||batch.dispatch?.contentFirst)?[]:batch.dispatch?[batch.request.topic]:[batch.request.topic,...batch.request.keywords],{allowSynthetic:this.authoredAcceptanceSource(),durationPoolLimit:MAX_DURATION_CANDIDATES});
     }catch(error){
       if(!/^QUALITY_(CAPTURE|ROOT)_/.test((error as Error).message))throw error;
       rejectRoot((error as Error).message);return;
@@ -1607,6 +1607,7 @@ export class ProductPipelineService {
       remember(routeEvaluation(rootEvidence));persistRoutes();
       result.status=rootEvidence.hardBlockers.some(code=>code!=='NO_DURATION_FEASIBLE_SOURCE_SUBSET')?'QUALITY_FAILED':'NOT_ENOUGH_CONTENT';
       result.failureCode=result.status==='QUALITY_FAILED'?'CONTENT_QUALITY_FAILED':'CONTENT_NOT_ENOUGH';
+      result.warnings=[...rootEvidence.hardBlockers];
       return;
     }
     const stored = result.collectionId ?? batch.dispatch?.recovery?.collectionId;
@@ -1663,9 +1664,19 @@ export class ProductPipelineService {
       const eligibleIds=new Set(cascade.pool.map(row=>row.id));
       const cachedRows=old?.candidates??await evaluator.cachedCandidateAssessments(input,eligibleIds);
       const byId=new Map(cachedRows.map(row=>[row.sourceId,row]));
+      const oldHasPlan=old&&plans.some(plan=>plan.ids.every(id=>byId.has(id)&&assessedReplyDecision(byId.get(id))==='ACCEPT'));
+      if(old&&!oldHasPlan){
+        const checkpoints=await evaluator.cachedCandidateAssessments(input,eligibleIds);
+        for(const row of checkpoints)if(!byId.has(row.sourceId))byId.set(row.sourceId,row);
+      }
       const verdict=assessedReplyDecision;
       const viablePlans=plans.filter(plan=>plan.ids.every(id=>!byId.has(id)||verdict(byId.get(id))==='ACCEPT'));
-      const shortlist=new Set(viablePlans.slice(0,3).flatMap(plan=>plan.ids));
+      const shortlist=new Set<string>();
+      for(const plan of oldHasPlan?[]:viablePlans.slice(0,3)){
+        const union=new Set([...shortlist,...plan.ids.filter(id=>!byId.has(id))]);
+        if(union.size>MAX_DURATION_SELECTED_REPLIES)continue;
+        for(const id of union)shortlist.add(id);
+      }
       // Complete coverage applies to this explicit scope only. Deferred rows
       // are never passed to the optimizer as accepted or labeled as rejected.
       const scope=new Set(cascade.pool.map(row=>row.id).filter(id=>byId.has(id)||shortlist.has(id)));
@@ -1678,7 +1689,7 @@ export class ProductPipelineService {
         result.editorial.deferredSourceIds.push(...[...shortlist].filter(id=>!scope.has(id)));
       }
       persistRoutes();await this.saveAuto(batch);
-      assessment=old??await evaluator.evaluate(input,undefined,reserve,scope,{
+      assessment=oldHasPlan?old:await evaluator.evaluate(input,undefined,reserve,scope,{
         remainingRequests:cacheOnly?0:Math.max(0,aiLimit-spent()),resumable:true,scope:budgetScope,isolateInvalid:true});
       const validated=new Map<string,AiCandidateAssessment>(assessment.candidates.map(row=>[row.sourceId,row]));
       const invalid=new Set(assessment.invalidCandidateIds??[]);
@@ -2156,7 +2167,7 @@ export class ProductPipelineService {
           if (!key || (!recovery && known.has(key))) continue;
           let result = job.results.find(row=>canonicalPost(row.sourceUrl)?.id===key);
           if (!result) {
-            result = {sourceUrl:collection.root.url, collectionId:null,assessmentId:null,sessionId:null,
+            result = {sourceUrl:collection.root.url, collectionId:recovery?.collectionId??null,assessmentId:null,sessionId:null,
               renderJobId:null, status:'QUALITY_FAILED', checkpoint:'RESERVED', selectedSourceIds:[],
               estimatedSeconds:null,measuredSeconds:null,timelineSeconds:null,warnings:[]};
             job.results.push(result);

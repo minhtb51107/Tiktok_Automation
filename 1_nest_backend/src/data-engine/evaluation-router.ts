@@ -181,6 +181,8 @@ export interface DurationSource {
 // Fitted from 15 hash-matched historical my_yen WAVs across three sessions.
 // The final render guard still uses measured duration.
 export const PRE_SYNTHESIS_TOKENS_PER_MINUTE = 209;
+export const MAX_DURATION_CANDIDATES = 12;
+export const MAX_DURATION_SELECTED_REPLIES = 8;
 export function durationPlans(
   root: DurationSource,
   replies: DurationSource[],
@@ -188,7 +190,7 @@ export function durationPlans(
   preSynthesis = false,
 ) {
   if (
-    replies.length > 8 ||
+    replies.length > MAX_DURATION_CANDIDATES ||
     new Set([root.id, ...replies.map((reply) => reply.id)]).size !==
       replies.length + 1
   )
@@ -217,6 +219,7 @@ export function durationPlans(
     const indexes = features.flatMap((_, i) =>
       i === 0 || mask & (1 << (i - 1)) ? [i] : [],
     );
+    if (indexes.length - 1 > MAX_DURATION_SELECTED_REPLIES) continue;
     const members = indexes.map((i) => features[i]),
       ids = new Set(members.map((row) => row.id));
     if (

@@ -17,7 +17,7 @@ import * as path from 'path';
 import {editorialFixture,TEST_COMMENTARY} from './editorial-test.fixture';
 import {diversityAwareOrder,selectConversation,rankConversations} from './content-selection';
 import {ContentDiscovery,contentSearchRequest,qualityRequest} from './content-discovery';
-import {canonicalPublicFeed} from './conversation-public';
+import {canonicalPublicFeed,DEEP_CONVERSATION_BUDGET} from './conversation-public';
 import {DataEngine} from './engine';
 import {DataStore} from './store';
 import {ContentQualityController,ContentQualityService} from './content-quality.controller';
@@ -344,10 +344,11 @@ test('a feed checkpoint cannot resume collection after authorization is removed'
 test('filters a known advertisement before enrichment and exposes each saved collection before moving on',async()=>{
   const data=new DataEngine(new DataStore(await mkdtemp(path.join(os.tmpdir(),'quality-streamed-capture-'))));
   const fixtureRoot=fixture();
+  fixtureRoot.root.engagement.replies=27;
   const ad={...fixtureRoot.root,id:'OFFER',url:'https://www.threads.com/@shop/post/OFFER',
     originalText:'Inbox Zalo 0901234567 để nhận giá chỉ hôm nay, sale và miễn ship.'};
   const feedUrl='https://www.threads.com/@test';
-  const enrich=jest.fn(async (url:string)=>{
+  const enrich=jest.fn(async (url:string,_audit?:unknown,_budget?:unknown)=>{
     if(url!==fixtureRoot.root.url)throw Error('ADVERTISEMENT_SHOULD_NOT_ENRICH');
     return fixtureRoot;
   });
@@ -355,13 +356,15 @@ test('filters a known advertisement before enrichment and exposes each saved col
     discoverFeed:async()=>[ad,fixtureRoot.root].map((post,observedOrder)=>({url:post.url,post,observedOrder})),enrich});
   const committed:string[]=[];
   const run=await engine.start({requestId:'durable-capture',style:'SERIOUS',topic:'Khám phá Threads',feedUrl,keywords:[],
-    maxPosts:2,maxEnrich:2,maxRunMs:60000}, {
+    maxPosts:2,maxEnrich:2,maxRunMs:60000,collectionBudget:DEEP_CONVERSATION_BUDGET}, {
       collectionSaved:async (run,collection)=>{
         expect((await engine.get(run.id)).collections[0].root.id).toBe(collection.root.id);
         committed.push(collection.root.id);
       },
     });
   expect(committed).toEqual([fixtureRoot.root.id]);
+  expect(enrich).toHaveBeenCalledWith(fixtureRoot.root.url,expect.any(Function),
+    {...DEEP_CONVERSATION_BUDGET,expandReplySupply:true});
   expect(run.attemptedRootIds).toEqual([fixtureRoot.root.id]);
   expect(enrich).toHaveBeenCalledTimes(1);
 });

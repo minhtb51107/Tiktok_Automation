@@ -344,9 +344,20 @@ export function rankCandidates(
       !x.knownInteractions ||
       x.interactionTotal! >= minInteractions,
   );
+  // A public reply count is only a supply signal. Long observed root text
+  // carries more weight than speculative material from short or unseen replies.
+  const durationPotential = (row: typeof eligible[number]) => {
+    if (!row.supply?.rootWords) return 0;
+    const words=row.supply.rootWords;
+    const replyCount=row.supply.reportedReplies;
+    const rootContribution=Math.min(1,words/270);
+    const replyContribution=replyCount===null?0:Math.min(8,replyCount)*Math.min(1,words/35)*12/270;
+    return Math.min(1,rootContribution+replyContribution);
+  };
   eligible.sort((a, b) => {
     if (options.contentFirst) {
-      return (b.supply?.score ?? -1) - (a.supply?.score ?? -1) ||
+      const score=(row:typeof a)=>(row.supply?.score??-1)*0.55+durationPotential(row)*100*0.45;
+      return score(b) - score(a) ||
         a.candidate.observedOrder - b.candidate.observedOrder;
     }
     if (priority === 'RECENT') {
@@ -409,7 +420,8 @@ export function rankCandidates(
   while (diverseSelected.length < limit && remaining.length) {
     const nextIndex = remaining.findIndex(row => {
       const handle = authorOf(row);
-      return !!handle && !selectedAuthors.has(handle);
+      const comparable=!options.contentFirst||durationPotential(remaining[0])-durationPotential(row)<=0.15;
+      return comparable && !!handle && !selectedAuthors.has(handle);
     });
     const [next] = remaining.splice(nextIndex < 0 ? 0 : nextIndex, 1);
     diverseSelected.push(next);
@@ -422,7 +434,7 @@ export function rankCandidates(
     minInteractions,
     reasons: [
       options.contentFirst
-        ? 'Ranked by observed root substance and discussion supply; unavailable popularity remains UNKNOWN'
+        ? 'Ranked by observed substance, discussion supply and bounded duration potential; unknown counters remain UNKNOWN'
         : sufficient
         ? 'Comparable observed metrics; ranked by supply-feasibility/1 + popularity/1'
         : priority === 'HOT'

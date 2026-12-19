@@ -170,7 +170,11 @@ export class ContentDiscovery {
           const id=canonicalPost(url)?.id;
           const attempted=r.attemptedRootIds??=[];
           if(id&&!attempted.includes(id)){attempted.push(id);await this.save(r);}
-          collection=await this.provider.enrich(url,audit,r.request.collectionBudget);
+          const reported=r.candidates.find(row=>row.url===url)?.post?.engagement.replies;
+          const baseBudget=r.request.collectionBudget;
+          const budget=contentFirst&&baseBudget&&typeof reported==='number'&&reported>=24
+            ?{...baseBudget,expandReplySupply:true}:baseBudget;
+          collection=await this.provider.enrich(url,audit,budget);
           if(canonicalPost(collection.root.url)?.url!==url)throw Error('QUALITY_WRONG_TARGET');
           if(collection.root.provenance.synthetic!==(this.provider.execution==='SYNTHETIC'))throw Error('QUALITY_PROVENANCE_MISMATCH');
           r.collections.push(collection);r.captureHashes[url]=hash(collection);await this.save(r);
