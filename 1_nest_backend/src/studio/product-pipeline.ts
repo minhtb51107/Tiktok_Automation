@@ -33,8 +33,8 @@ import { AiInferenceLedger, isAiAvailabilityFailure } from '../data-engine/ai-pr
 import { hash,normalize } from '../data-engine/rules';
 import { DISCOVERY_TOPICS } from '../data-engine/gold-v2';
 import type { AiBudgetScope } from '../data-engine/ai-provider';
-import { draftSpeechEligibility, groupedPronunciationTargets, scopedMachineOverrides, replayGroupedPronunciation,
-  validateGroupedPronunciation, GROUPED_PRONUNCIATION_PROMPT, DRAFT_PRONUNCIATION_VERSION, type MachinePronunciationReading } from './draft-pronunciation';
+import { draftSpeechEligibility, scopedMachineOverrides, replayGroupedPronunciation,
+  groupedPronunciationRequest, validateGroupedPronunciation, GROUPED_PRONUNCIATION_PROMPT, DRAFT_PRONUNCIATION_VERSION, type MachinePronunciationReading } from './draft-pronunciation';
 import { DEEP_CONVERSATION_BUDGET } from '../data-engine/conversation-public';
 
 export type ProductStage =
@@ -1215,14 +1215,14 @@ export class ProductPipelineService {
 
   private async resolveDraftPronunciation(batch:AutonomousProductBatch,row:AutonomousVideoResult,session:StudioSession,deadlineAt=Date.now()+60_000) {
     const items=session.items.filter(item=>item.selected);
-    const targets=groupedPronunciationTargets(items);
+    const {input,targets,omitted}=groupedPronunciationRequest(items);
     const record=row.pronunciation??={policyVersion:DRAFT_PRONUNCIATION_VERSION};
     // Limit both request size and attempts. Legacy saved-only recovery uses
     // its exact cached evidence and preserves the historical budget.
     const provider=this.ai?.provider, limit=Math.min(batch.dispatch?.aiRequestLimit??0,row.editorialRecovery?.aiBatchLimit??Infinity);
     const spent=()=>automaticAiLedgerIds(batch).length;
     const config=targets.length&&provider?provider.config():null;
-    const inputHash=snapshotHash({policy:DRAFT_PRONUNCIATION_VERSION,model:config?.model,route:config?.provider,targets});
+    const inputHash=snapshotHash({policy:DRAFT_PRONUNCIATION_VERSION,model:config?.model,route:config?.provider,input});
     let attempt=record.protocolAttempts?.find(value=>value.version===DRAFT_PRONUNCIATION_VERSION);
     const correctLegacy=record.policyVersion==='draft-pronunciation/1'&&record.fallback?.status==='FAILED'&&
       record.fallback.error==='AI_PRONUNCIATION_SCHEMA_INVALID'&&!!row.editorialRecovery;
@@ -1230,10 +1230,11 @@ export class ProductPipelineService {
       record.historicalReplay??=this.savedPronunciationEvidence(row,items);
       await this.saveAuto(batch);
     }
-    if(!row.pronunciationAlternative&&!row.editorialRecovery?.speechRecovery&&!row.editorialRecovery?.mediaRecovery&&!attempt&&targets.length&&targets.length<=24&&targets.reduce((n,row)=>n+row.originalText.length+row.text.length,0)<=12000&&
+    if(!row.pronunciationAlternative&&!row.editorialRecovery?.speechRecovery&&!row.editorialRecovery?.mediaRecovery&&!attempt&&targets.length&&
       (!record.fallback||correctLegacy)&&config?.credential==='present'&&spent()<limit&&Date.now()<deadlineAt&&
       !batch.dispatch?.recovery?.cacheOnly){
-      attempt={version:DRAFT_PRONUNCIATION_VERSION,inputHash,status:'RESERVED'};
+      attempt={version:DRAFT_PRONUNCIATION_VERSION,inputHash,status:'RESERVED',
+        unresolved:[...targets.map(target=>target.occurrenceId),...omitted]};
       (record.protocolAttempts??=[]).push(attempt);
       let output:string|undefined;
       await this.saveAuto(batch);
@@ -1243,7 +1244,7 @@ export class ProductPipelineService {
           invocationKey:inputHash,
           priorLedgerIds:automaticAiLedgerIds(batch,row.sourceUrl),
           system:GROUPED_PRONUNCIATION_PROMPT,
-          input:{task:DRAFT_PRONUNCIATION_VERSION,targets},maxTokens:800,temperature:0,
+          input,maxTokens:1600,temperature:0,
           signal:AbortSignal.timeout(Math.max(1,deadlineAt-Date.now())),
           beforeInvocation:async ledgerId=>{
             await this.checkAuto(batch);
@@ -1258,7 +1259,7 @@ export class ProductPipelineService {
         const validation=validateGroupedPronunciation(output,targets);
         attempt.readings=validation.accepted;
         attempt.rejected=validation.rejected;
-        attempt.unresolved=validation.unresolved;
+        attempt.unresolved=[...validation.unresolved,...omitted];
         attempt.status=validation.rejected.length?'PARTIAL':attempt.readings.length?'VALIDATED':'EMPTY';
         if(validation.rejected.length)
           provider.recordValidationOutcome?.(response.ledgerId,'VALIDATION_FAILED','AI_PRONUNCIATION_PARTIAL_DECISIONS',output.slice(0,2048));
@@ -1997,7 +1998,6 @@ export class ProductPipelineService {
     let job: AutonomousProductBatch;
     try {
       job = await this.getAuto(id);
-      this.requireContentSource(job.dispatch);
       await this.studio.withProductionWorker(async () => {
         await this.checkAuto(job);
         job.status = 'RUNNING';
@@ -2069,6 +2069,7 @@ export class ProductPipelineService {
           collections=[(await this.conversations.engine.collection(recovery.collectionId)).collection];
           job.collected={discoveredRoots:0,collectedReplies:collections[0].replies.length};
         } else {
+          this.requireContentSource(job.dispatch);
           if (!this.quality) throw Error('AUTONOMOUS_DISCOVERY_UNAVAILABLE');
           this.requirePinnedDiscovery(job);
           const previousRoots=job.discoveryRunId?[]:(await this.listAuto()).filter(row=>row.id!==id)

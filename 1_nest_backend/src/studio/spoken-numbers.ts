@@ -7,7 +7,7 @@
  * same characters, and protected/claimed spans are excluded from both rewriting and
  * uncertain-number warnings.
  */
-export const NUMBER_READING_VERSION = 'vi-numbers-3';
+export const NUMBER_READING_VERSION = 'vi-numbers-4';
 export interface TextEdit {
   start: number;
   end: number;
@@ -556,6 +556,12 @@ export function numberEdits(
   scan(/(?<![\p{L}\p{N}/.,-])(?:\d{1,2}(?:D|[A-Z]{2,5})|[A-Z]{2,5}\d{1,4})(?![\p{L}\p{N}]|[.,/-]\d)/gu, 'ALPHANUMERIC_IDENTIFIER', (m) => {
     if (/^\d+(?:KG|MG|KM|CM|MM|ML|KW|MW|GB|MB|TB|KB|DB|HZ|MS|NS|PS|HR|MIN|RPM|VND|USD|EUR|AM|PM)$/u.test(m[0])) return null;
     return [...m[0]].map(char => letters[char] ?? digits[Number(char)]).join(' ');
+  });
+  scan(/(?<![\p{L}\p{N}_/.,-])[a-z]\d{1,4}(?![\p{L}\p{N}_]|[.,/-]\d)/giu, 'LABELLED_IDENTIFIER', (m, start) => {
+    const before=text.slice(Math.max(0,start-48),start);
+    if(!/(?:^|[^\p{L}\p{N}_])(?:mã(?:\s+(?:vé|ghế|lớp|phòng|đơn))?|ghế|phòng|lớp|tuyến|đường|cổng|khu)\s*$/iu.test(before))return null;
+    if(!/^[A-Z]$/iu.test(m[0][0]))return null;
+    return [letters[m[0][0].toUpperCase()],...Array.from(m[0].slice(1),digit=>digits[Number(digit)])].join(' ');
   });
   // Uncertain forms are reported rather than guessed. Claimed (protected/dictionary)
   // spans are masked out so URLs, @handles and tokens like `in4` never emit warnings.

@@ -1,5 +1,6 @@
 import { expect, it } from '@jest/globals';
-import { DRAFT_PRONUNCIATION_VERSION, draftPronunciation, draftSpeechEligibility, groupedPronunciationTargets, replayGroupedPronunciation, scopedMachineOverrides, validateGroupedPronunciation } from './draft-pronunciation';
+import { DRAFT_PRONUNCIATION_VERSION, draftPronunciation, draftSpeechEligibility, groupedPronunciationRequest, groupedPronunciationTargets, replayGroupedPronunciation, scopedMachineOverrides, validateGroupedPronunciation } from './draft-pronunciation';
+import { verbatimNarration } from './production-contract';
 
 const item=(id:string,text:string)=>({id,sourceReference:{entityType:'COMMENT' as const,entityId:id},spokenText:text,originalText:text});
 const envelope=(resolutions:unknown[])=>JSON.stringify({schemaVersion:DRAFT_PRONUNCIATION_VERSION,resolutions});
@@ -68,6 +69,45 @@ it('reports letter reading as a draft advisory without resolving competing meani
   ]));
   expect(draftSpeechEligibility('Kế hoạch tài chính (KHTC) và kết hợp tổ chức (KHTC) là hai cách hiểu.').eligible)
     .toBe(false);
+});
+
+it('sends each context once and reserves model coverage for material occurrences',()=>{
+  const source=item('a',('Cần vs thêm. '.repeat(9)+'T đã đọc bản CV rồi. '+'Đây là lời chia sẻ. '.repeat(80)).trim());
+  const {input,targets,omitted}=groupedPronunciationRequest([source]);
+  expect(omitted).toEqual([]);
+  expect(input.contexts).toHaveLength(1);
+  expect(input.occurrences).toHaveLength(9);
+  expect(targets.map(target=>target.term)).toEqual(Array(9).fill('vs'));
+  const rows=targets.map(target=>({ref:target.ref,term:target.term,decision:'EXPAND',reading:'với',
+    evidenceIds:[target.segments.find(segment=>segment.start<=target.start&&segment.end>=target.end).id]}));
+  expect(validateGroupedPronunciation(envelope(rows),targets).accepted).toHaveLength(9);
+  expect(()=>validateGroupedPronunciation(envelope(rows),targets,true)).toThrow('AI_PRONUNCIATION_SCHEMA_INVALID');
+  const overflow=groupedPronunciationRequest([item('b','Cần vs thêm. '.repeat(29).trim())]);
+  expect(overflow.targets).toHaveLength(24);
+  expect(overflow.omitted).toHaveLength(5);
+});
+
+it('requires support in cited context for compressed single-word readings',()=>{
+  const source=item('a','Mới bt chuyện ấy. Ai biết chuyện ấy cũng ngạc nhiên.');
+  const [target]=groupedPronunciationRequest([source]).targets;
+  const row={ref:target.ref,term:'bt',decision:'EXPAND',reading:'biết',evidenceIds:['s1','s2']};
+  expect(validateGroupedPronunciation(envelope([row]),[target]).accepted).toHaveLength(1);
+  expect(validateGroupedPronunciation(envelope([{...row,reading:'bật'}]),[target]).rejected)
+    .toEqual([{occurrenceId:target.occurrenceId,reason:'READING_UNSUPPORTED'}]);
+});
+
+it('reads a labelled code while retaining ambiguous quantities and event shorthand',()=>{
+  expect(draftSpeechEligibility('Vé ghi ghế B4 và cổng d07.').input.spokenText).toBe('Vé ghi ghế bê bốn và cổng đê không bảy.');
+  expect(draftSpeechEligibility('Bả đi d7 rồi.').eligible).toBe(false);
+  expect(draftSpeechEligibility('Giá ghi 7,8.').eligible).toBe(false);
+});
+
+it('keeps a saved verbatim projection current while changing only the TTS transport',()=>{
+  const text='Mình gặp đúng ng này rồi. T bt t đã hỏi.';
+  const source={...item('a',text),displayText:text,revision:1};
+  expect(verbatimNarration(source as Parameters<typeof verbatimNarration>[0])).toBe(true);
+  expect(draftSpeechEligibility(source.spokenText).input.spokenText)
+    .toBe('Mình gặp đúng người này rồi. T biết t đã hỏi.');
 });
 
 it('replays exact historical references and rejects an ambiguous expansion with matching initials',()=>{

@@ -6,7 +6,7 @@
  * safe dictionary. Context rules never fire without evidence; otherwise the token is
  * kept verbatim and recorded as an ambiguous term.
  */
-export const SPEECH_DICTIONARY_VERSION = 'vi-social-speech/3.1';
+export const SPEECH_DICTIONARY_VERSION = 'vi-social-speech/3.2';
 export const SPEECH_POLICY_VERSION = 'vi-speech-policy/3.1';
 export const SPEECH_NORMALIZER_VERSION = 'vi-speech-norm/3';
 
@@ -461,6 +461,17 @@ export const SPEECH_RULES: SpeechRule[] = [
     caseMode: 'lower',
     when: (c) => !gluedPunct(c) && (['về', 'bản', 'cho', 'qua'].includes(n(c)) ||
       ['xin', 'được', 'đc', 'nhờ'].includes(p(c))),
+  },
+  {
+    id: 'CTX-VS-SHARED-ACTION',
+    terms: ['vs'],
+    spoken: 'với',
+    category: 'ABBREVIATION',
+    caseMode: 'lower',
+    ttsOnly: true,
+    when: (c) => !gluedPunct(c) && SUBJECTS.has(n(c)) &&
+      /(?:^|[^\p{L}])(?:ngồi cùng bàn|ở chung|làm chung|đi cùng|trò chuyện|tâm sự|chia sẻ)\s*$/iu
+        .test(c.text.slice(Math.max(0,c.token.start-38),c.token.start)),
   },
   {
     id: 'CTX-VS',
@@ -1038,6 +1049,20 @@ export const SPEECH_RULES: SpeechRule[] = [
           ))),
   },
   {
+    id: 'CTX-BH-NOW-TIME-CONTRAST',
+    terms: ['bh'],
+    spoken: 'bây giờ',
+    category: 'TEENCODE',
+    caseMode: 'lower',
+    ttsOnly: true,
+    when: (c) => !c.endsWithQuestion && (
+      (c.clauseStart && /^(?:không|ko|k)\s+(?:còn|thể|thoát|muốn|dám)\b/iu
+        .test(c.text.slice(c.token.end).trimStart())) ||
+      (has(c.clauseWordsBefore,'trước','xưa') &&
+        /^(?:[^.!?;\r\n]{1,75})\s+nào\s+cũng\s/iu.test(c.text.slice(c.token.end)))
+    ),
+  },
+  {
     id: 'CTX-BH-WHEN-QUESTION',
     terms: ['bh'],
     spoken: 'bao giờ',
@@ -1079,6 +1104,19 @@ export const SPEECH_RULES: SpeechRule[] = [
         set('gì', 'ai', 'đâu', 'sao', 'cách', 'rõ', 'chắc', 'nên', 'thế', 'đc', 'dc', 'được'),
         n(c),
       ),
+  },
+  {
+    id: 'CTX-BT-KNOW-COMPLEMENT',
+    terms: ['bt'],
+    spoken: 'biết',
+    category: 'TEENCODE',
+    caseMode: 'lower',
+    ttsOnly: true,
+    when: (c) => (
+      SUBJECTS.has(p(c)) && SUBJECTS.has(n(c)) && has(set('đã','đang','sẽ','phải','vừa'),nextAfter(c))
+    ) || (
+      p(c)==='chỉ' && /^(?:một|1)\s+(?:vài|số)\s+\p{L}/iu.test(c.text.slice(c.token.end).trimStart())
+    ),
   },
   {
     id: 'CTX-BT-NORMAL',
@@ -1289,6 +1327,17 @@ export const SPEECH_RULES: SpeechRule[] = [
     when: (c) =>
       has(set('ra', 'vào', 'học', 'nghỉ', 'đến', 'tới', 'cùng', 'ngôi', 'cổng'), p(c)) ||
       has(set('đh', 'đại', 'cao', 'cấp', 'tiểu', 'trung', 'lớp', 'học'), n(c)),
+  },
+  {
+    id: 'CTX-NG-PERSON-REFERENCE',
+    terms: ['ng'],
+    spoken: 'người',
+    category: 'TEENCODE',
+    caseMode: 'lower',
+    ttsOnly: true,
+    when: (c) => (p(c)==='con' && has(set('này','ấy','đó','kia'),n(c))) ||
+      (p(c)==='đúng' && /(?:^|[^\p{L}])(?:gặp|chọn|tìm|tin|yêu|stan)\s+đúng\s*$/iu
+        .test(c.text.slice(Math.max(0,c.token.start-32),c.token.start))),
   },
   {
     id: 'CTX-NG-PERSON',

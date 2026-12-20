@@ -592,6 +592,38 @@ it('uses exactly one discovery variant while preserving the Unicode editorial to
   });
 });
 
+it('requires source access for discovery while allowing scoped saved-draft validation',async()=>{
+  const previous=process.env.STUDIO_AUTOMATION_EDITORIAL_RESUME_BATCH;
+  const row:any={sourceUrl:'https://www.threads.com/@example/post/Saved',
+    checkpoint:'DRAFT',status:'WAITING_HUMAN',warnings:['PRONUNCIATION_REVIEW_REQUIRED'],
+    editorialRecovery:{outcome:'QUEUED',speechRecovery:true}};
+  const job:any={id:'saved',request:{targetVideos:1,maxRunMs:1000},dispatch:{contentFirst:true},
+    resumeCandidateUrl:row.sourceUrl,results:[row],errors:[]};
+  const discovery=jest.fn(), recheck=jest.fn(async(_batch:unknown,candidate:typeof row)=>{
+    candidate.status='QUALITY_FAILED';
+    candidate.failureCode='CONTENT_QUALITY_FAILED';
+  });
+  const continueDraft=jest.fn();
+  const service=new ProductPipelineService({withProductionWorker:async(work)=>work()} as any,null,null,null,
+    {engine:{authorizedSearch:false,start:discovery}} as any);
+  Object.assign(service,{getAuto:async()=>job,saveAuto:async()=>undefined,checkAuto:async()=>undefined,
+    recheckSavedEditorial:recheck,continueAutomaticDraft:continueDraft});
+  try{
+    process.env.STUDIO_AUTOMATION_EDITORIAL_RESUME_BATCH=job.id;
+    await (service as any).executeAuto(job.id);
+    expect(recheck).toHaveBeenCalledWith(job,row);
+    expect(continueDraft).not.toHaveBeenCalled();
+    expect(row.editorialRecovery.outcome).toBe('REJECTED');
+    delete process.env.STUDIO_AUTOMATION_EDITORIAL_RESUME_BATCH;
+    await (service as any).executeAuto(job.id);
+    expect(job.errors).toContain('CONTENT_FIRST_AUTHORIZED_SOURCE_REQUIRED');
+    expect(discovery).not.toHaveBeenCalled();
+  }finally{
+    if(previous===undefined)delete process.env.STUDIO_AUTOMATION_EDITORIAL_RESUME_BATCH;
+    else process.env.STUDIO_AUTOMATION_EDITORIAL_RESUME_BATCH=previous;
+  }
+});
+
 it('checkpoints a single grouped pronunciation request per candidate even after a validation failure',async()=>{
   const calls=jest.fn(async(request:any)=>{
     await request.beforeInvocation('pronunciation-ledger');
