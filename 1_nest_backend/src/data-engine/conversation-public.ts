@@ -50,6 +50,7 @@ import {
 import { MAX_VERIFIED_CONVERSATION_REPLIES } from './conversation-contracts';
 import { normalize, tokens } from './rules';
 import { MAX_DURATION_SELECTED_REPLIES, PRE_SYNTHESIS_TOKENS_PER_MINUTE } from './evaluation-router';
+import { conversationSupply, extendSupplyWindow, supplyCoverage } from './conversation-supply';
 
 export const DEFAULT_CONVERSATION_BUDGET: ConversationCollectionBudget = {
   maxDurationMs: 180000,
@@ -75,7 +76,9 @@ export function conversationBudget(value?: Partial<ConversationCollectionBudget>
     !Number.isInteger(budget.maxCards) || budget.maxCards < 1 || budget.maxCards > 100 ||
     !Number.isInteger(budget.maxRequestEvents) || budget.maxRequestEvents < 50 || budget.maxRequestEvents > 500 ||
     !Number.isInteger(budget.maxUnchangedActions) || budget.maxUnchangedActions < 1 || budget.maxUnchangedActions > 5 ||
-    !Number.isInteger(budget.maxPermalinkValidations) || budget.maxPermalinkValidations < 0 || budget.maxPermalinkValidations > 2
+    !Number.isInteger(budget.maxPermalinkValidations) || budget.maxPermalinkValidations < 0 || budget.maxPermalinkValidations > 2 ||
+    (budget.adaptiveNarrationSpeed!==undefined&&(!Number.isFinite(budget.adaptiveNarrationSpeed)||
+      budget.adaptiveNarrationSpeed<0.5||budget.adaptiveNarrationSpeed>3))
   ) throw Error('CONVERSATION_INVALID_COLLECTION_BUDGET');
   return budget;
 }
@@ -610,6 +613,7 @@ export async function drivePublicConversation(
   maxActions = 4,
   structured?: PassiveStructuredResponseObserver,
   requestedBudget?: Partial<ConversationCollectionBudget>,
+  adaptive?: {reportedReplies:number|null; exactZero:boolean; assess(snapshots:PublicConversationSnapshot[]):Promise<ReturnType<typeof conversationSupply>>},
 ) {
   const budget = conversationBudget({ ...requestedBudget, maxActions });
   const transitions: ConversationAcquisitionTrace['transitions'] = [],
@@ -676,7 +680,19 @@ export async function drivePublicConversation(
   let unchanged = 0;
   const exhaustedControls=new Set<string>();
   let cardBudgetReached = false;
-  for (let index = 0; index < budget.maxActions; index++) {
+  let stalled = false;
+  let adaptiveStop: string|undefined;
+  let observedSupply=adaptive?await adaptive.assess(snapshots):undefined;
+  if(observedSupply?.nonOverlappingPlans)adaptiveStop='DURATION_SUPPLY_REDUNDANT';
+  if(adaptive?.exactZero&&observedSupply?.observedReplies===0&&
+    latest.observed.diagnostics.subjectPermalinks===1&&latest.context.replies.length===0)
+    adaptiveStop='EXACT_ZERO_REPLIES_OBSERVED';
+  const body=(row:typeof latest.observed.rows[number])=>normalize(stripObservedTimestampChrome(row.text,row.date));
+  const observedBodies=new Map(latest.observed.rows.filter(row=>row.subjectUrl).map(row=>[row.subjectUrl,body(row)]));
+  const observedIdentities=new Set(latest.observed.rows.map(row=>row.subjectUrl).filter(Boolean));
+  let extraWindow=false;
+  let assessedAfterProgress=false;
+  for (let index = 0; !adaptiveStop&&index < budget.maxActions; index++) {
     const id = `action-${index + 1}`,
       beforeIdentities = new Set(
         latest.observed.rows.map((row) => row.subjectUrl).filter(Boolean),
@@ -712,7 +728,20 @@ export async function drivePublicConversation(
         latest.observed.rows.map((row) => row.subjectUrl).filter(Boolean),
       ),
       afterSubjects = afterIdentities.size,
-      changed = [...afterIdentities].some(identity=>!beforeIdentities.has(identity));
+      newlyMaterialized = adaptive&&latest.observed.rows.some(row=>{
+        if(!row.subjectUrl)return false;
+        const before=observedBodies.get(row.subjectUrl)??'',after=body(row);
+        return !!after&&(!before||after.startsWith(before+' ')&&tokens(after).length>=tokens(before).length+4);
+      }),
+      changed = adaptive ? [...afterIdentities].some(identity=>!observedIdentities.has(identity))||newlyMaterialized :
+        [...afterIdentities].some(identity=>!beforeIdentities.has(identity));
+    for(const row of latest.observed.rows){
+      if(row.subjectUrl)observedIdentities.add(row.subjectUrl);
+      if(adaptive&&row.subjectUrl){
+        const latestBody=body(row);
+        if(latestBody.length>(observedBodies.get(row.subjectUrl)?.length??0))observedBodies.set(row.subjectUrl,latestBody);
+      }
+    }
     if (changed && structured)
       structured.observeSsr(
         `AFTER_${id}`,
@@ -732,7 +761,7 @@ export async function drivePublicConversation(
     });
     transition(
       'COLLECTING',
-      changed ? 'NEW_SUBJECT_CARD_OBSERVED' : 'NO_NEW_SUBJECT_CARD',
+      changed ? 'NEW_SUBJECT_OR_MATERIALIZED_BODY_OBSERVED' : 'NO_NEW_SUBJECT_CARD',
       id,
       latest.observed,
     );
@@ -751,9 +780,20 @@ export async function drivePublicConversation(
       cardBudgetReached = true;
       break;
     }
-    const replySupplyWindow=budget.expandReplySupply&&uniqueAcrossSnapshots>=8
+    if(adaptive&&changed&&!assessedAfterProgress){
+      assessedAfterProgress=true;
+      observedSupply=await adaptive.assess(snapshots);
+      if(observedSupply.nonOverlappingPlans){adaptiveStop='DURATION_SUPPLY_REDUNDANT';break;}
+    }
+    if(adaptive&&!extraWindow)extraWindow=extendSupplyWindow({
+      reportedReplies:adaptive.reportedReplies,observedReplies:uniqueAcrossSnapshots-1,
+      newlyMaterialized,activeReplyControl:action.kind!=='SCROLL'&&changed,reachableScroll:stillScrollingToBottom,
+    });
+    const replySupplyWindow=adaptive
+      ?Math.min(5,budget.maxUnchangedActions+(extraWindow?2:0))
+      :budget.expandReplySupply&&uniqueAcrossSnapshots>=8
       ?Math.max(budget.maxUnchangedActions,5):budget.maxUnchangedActions;
-    if (unchanged >= replySupplyWindow) break;
+    if (unchanged >= replySupplyWindow) {stalled=true;break;}
   }
   const merged = mergeConversationSnapshots(snapshots, budget.maxCards),
     contexts = snapshots.flatMap((snapshot) => snapshot.context.regions),
@@ -793,13 +833,13 @@ export async function drivePublicConversation(
       ).length,
     })),
     stopReason:
-      cardBudgetReached
+      adaptiveStop??(cardBudgetReached
         ? 'CARD_BUDGET_REACHED'
-        : unchanged >= budget.maxUnchangedActions
+        : stalled
           ? 'NO_NEW_UNIQUE_REPLIES_AFTER_CONSECUTIVE_ACTIONS'
           : actions.length >= budget.maxActions
             ? 'ACTION_BUDGET_REACHED'
-            : 'PUBLIC_PAGINATION_EXHAUSTED',
+            : 'PUBLIC_PAGINATION_EXHAUSTED'),
     budget,
   };
   return { observed: merged, context, trace, snapshots };
@@ -1149,6 +1189,18 @@ export async function enrichConversation(
     authorHandle: source.author.handle,
     originalBody: source.originalBody,
   });
+  const fields = attempt.records[0]?.fields;
+  const exact = (key: string, value: number | null) =>
+    fields?.[key]?.status === 'AVAILABLE' ? value : null;
+  const sourceRoot:PublicPost={
+    id:target.id,url:target.url,author:{handle:target.handle,name:source.author.name},
+    originalText:source.originalBody!,topic:source.topic,itemType:'UNKNOWN',rawPayload:source.rawPayload,
+    publishedAt:source.publishedAt,
+    engagement:{likes:exact('likeCount',source.engagement.likes),replies:exact('replyCount',source.engagement.replies),
+      reposts:exact('repostCount',source.engagement.reposts),shares:exact('shareCount',source.engagement.shares)},
+    engagementFields:fields as PublicPost['engagementFields'],
+    provenance:{documentUrl:target.url,observedAt:attempt.retrievedAt,synthetic:false,method:'EXISTING_EXACT_TARGET_EXTRACTOR'},
+  };
   return visit(
     target.url,
     0,
@@ -1156,12 +1208,34 @@ export async function enrichConversation(
       const final = canonicalPost(page.url());
       if (final?.url !== target.url)
         throw Error('CONVERSATION_ROOT_IDENTITY_MISMATCH');
+      const adaptiveSpeed=collectionBudget.adaptiveNarrationSpeed;
+      const adaptive=adaptiveSpeed===undefined?undefined:{
+        reportedReplies:sourceRoot.engagement.replies,
+        exactZero:sourceRoot.engagement.replies===0&&fields?.replyCount?.approximate===false,
+        assess:async(snapshots:PublicConversationSnapshot[])=>{
+          const merged=mergeConversationSnapshots(snapshots,collectionBudget.maxCards);
+          const context={regions:snapshots.flatMap(row=>row.context.regions),replies:snapshots.flatMap(row=>row.context.replies)};
+          const observedAt=new Date().toISOString(), endpoint=new URL(page.url()).pathname;
+          const visibleUrls=merged.rows.flatMap(row=>row.subjectUrl?[row.subjectUrl]:[]);
+          const structured=extractStructuredEvidence([
+            ...parseSsrRelayScripts(await page.evaluate(observeStructuredSsrScripts),endpoint,observedAt),
+            ...await networkObserver.settle(),
+          ],target.url,visibleUrls);
+          const collection=resolveRelationships(sourceRoot,{url:target.url,observedAt,synthetic:false,
+            visibleUrls,jsonLd:merged.jsonLd,domReplies:context.replies,
+            relationshipCandidates:structured.relationshipCandidates,structuredVisibleUrls:structured.structuredVisibleUrls},20);
+          collection.sourceCapture=attempt;
+          collection.observedCards=collectPublicCards(merged,context,target.url,observedAt);
+          return conversationSupply(collection,adaptiveSpeed);
+        },
+      };
       const driven = await drivePublicConversation(
           page,
           target.url,
           collectionBudget.maxActions,
           networkObserver,
           collectionBudget,
+          adaptive,
         ),
         observed = driven.observed,
         context = driven.context,
@@ -1194,9 +1268,6 @@ export async function enrichConversation(
           ...structuredBase,
           acquisitionDiagnosis: diagnoseStructuredAcquisition(structuredBase),
         } satisfies StructuredExtraction;
-      const fields = attempt.records[0]?.fields;
-      const exact = (key: string, value: number | null) =>
-        fields?.[key]?.status === 'AVAILABLE' ? value : null;
       const structuredAvatars = new Map<string, string>();
       for (const sp of structured.posts) {
         const av = (sp as { authorAvatarUrl?: string | null }).authorAvatarUrl;
@@ -1215,31 +1286,13 @@ export async function enrichConversation(
         source.author.avatarUrl ??
         null;
       const root: PublicPost = {
-        id: target.id,
-        url: target.url,
+        ...sourceRoot,
         author: {
           handle: target.handle,
           name: source.author.name,
           ...(rootAvatarCandidate ? { avatarUrl: rootAvatarCandidate } : {}),
         },
-        originalText: source.originalBody!,
-        topic: source.topic,
-        itemType: 'UNKNOWN',
-        rawPayload: source.rawPayload,
-        publishedAt: source.publishedAt,
-        engagement: {
-          likes: exact('likeCount', source.engagement.likes),
-          replies: exact('replyCount', source.engagement.replies),
-          reposts: exact('repostCount', source.engagement.reposts),
-          shares: exact('shareCount', source.engagement.shares),
-        },
-        engagementFields: fields as PublicPost['engagementFields'],
-        provenance: {
-          documentUrl: target.url,
-          observedAt: now,
-          synthetic: false,
-          method: 'EXISTING_EXACT_TARGET_EXTRACTOR',
-        },
+        provenance: {...sourceRoot.provenance,observedAt:now},
       };
       root.attachments = await cacheConversationImages(
         root.id,
@@ -1401,7 +1454,16 @@ export async function enrichConversation(
         relationshipCandidates,
       };
       let collection = resolveRelationships(root, doc, 20);
-      if(collectionBudget.expandReplySupply&&collection.replies.length===20&&
+      if(adaptiveSpeed!==undefined){
+        const assess=(candidate:ThreadCollection)=>conversationSupply({...candidate,sourceCapture:attempt,observedCards},adaptiveSpeed);
+        let supply=assess(collection);
+        if(!supply.feasible&&collection.unverified.some(reply=>reply.reason==='VERIFIED_REPLY_BUDGET_EXCEEDED')){
+          const wider=resolveRelationships(root,doc,MAX_VERIFIED_CONVERSATION_REPLIES);
+          const widerSupply=assess(wider);
+          if(widerSupply.feasible){collection=wider;supply=widerSupply;}
+        }
+        driven.trace.supply={...supply,coverage:supplyCoverage(supply,driven.trace.stopReason)};
+      }else if(collectionBudget.expandReplySupply&&collection.replies.length===20&&
         collection.unverified.some(reply=>reply.reason==='VERIFIED_REPLY_BUDGET_EXCEEDED')){
         const replyWords=[...new Set(collection.replies.map(reply=>normalize(reply.originalText)))]
           .map(text=>tokens(text).length).sort((a,b)=>b-a);

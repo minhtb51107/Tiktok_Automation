@@ -118,6 +118,7 @@ export interface AutonomousVideoResult {
     collectedReplies: number; latencyMs?: number; providerFailures?: number; completedReplyCoverage?: boolean };
   durationPool?: DurationSource[];
   durationFeasible?: boolean;
+  collectionSupply?: NonNullable<ThreadCollection['acquisition']>['supply'];
   discoveredTopic?: {label:string; basis:'ROOT_TEXT'|'SOURCE_TOPIC'|'LEXICAL_TOPIC'};
   pronunciationAlternative?: string[];
   durationCorrection?: string[];
@@ -1656,12 +1657,16 @@ export class ProductPipelineService {
     for(const item of evidence.values())if(item.hardBlockers.length)remember(routeEvaluation(item));
     const plans=durationPlans(cascade.root,cascade.pool,batch.request.speed,true);
     result.durationFeasible=plans.length>0;
+    result.collectionSupply=collection.acquisition?.supply;
     if(rootEvidence.hardBlockers.length||!plans.length){
       if(!plans.length)rootEvidence.hardBlockers.push('NO_DURATION_FEASIBLE_SOURCE_SUBSET');
       remember(routeEvaluation(rootEvidence));persistRoutes();
       result.status=rootEvidence.hardBlockers.some(code=>code!=='NO_DURATION_FEASIBLE_SOURCE_SUBSET')?'QUALITY_FAILED':'NOT_ENOUGH_CONTENT';
       result.failureCode=result.status==='QUALITY_FAILED'?'CONTENT_QUALITY_FAILED':'CONTENT_NOT_ENOUGH';
       result.warnings=[...rootEvidence.hardBlockers];
+      if(result.status==='NOT_ENOUGH_CONTENT'&&result.collectionSupply&&
+        ['REPORTED_REPLY_GAP','COUNT_UNAVAILABLE','COLLECTION_LIMIT'].includes(result.collectionSupply.coverage))
+        result.warnings.push('COLLECTION_COVERAGE_'+result.collectionSupply.coverage);
       return;
     }
     const stored = result.collectionId ?? batch.dispatch?.recovery?.collectionId;
@@ -2157,7 +2162,9 @@ export class ProductPipelineService {
               maxPosts:job.request.maxCandidates, maxEnrich:job.request.maxEnrich, priority:'BALANCED',
               ...(job.dispatch?.contentFirst?{contentFirst:true}:{}),
               ...(job.dispatch?.feedUrl?{feedUrl:job.dispatch.feedUrl}:{}),
-              minInteractions:0, maxRunMs:job.request.maxRunMs, collectionBudget:DEEP_CONVERSATION_BUDGET,
+              minInteractions:0, maxRunMs:job.request.maxRunMs, collectionBudget:{
+                ...DEEP_CONVERSATION_BUDGET,adaptiveNarrationSpeed:job.request.speed,
+              },
               ...(excludeRootIds.length?{excludeRootIds}:{}),
             },checkpoint));
           job.discoveryRunId=run.id;

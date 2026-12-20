@@ -179,7 +179,8 @@ if ($BatchPilot) {
     }
     $pilotPolicy=@{
         topics=@($Topics.Split(',') | ForEach-Object { $_.Trim() } | Where-Object { $_ } | Select-Object -Unique)
-        discoveryStrategy='TOPIC_FIRST'; productionMode='DAILY_TARGET'; dailyVideoLimit=$VideoTarget; dailyAttemptLimit=$AttemptBudget; dailyAiRequestLimit=$AiRequestBudget
+        discoveryStrategy=$(if($Action -eq 'Start' -and $DiscoveryStrategy){$DiscoveryStrategy}else{'TOPIC_FIRST'})
+        productionMode='DAILY_TARGET'; dailyVideoLimit=$VideoTarget; dailyAttemptLimit=$AttemptBudget; dailyAiRequestLimit=$AiRequestBudget
         schedule=@{enabled=$UseSchedule.IsPresent;start=$ScheduleStart;end=$ScheduleEnd}
         renderPreset='1080P60'; approvalPolicy='EXCEPTION_ONLY'; dailyRerenderLimit=0
     }
@@ -270,9 +271,13 @@ function Set-VerifiedPilotPolicy($Requested,[int]$Revision) {
     Assert-OrdinalTopics $Requested.topics $patched.topics 'PATCH response'
     Assert-OrdinalTopics $Requested.topics $readBack.topics 'GET policy'
     Assert-OrdinalTopics $Requested.topics $saved.topics 'persisted UTF-8 policy'
-    Assert-OrdinalTopics $Requested.topics @($status.discoveryPlan | ForEach-Object { $_.topic }) 'discovery plan'
-    if (@($status.discoveryPlan | Where-Object { @($_.keywords).Count -ne 1 }).Count) { throw 'Unexpected initial discovery keyword count.' }
-    Assert-OrdinalTopics $Requested.topics @($status.discoveryPlan | ForEach-Object { $_.keywords }) 'discovery keywords'
+    if (@($patched.discoveryStrategy,$readBack.discoveryStrategy,$saved.discoveryStrategy,$status.policy.discoveryStrategy |
+        Where-Object { $_ -cne $Requested.discoveryStrategy }).Count) { throw 'Persisted discovery strategy mismatch.' }
+    if ($Requested.discoveryStrategy -eq 'TOPIC_FIRST') {
+        Assert-OrdinalTopics $Requested.topics @($status.discoveryPlan | ForEach-Object { $_.topic }) 'discovery plan'
+        if (@($status.discoveryPlan | Where-Object { @($_.keywords).Count -ne 1 }).Count) { throw 'Unexpected initial discovery keyword count.' }
+        Assert-OrdinalTopics $Requested.topics @($status.discoveryPlan | ForEach-Object { $_.keywords }) 'discovery keywords'
+    }
     @{
         encoding='application/json; charset=utf-8'
         requestedTopics=$Requested.topics; requestTopics=$wire.topics; requestByteCount=$wire.byteCount; patchTopics=$patched.topics; getTopics=$readBack.topics

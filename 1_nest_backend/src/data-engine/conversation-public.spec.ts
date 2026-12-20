@@ -176,4 +176,20 @@ describe('browser-driven conversation acquisition', () => {
     ]);
     expect(result.trace.actions.length).toBe(5);
   });
+
+  test('stops on independently feasible reply options without spending an action',async()=>{
+    const cards=observed([row('A','root'),row('B','reply one'),row('C','reply two')]);
+    const page={url:()=>target,evaluate:jest.fn(async(fn:unknown)=>{
+      if(fn===observePublicDocument)return cards;
+      if(fn===observePublicContext)return context;
+      throw Error('UNEXPECTED_ACTION');
+    })} as any;
+    const assess=jest.fn(async()=>({rootWords:90,reportedReplies:25,observedReplies:2,verifiedReplies:2,
+      usefulReplies:2,poolSize:2,feasible:true,nonOverlappingPlans:true}));
+    const result=await drivePublicConversation(page,target,15,undefined,{adaptiveNarrationSpeed:1.3},
+      {reportedReplies:25,exactZero:false,assess});
+    expect(assess).toHaveBeenCalledTimes(1);
+    expect(result.trace.stopReason).toBe('DURATION_SUPPLY_REDUNDANT');
+    expect(result.trace.actions).toHaveLength(0);
+  });
 });

@@ -11,6 +11,7 @@ import { GoldShadowEngine } from './gold-shadow';
 import { DISCOVERY_TOPICS } from './gold-v2';
 import { discoveryFailure, type DiscoveryOutcome } from './discovery-diagnostics';
 import { canonicalPublicFeed, type PublicAccessAudit } from './conversation-public';
+import { lowSupplySearchCard } from './conversation-supply';
 const isBlockedDiscovery=(code:string)=>/ACCESS|HTTP_(401|403|429)|RESOURCE|BROWSER_MISSING|TINYSEARCH_QUOTA_EXHAUSTED|QUALITY_TINYSEARCH_COLLECTION_AUTHORIZATION_REQUIRED/.test(code);
 export interface QualityRequest {requestId:string;style:ContentStyle;topic:string;keywords:string[];maxPosts:number;maxEnrich:number;priority:'BALANCED'|'HOT'|'RECENT';minInteractions:number;maxRunMs:number;collectionBudget?:ConversationCollectionBudget;excludeRootIds?:string[];feedUrl?:string;contentFirst?:boolean}
 export function qualityRequest(b:any):QualityRequest {
@@ -21,7 +22,8 @@ export function qualityRequest(b:any):QualityRequest {
   const excluded=b?.excludeRootIds;
   if(excluded!==undefined&&(!Array.isArray(excluded)||excluded.length>1000||
     excluded.some(id=>typeof id!=='string'||!/^[a-zA-Z0-9_-]{1,64}$/.test(id))))throw Error('QUALITY_INVALID_EXCLUDED_ROOTS');
-  if(!b||!/^[-\w]{1,100}$/.test(b.requestId)||!['SERIOUS','FUNNY'].includes(b.style)||typeof b.topic!=='string'||!b.topic.trim()||b.topic.length>120||!Array.isArray(b.keywords)||(feedUrl?b.keywords.length!==0:b.keywords.length<1)||b.keywords.length>8||b.keywords.some((q:any)=>typeof q!=='string'||!q.trim()||q.length>120)||!Number.isInteger(b.maxPosts)||b.maxPosts<1||b.maxPosts>50||!Number.isInteger(maxEnrich)||maxEnrich<1||maxEnrich>10||maxEnrich>b.maxPosts||!['BALANCED','HOT','RECENT'].includes(priority)||!Number.isSafeInteger(minInteractions)||minInteractions<0||minInteractions>1_000_000_000||!Number.isInteger(b.maxRunMs)||b.maxRunMs<1000||b.maxRunMs>3600000||invalidBudget)throw Error('QUALITY_INVALID_REQUEST');
+  const adaptive=collectionBudget?.adaptiveNarrationSpeed;
+  if(!b||!/^[-\w]{1,100}$/.test(b.requestId)||!['SERIOUS','FUNNY'].includes(b.style)||typeof b.topic!=='string'||!b.topic.trim()||b.topic.length>120||!Array.isArray(b.keywords)||(feedUrl?b.keywords.length!==0:b.keywords.length<1)||b.keywords.length>8||b.keywords.some((q:any)=>typeof q!=='string'||!q.trim()||q.length>120)||!Number.isInteger(b.maxPosts)||b.maxPosts<1||b.maxPosts>50||!Number.isInteger(maxEnrich)||maxEnrich<1||maxEnrich>10||maxEnrich>b.maxPosts||!['BALANCED','HOT','RECENT'].includes(priority)||!Number.isSafeInteger(minInteractions)||minInteractions<0||minInteractions>1_000_000_000||!Number.isInteger(b.maxRunMs)||b.maxRunMs<1000||b.maxRunMs>3600000||invalidBudget||(adaptive!==undefined&&(!Number.isFinite(adaptive)||adaptive<0.5||adaptive>3)))throw Error('QUALITY_INVALID_REQUEST');
   return {requestId:b.requestId,style:b.style,topic:b.topic.trim(),keywords:[...new Set<string>(b.keywords.map((x:string)=>x.trim()))],maxPosts:b.maxPosts,maxEnrich,priority,minInteractions,maxRunMs:b.maxRunMs,...(feedUrl?{feedUrl}:{}),...(b.contentFirst===true?{contentFirst:true}:{}),...(excluded?.length?{excludeRootIds:[...new Set<string>(excluded)].sort()}:{}),...(collectionBudget?{collectionBudget:structuredClone(collectionBudget)}:{})};
 }
 export type DiscoveryProviderId = 'THREADS_PUBLIC_BROWSER' | 'TINYSEARCH' | 'SYNTHETIC';
@@ -160,8 +162,13 @@ export class ContentDiscovery {
     if(!r.urls){
       const eligible=r.candidates.filter(row=>!excluded.has(canonicalPost(row.url)?.id) &&
         (r.request.style!=='SERIOUS' || !row.post?.originalText || !promotionalIntent(row.post.originalText)));
-      r.urls=rankCandidates(eligible,maxEnrich,new Date(this.now()).toISOString(),
+      const adaptive=r.request.collectionBudget?.adaptiveNarrationSpeed!==undefined;
+      const rank=(rows:PopularityCandidate[],limit:number)=>rankCandidates(rows,limit,new Date(this.now()).toISOString(),
         {priority,minInteractions,queryTerms:contentFirst?[]:topicTerms,contentFirst}).selected;
+      const low=adaptive?eligible.filter(lowSupplySearchCard):[];
+      const deferred=new Set(low.map(candidate=>candidate.url));
+      r.urls=rank(eligible.filter(candidate=>!deferred.has(candidate.url)),maxEnrich);
+      if(low.length&&r.urls.length<maxEnrich)r.urls.push(...rank(low,maxEnrich-r.urls.length));
       await this.save(r);
     }
     while(r.targetCursor<r.urls.length){budget();const url=r.urls[r.targetCursor];let collection=r.collections.find(c=>c.root.url===url);r.stage='EXACT_ROOT_AND_REPLIES';await this.save(r);
@@ -172,7 +179,7 @@ export class ContentDiscovery {
           if(id&&!attempted.includes(id)){attempted.push(id);await this.save(r);}
           const reported=r.candidates.find(row=>row.url===url)?.post?.engagement.replies;
           const baseBudget=r.request.collectionBudget;
-          const budget=contentFirst&&baseBudget&&typeof reported==='number'&&reported>=24
+          const budget=contentFirst&&baseBudget&&baseBudget.adaptiveNarrationSpeed===undefined&&typeof reported==='number'&&reported>=24
             ?{...baseBudget,expandReplySupply:true}:baseBudget;
           collection=await this.provider.enrich(url,audit,budget);
           if(canonicalPost(collection.root.url)?.url!==url)throw Error('QUALITY_WRONG_TARGET');

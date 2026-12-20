@@ -185,6 +185,9 @@ export interface ConversationAcquisitionTrace {
     recommendedCards: number;
   }>;
   stopReason: string;
+  supply?: ReturnType<typeof import('./conversation-supply').conversationSupply> & {
+    coverage: ReturnType<typeof import('./conversation-supply').supplyCoverage>;
+  };
   /** Effective public-browser budget. Optional for backward-compatible captures. */
   budget?: ConversationCollectionBudget;
 }
@@ -192,6 +195,7 @@ export const MAX_VERIFIED_CONVERSATION_REPLIES = 28;
 
 export interface ConversationCollectionBudget {
   expandReplySupply?: boolean;
+  adaptiveNarrationSpeed?: number;
   maxDurationMs: number;
   maxActions: number;
   maxCards: number;
