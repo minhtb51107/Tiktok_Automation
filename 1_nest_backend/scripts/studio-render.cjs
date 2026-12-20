@@ -6,9 +6,10 @@ const requireVideo=createRequire(path.join(project,'package.json'));
 const renderer=requireVideo('@remotion/renderer'),{bundle}=requireVideo('@remotion/bundler');
 const {replaceFile}=require('../dist/studio/atomic-file');
 const {planSparseCapture}=require('../dist/video-pipeline/sparse-capture');
+const {inspectImageContainer,MAX_IMAGE_BYTES}=require('../dist/studio/studio-media');
 const {renderSparse,verifyStillImages}=require('./sparse-render.cjs');
 const muxers=new Set();
-const command=(exe,args,cancellable=false)=>new Promise((resolve,reject)=>{const child=execFile(exe,args,{windowsHide:true,timeout:600000,maxBuffer:2*1024*1024},(e,out)=>{muxers.delete(child);e?reject(e):resolve(out);});if(cancellable)muxers.add(child);});
+const command=(exe,args,cancellable=false,timeout=600000)=>new Promise((resolve,reject)=>{const child=execFile(exe,args,{windowsHide:true,timeout,maxBuffer:2*1024*1024},(e,out)=>{muxers.delete(child);e?reject(e):resolve(out);});if(cancellable)muxers.add(child);});
 let cancelled=false,stopReason;const signal=renderer.makeCancelSignal();
 const cancel=(reason)=>{if(cancelled)return;cancelled=true;stopReason=reason;signal.cancel();for(const child of muxers)child.kill();};
 process.on('message',m=>{if(m?.cancel)cancel(m.reason||'USER_CANCELLED');});
@@ -51,8 +52,16 @@ async function main(){
     m.mode==='DRAFT' && supportedSparseTarget && Number.isInteger(fpsScale) && fpsScale>=1
     ? planSparseCapture(props,timelineRange):null;
   let strategyReason=sparse?.reason || (sparse ? 'STATIC_THREADS_WITH_CONTINUOUS_GAMEPLAY' : 'STANDARD_REQUESTED_OR_UNSUPPORTED_SPARSE_TARGET');
-  if(sparse?.supported && !(await verifyStillImages(sparse.stillImages,command)))
-   strategyReason='UNCONFIRMED_STATIC_IMAGE';
+  if(sparse?.supported){
+   tick('Verifying source and avatar image containers');
+   const imageProbeStarted=Date.now();
+   const imageCheck=await verifyStillImages(sparse.stillImages,command,dir,inspectImageContainer,MAX_IMAGE_BYTES,check);
+   metrics.imageVerificationMs=Date.now()-imageProbeStarted;
+   metrics.imageVerificationCount=sparse.stillImages.length;
+   metrics.imageVerificationFailure=imageCheck;
+   check();
+   if(imageCheck)strategyReason='UNCONFIRMED_STATIC_IMAGE: '+imageCheck;
+  }
   const rejectUnsupportedConversion=()=>{
    if(m.requireSparse && strategyReason!=='STATIC_THREADS_WITH_CONTINUOUS_GAMEPLAY')
     throw Error('RENDER_PRESET_UNSUPPORTED: '+strategyReason);

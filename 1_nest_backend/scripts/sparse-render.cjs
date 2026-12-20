@@ -1,17 +1,54 @@
 const path = require('node:path');
+const fs = require('node:fs/promises');
+const {createHash, randomUUID} = require('node:crypto');
 
-async function verifyStillImages(uris, command) {
+async function verifyStillImages(uris, command, dir, inspect, maxBytes, check = () => {}) {
   for (const uri of uris) {
-    // The render worker has already resolved and restricted all media URIs.
-    // Only formats that the probe can distinguish from animated media qualify.
-    if (!uri.startsWith('http://127.0.0.1:')) return false;
-    const codec = await command('ffprobe', [
-      '-v', 'error', '-rw_timeout', '3000000', '-select_streams', 'v:0',
-      '-show_entries', 'stream=codec_name', '-of', 'csv=p=0', uri,
-    ], true).catch(() => '');
-    if (!['mjpeg', 'png'].includes(codec.trim())) return false;
+    check();
+    if (!uri.startsWith('http://127.0.0.1:')) return 'NONLOCAL_IMAGE';
+    const file = path.join(dir, 'image-probe-' + randomUUID());
+    try {
+      const response = await fetch(uri, {redirect:'error', signal:AbortSignal.timeout(6000)});
+      if (!response.ok || !response.body) return 'IMAGE_UNAVAILABLE';
+      const parts = [];
+      let size = 0;
+      for await (const part of response.body) {
+        size += part.length;
+        if (size > maxBytes) return 'IMAGE_TOO_LARGE';
+        parts.push(part);
+      }
+      const bytes = Buffer.concat(parts);
+      const hashName = /\/(?:conversations\/media|source-images)\/([a-f0-9]{64})$/.exec(new URL(uri).pathname)?.[1];
+      if (hashName && createHash('sha256').update(bytes).digest('hex') !== hashName)
+        return 'IMAGE_HASH_MISMATCH';
+      let info;
+      try { info = inspect(bytes); }
+      catch (error) {
+        if (bytes.toString('ascii',4,8)==='ftyp' && /^(?:isom|iso[2-9]|mp4.|avc1|qt  )$/u.test(bytes.toString('ascii',8,12)))
+          return 'VIDEO_CONTAINER';
+        return error.message.includes('UNSUPPORTED_FORMAT') ? 'UNSUPPORTED_IMAGE_FORMAT' : 'INVALID_IMAGE';
+      }
+      if (info.animated) return 'ANIMATED_IMAGE';
+      await fs.writeFile(file, bytes, {flag:'wx'});
+      check();
+      const probe = JSON.parse(await command('ffprobe', [
+        '-v','error','-read_intervals','%+#2','-count_frames','-select_streams','v:0',
+        '-show_entries','stream=codec_name,width,height,nb_read_frames','-of','json',file,
+      ], true, 15000));
+      const [image] = probe.streams ?? [];
+      const expectedCodec = {jpg:'mjpeg',png:'png',webp:'webp',gif:'gif'}[info.extension];
+      if (Number(image?.nb_read_frames) > 1) return 'ANIMATED_IMAGE';
+      if (Number(image?.nb_read_frames)!==1 || image.codec_name!==expectedCodec ||
+          image.width!==info.width || image.height!==info.height) return 'INVALID_IMAGE';
+      check();
+      await command('ffmpeg', ['-v','error','-xerror','-err_detect','crccheck','-i',file,'-frames:v','1','-f','null','-'], true, 15000);
+    } catch {
+      return 'IMAGE_VERIFICATION_FAILED';
+    } finally {
+      await fs.unlink(file).catch(()=>{});
+    }
   }
-  return true;
+  return null;
 }
 
 async function renderSparse({ plan, dir, renderer, options, manifest, background, metrics, command, tick, check }) {

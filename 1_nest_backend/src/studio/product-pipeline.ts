@@ -136,6 +136,7 @@ export interface AutonomousVideoResult {
   editorialRecovery?: {version:string;originalSourceIds:string[];rejected:Array<{sourceId:string;reason:string}>;
     outcome:'QUEUED'|'RENDER_CHECKED'|'REVIEW_REQUIRED'|'REJECTED'|'FAILED';aiBatchLimit:number;reviewId:string|null;humanRequestId?:string;speechRecovery?:true;mediaRecovery?:true};
   priorEditorialRecovery?: AutonomousVideoResult['editorialRecovery'];
+  renderMediaRecovery?: {failedJobId:string; audioHashes:Record<string,string>; priorWarnings:string[]};
   pronunciation?: {policyVersion:string; protocolAttempts?: Array<{
       version:typeof DRAFT_PRONUNCIATION_VERSION; inputHash:string;ledgerId?:string;status:'RESERVED'|'VALIDATED'|'PARTIAL'|'EMPTY'|'FAILED';
       model?:string;error?:string;readings?:MachinePronunciationReading[];rejected?:ReturnType<typeof validateGroupedPronunciation>['rejected'];unresolved?:string[] }>;
@@ -828,9 +829,11 @@ export class ProductPipelineService {
   }
   savedMediaRecoveryCandidate(batch:AutonomousProductBatch,row:AutonomousVideoResult) {
     const session=process.env.STUDIO_AUTOMATION_DRAFT_MEDIA_SESSION;
-    return !!session&&process.env.STUDIO_AUTOMATION_EDITORIAL_RESUME_BATCH===batch.id&&row.sessionId===session&&
-      !row.renderJobId&&!!row.collectionId&&!!row.assessmentId&&row.checkpoint==='DRAFT'&&
-      !row.editorialRecovery?.mediaRecovery&&['TTS_FAILED','RENDER_FAILED'].includes(row.status)&&
+    if(!session||process.env.STUDIO_AUTOMATION_EDITORIAL_RESUME_BATCH!==batch.id||row.sessionId!==session||
+      !row.collectionId||!row.assessmentId||row.editorialRecovery?.mediaRecovery||row.renderMediaRecovery)return false;
+    if(row.renderJobId)return row.checkpoint==='RENDER_SUBMITTED'&&['WAITING_HUMAN','RENDER_FAILED'].includes(row.status)&&
+      row.warnings.some(warning=>warning.endsWith('RENDER_PRESET_UNSUPPORTED: UNCONFIRMED_STATIC_IMAGE'));
+    return row.checkpoint==='DRAFT'&&['TTS_FAILED','RENDER_FAILED'].includes(row.status)&&
       row.warnings.some(warning=>warning.startsWith('LOCAL_MEDIA_REQUIRED'));
   }
   resumeReviewed(id:string,sourceUrl:string,approved:boolean,choice?:AutonomousVideoResult['reviewedChoice'],editorialAuthorization?:{aiBatchLimit:number;reviewId:string|null;humanRequestId?:string;speechRecovery?:true;mediaRecovery?:true}) {
@@ -846,12 +849,22 @@ export class ProductPipelineService {
         const newHumanReading=previous?.outcome==='REVIEW_REQUIRED'&&editorialAuthorization.humanRequestId&&
           previous.humanRequestId!==editorialAuthorization.humanRequestId;
         if(approved||choice||(previous&&!newHumanReading&&!editorialAuthorization.mediaRecovery)||!row.collectionId||!row.assessmentId||!row.sessionId||
-          (!editorialAuthorization.speechRecovery&&!editorialAuthorization.mediaRecovery&&row.warnings[0]!=='PRONUNCIATION_REVIEW_REQUIRED')||row.renderJobId)
+          (!editorialAuthorization.speechRecovery&&!editorialAuthorization.mediaRecovery&&row.warnings[0]!=='PRONUNCIATION_REVIEW_REQUIRED')||
+          (row.renderJobId&&!editorialAuthorization.mediaRecovery))
           throw new ConflictException('SAVED_EDITORIAL_RECOVERY_INELIGIBLE');
         if(editorialAuthorization.mediaRecovery){
           const session=await this.studio.load(row.sessionId);
-          const assets=await this.requireNarration(session);
-          for(const asset of assets)await this.studio.verifyProductionAudio(session.id,asset);
+          if(row.renderJobId){
+            const failedJobId=row.renderJobId;
+            const audioHashes=await this.verifyMediaRecoverySnapshot(batch,row,session,failedJobId);
+            row.renderMediaRecovery={failedJobId,audioHashes,priorWarnings:[...row.warnings]};
+            row.warnings=row.warnings.filter(warning=>!warning.endsWith('RENDER_PRESET_UNSUPPORTED: UNCONFIRMED_STATIC_IMAGE'));
+            row.renderJobId=null;
+            row.checkpoint='PREPARED';
+          }else{
+            const assets=await this.requireNarration(session);
+            for(const asset of assets)await this.studio.verifyProductionAudio(session.id,asset);
+          }
           if(previous)row.priorEditorialRecovery=structuredClone(previous);
         }
         row.editorialRecovery={version:EVALUATION_VERSION,originalSourceIds:[...row.selectedSourceIds],
@@ -859,7 +872,7 @@ export class ProductPipelineService {
       }
       if(approved&&row.warnings[0]!=='REVIEW_BEFORE_RENDER')throw new BadRequestException('REVIEW_CANNOT_BYPASS_BLOCKER');
       if(choice)row.reviewedChoice=choice;
-      if(!approved&&row.sessionId)row.checkpoint='DRAFT';
+      if(!approved&&row.sessionId&&!row.renderMediaRecovery)row.checkpoint='DRAFT';
       row.status='QUALITY_FAILED';
       batch.resumeCandidateUrl=sourceUrl;
       batch.status='QUEUED';batch.completedAt=null;
@@ -1192,6 +1205,35 @@ export class ProductPipelineService {
     return assets;
   }
 
+  private async verifyMediaRecoverySnapshot(batch:AutonomousProductBatch,row:AutonomousVideoResult,
+    session:StudioSession,failedJobId:string) {
+    const [manifest,job]=await Promise.all([
+      this.studio.renders.load(session.id,failedJobId),this.studio.jobs.load(failedJobId),
+    ]);
+    const sourceId=canonicalPost(row.sourceUrl)?.id;
+    const selected=session.items.filter(item=>item.selected);
+    const props=(await this.studio.preview(session.id)).request.inputProps;
+    if(!sourceId||manifest.jobId!==failedJobId||manifest.sessionId!==session.id||
+      manifest.projectId!==session.project.id||manifest.status!=='FAILED'||job.status!=='FAILED'||
+      job.sessionId!==session.id||job.operation!=='operator:automation-render'||
+      job.operatorRequestId!==automaticRenderRequestId(batch.id,sourceId)||
+      manifest.mode!=='DRAFT'||!manifest.requireSparse||manifest.revision!==session.revision||
+      job.inputRevision!==session.revision||manifest.preset!==(batch.dispatch?.preset??'1080P60')||
+      manifest.frameRange[0]!==0||manifest.frameRange[1]!==manifest.totalFrames-1||
+      manifest.error!=='RENDER_FAILED: RENDER_PRESET_UNSUPPORTED: UNCONFIRMED_STATIC_IMAGE'||
+      manifest.timelineHash!==snapshotHash(session.project.timeline)||manifest.previewHash!==snapshotHash(props)||
+      JSON.stringify(selected.map(item=>canonicalPost(item.sourceUrl)?.id))!==JSON.stringify(row.selectedSourceIds)||
+      ['TOO_SHORT','TOO_LONG'].includes(seriousDraftDurationStatus(manifest.expectedDurationSeconds)))
+      throw new ConflictException('SAVED_RENDER_MEDIA_RECOVERY_CHECKPOINT_MISMATCH');
+    assertRenderable(session,props,true);
+    const audioHashes:Record<string,string>={};
+    for(const asset of await this.requireNarration(session)){
+      await this.studio.verifyProductionAudio(session.id,asset);
+      audioHashes[asset.id]=createHash('sha256').update(await fs.readFile(await this.studio.audioFile(session.id,asset.id))).digest('hex');
+    }
+    return audioHashes;
+  }
+
   private async applyDurationSelection(session: StudioSession, ids: string[]) {
     const sourceId = (item: StudioSession['items'][number]) => canonicalPost(item.sourceUrl)?.id;
     const items=session.items, order=new Map(ids.map((id,index)=>[id,index]));
@@ -1295,11 +1337,22 @@ export class ProductPipelineService {
     const id = result.sessionId, preset = batch.dispatch?.preset ?? '1080P60';
     const sourceId=canonicalPost(result.sourceUrl)?.id;
     if(!sourceId)throw Error('INVALID_SOURCE_PROJECTION');
-    const requestId=automaticRenderRequestId(batch.id,sourceId);
+    const recovery=result.renderMediaRecovery;
+    const requestId=recovery?'auto-media-render-'+snapshotHash([batch.id,sourceId,recovery.failedJobId]):
+      automaticRenderRequestId(batch.id,sourceId);
     let current = await this.studio.load(id);
     const existing = result.renderJobId
       ? await this.studio.jobs.load(result.renderJobId)
       : await this.studio.jobs.findRequest(id, 'operator:automation-render', requestId);
+    if(recovery){
+      if(existing&&(existing.sessionId!==id||existing.operatorRequestId!==requestId))
+        throw Error('SAVED_RENDER_MEDIA_RECOVERY_JOB_MISMATCH');
+      const hashes=await this.verifyMediaRecoverySnapshot(batch,result,current,recovery.failedJobId);
+      if(snapshotHash(hashes)!==snapshotHash(recovery.audioHashes))
+        throw Error('AUDIO_VALIDATION_FAILED: media recovery WAV bytes changed');
+      if(!existing)result.audioExecution=(await this.requireNarration(current)).map(asset=>
+        ({itemId:asset.itemId,assetId:asset.id,durationMs:asset.durationMs,outcome:'REUSED'}));
+    }
     if (!existing) {
       const commercialReplies=current.items.filter(item=>this.isCommercialReply(item));
       const commercialIds=new Set(commercialReplies.map(item=>canonicalPost(item.sourceUrl)?.id));
@@ -2050,7 +2103,7 @@ export class ProductPipelineService {
           }catch(error){
             row.editorialRecovery.outcome='FAILED';
             const message=(error as Error).message;
-            row.status=row.renderJobId||message.startsWith('LOCAL_MEDIA_REQUIRED')?'RENDER_FAILED':message.startsWith('SAVED_EDITORIAL_')?'QUALITY_FAILED':'TTS_FAILED';
+            row.status=row.renderJobId||row.renderMediaRecovery||message.startsWith('LOCAL_MEDIA_REQUIRED')?'RENDER_FAILED':message.startsWith('SAVED_EDITORIAL_')?'QUALITY_FAILED':'TTS_FAILED';
             row.warnings=[message];
           }
           delete job.resumeCandidateUrl;

@@ -5,6 +5,7 @@ import { mkdtemp, writeFile, rm } from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
 import { hash } from '../data-engine/rules';
+import { StudioJobs } from './progress';
 
 const session = (overrides: any = {}) => ({
   id: '00000000-0000-4000-8000-000000000001',
@@ -590,6 +591,65 @@ it('uses exactly one discovery variant while preserving the Unicode editorial to
   expect(autonomousProductRequest({topic:original},variant)).toMatchObject({
     topic:original,keywords:[variant],
   });
+});
+
+it('retains a terminal media failure and reconciles one retry by its saved request after restart',async()=>{
+  const temp=await mkdtemp(path.join(os.tmpdir(),'render-media-recovery-'));
+  const batchEnv=process.env.STUDIO_AUTOMATION_EDITORIAL_RESUME_BATCH;
+  const sessionEnv=process.env.STUDIO_AUTOMATION_DRAFT_MEDIA_SESSION;
+  const sessionId='04d26672-2943-4c0d-a878-b717297d148c';
+  const failedJob='be45ae50-59e4-4caa-9a79-3f7d8a5a6035';
+  const sourceUrl='https://www.threads.com/@example/post/RootV';
+  const row:any={sessionId,sourceUrl,status:'WAITING_HUMAN',checkpoint:'RENDER_SUBMITTED',
+    collectionId:'collection',assessmentId:'assessment',renderJobId:failedJob,selectedSourceIds:['RootV'],
+    warnings:['RENDER_FAILED: RENDER_PRESET_UNSUPPORTED: UNCONFIRMED_STATIC_IMAGE'],
+    editorialRecovery:{outcome:'REVIEW_REQUIRED',speechRecovery:true}};
+  const batch:any={id:'batch',results:[row],request:{maxRunMs:10000},dispatch:{preset:'1080P60'}};
+  const hashes={a:'original-wav'};
+  const current={id:sessionId,revision:4,items:[]};
+  const handoff=jest.fn(async()=>undefined);
+  const jobs=new StudioJobs(temp);
+  const mocks=()=>({load:async()=>current,renders:{load:async()=>({status:'FAILED'})},hasHeavyWorker:()=>false,
+    productionRenderHandoff:handoff, jobs:new StudioJobs(temp)});
+  const wire=(studio:ReturnType<typeof mocks>)=>{
+    const service=new ProductPipelineService(studio as any,null,null,null);
+    Object.assign(service,{getAuto:async()=>batch,saveAuto:async()=>undefined,scheduleAuto:()=>undefined,
+      checkAuto:async()=>undefined,verifyMediaRecoverySnapshot:async()=>hashes,
+      requireNarration:async()=>[{id:'a',itemId:'scene',durationMs:71000}]});
+    return service;
+  };
+  try{
+    process.env.STUDIO_AUTOMATION_EDITORIAL_RESUME_BATCH=batch.id;
+    process.env.STUDIO_AUTOMATION_DRAFT_MEDIA_SESSION=sessionId;
+    const first=wire(mocks());
+    expect(first.savedMediaRecoveryCandidate(batch,row)).toBe(true);
+    await first.resumeReviewed(batch.id,sourceUrl,false,undefined,{aiBatchLimit:0,reviewId:null,mediaRecovery:true});
+    expect(row).toMatchObject({checkpoint:'PREPARED',renderJobId:null,warnings:[],
+      renderMediaRecovery:{failedJobId:failedJob,audioHashes:hashes,
+        priorWarnings:['RENDER_FAILED: RENDER_PRESET_UNSUPPORTED: UNCONFIRMED_STATIC_IMAGE']},
+      priorEditorialRecovery:{speechRecovery:true}});
+    expect(first.savedMediaRecoveryCandidate(batch,row)).toBe(false);
+    const requestId='auto-media-render-'+hash([batch.id,'RootV',failedJob]);
+    // Simulate a crash after StudioJobs reserved the render but before the
+    // batch persisted renderJobId. The new executor must observe the job.
+    const submitted=await jobs.submit(sessionId,'operator:automation-render',{requestId,revision:4,preset:'1080P60'},
+      async()=>({error:'test interruption'}));
+    const originalWorker=wire({...mocks(),jobs});
+    expect((await originalWorker.waitStudioJob(submitted.jobId,Date.now()+10000)).status).toBe('FAILED');
+    const restarted=wire(mocks());
+    const submitAgain=jest.spyOn(restarted,'renderPreparedDraft');
+    await (restarted as any).continueAutomaticDraft(batch,row);
+    expect(row.renderJobId).toBe(submitted.jobId);
+    expect(row.renderMediaRecovery.failedJobId).toBe(failedJob);
+    expect(submitAgain).not.toHaveBeenCalled();
+    expect(handoff).not.toHaveBeenCalled();
+  }finally{
+    if(batchEnv===undefined)delete process.env.STUDIO_AUTOMATION_EDITORIAL_RESUME_BATCH;
+    else process.env.STUDIO_AUTOMATION_EDITORIAL_RESUME_BATCH=batchEnv;
+    if(sessionEnv===undefined)delete process.env.STUDIO_AUTOMATION_DRAFT_MEDIA_SESSION;
+    else process.env.STUDIO_AUTOMATION_DRAFT_MEDIA_SESSION=sessionEnv;
+    await rm(temp,{recursive:true,force:true});
+  }
 });
 
 it('requires source access for discovery while allowing scoped saved-draft validation',async()=>{

@@ -694,7 +694,11 @@ try {
             try {
                 $null=Call-Api start POST @{requestId=[guid]::NewGuid().ToString();revision=$revision}
             } catch {
-                if ($_.Exception.Response -and [int]$_.Exception.Response.StatusCode -eq 403) {
+                $httpStatus=if ($_.Exception.Response) { [int]$_.Exception.Response.StatusCode }
+                $mediaIneligible=$RecoverDraftMedia -and $httpStatus -eq 409 -and
+                    $_.ErrorDetails.Message -match '"message"\s*:\s*"SAVED_EDITORIAL_RECOVERY_INELIGIBLE"'
+                if ($mediaIneligible) { $final.stopReason='SAVED_EDITORIAL_RECOVERY_INELIGIBLE' }
+                if ($httpStatus -eq 403 -or $mediaIneligible) {
                     # A rejected mutation starts no work. Re-read the owned runtime before closing it.
                     try { $current=Call-Api status } catch { $current=$null }
                     if (Test-IdleOwnedStatus $current) {
@@ -886,7 +890,8 @@ try {
                         Where-Object { $_ -and $_.status -notin @('COMPLETED','WAITING_HUMAN') })
                     $batchIds=@($batches | ForEach-Object { $_.id })
                     $final.waitingForReview=@($final.reviews | Where-Object { $_.batchId -in $batchIds -and $_.status -eq 'OPEN' -and $_.type -ne 'VIDEO_REVIEW' })
-                    if ($ResumeEditorialBatch -and $final.videos.Count) { $final.result='SAVED_DRAFTS_VALIDATED' }
+                    if ($final.stopReason -eq 'SAVED_EDITORIAL_RECOVERY_INELIGIBLE') { $final.result='RECOVERY_INELIGIBLE' }
+                    elseif ($ResumeEditorialBatch -and $final.videos.Count) { $final.result='SAVED_DRAFTS_VALIDATED' }
                     elseif ($final.videos.Count -ge 3) { $final.result='PASS' }
                     elseif ($final.videos.Count) { $final.result='PARTIAL' }
                     elseif (!$final.error) { $final.result='NO_VALIDATED_VIDEO' }

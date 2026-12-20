@@ -3,7 +3,7 @@ import { promises as fs } from 'fs';
 import * as path from 'path';
 import { execFile } from 'child_process';
 import { fetchPublicImage } from '../studio/source-images';
-import { inspectImage } from '../studio/studio-media';
+import { inspectImageContainer } from '../studio/studio-media';
 import type { PublicPost } from './conversation-contracts';
 
 type Attachment = NonNullable<PublicPost['attachments']>[number];
@@ -59,7 +59,7 @@ export async function cacheConversationImages(
     }
     try {
       const bytes = await fetchPublicImage(row.url),
-        info = inspectImage(bytes),
+        info = inspectImageContainer(bytes),
         sha256 = createHash('sha256').update(bytes).digest('hex'),
         file = path.resolve(mediaRoot, `${sha256}.${info.extension}`),
         root = path.resolve(mediaRoot);
@@ -74,7 +74,7 @@ export async function cacheConversationImages(
       await new Promise<void>((resolve, reject) =>
         execFile(
           'ffmpeg',
-          ['-v', 'error', '-i', file, '-frames:v', '1', '-f', 'null', '-'],
+          ['-v', 'error', '-xerror', '-i', file, '-frames:v', '1', '-f', 'null', '-'],
           { windowsHide: true, timeout: 15000 },
           (error) =>
             error ? reject(Error('Image decode failed')) : resolve(),
@@ -121,7 +121,7 @@ export async function validateCachedConversationImage(asset: Attachment, mediaRo
   try {
     const file = await conversationMediaFile(asset.sha256, mediaRoot);
     const bytes = await fs.readFile(file);
-    const info = inspectImage(bytes);
+    const info = inspectImageContainer(bytes);
     return bytes.length === asset.bytes && info.mime === asset.mimeType &&
       info.width === asset.width && info.height === asset.height &&
       createHash('sha256').update(bytes).digest('hex') === asset.sha256;

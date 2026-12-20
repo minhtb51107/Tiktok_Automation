@@ -1,7 +1,8 @@
 import { BadRequestException } from '@nestjs/common';
+export const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 // Signature/dimension validation before any browser decoding; no SVG or executable uploads.
 export function inspectImage(b: Buffer, declaredMime?: string) {
-  if (!Buffer.isBuffer(b) || b.length < 24 || b.length > 10 * 1024 * 1024)
+  if (!Buffer.isBuffer(b) || b.length < 24 || b.length > MAX_IMAGE_BYTES)
     throw new BadRequestException(
       '[OVERSIZE_OR_EMPTY] Image must be 24 bytes–10 MB',
     );
@@ -83,4 +84,42 @@ export function inspectImage(b: Buffer, declaredMime?: string) {
       '[MIME_MISMATCH] MIME does not match actual image signature',
     );
   return { extension, width, height, mime };
+}
+
+/** Container evidence before decoding. A static-looking header alone is insufficient. */
+export function inspectImageContainer(bytes: Buffer) {
+  const info = inspectImage(bytes);
+  const invalid = () => { throw new BadRequestException('IMAGE_CONTAINER_INVALID'); };
+  let animated = false;
+  if (info.extension === 'webp') {
+    if (bytes.readUInt32LE(4) !== bytes.length - 8) invalid();
+    let offset = 12, payloads = 0;
+    while (offset < bytes.length) {
+      if (offset + 8 > bytes.length) invalid();
+      const type = bytes.toString('ascii', offset, offset + 4);
+      const size = bytes.readUInt32LE(offset + 4);
+      const next = offset + 8 + size + size % 2;
+      if (next > bytes.length || (type === 'VP8X' && size !== 10)) invalid();
+      if (type === 'ANIM' || type === 'ANMF' || (type === 'VP8X' && (bytes[offset + 8] & 2)))
+        animated = true;
+      if (type === 'VP8 ' || type === 'VP8L') payloads++;
+      offset = next;
+    }
+    if (!animated && payloads !== 1) invalid();
+  } else if (info.extension === 'png') {
+    let offset = 8, hasData = false, ended = false;
+    while (offset + 12 <= bytes.length) {
+      const size = bytes.readUInt32BE(offset);
+      const type = bytes.toString('ascii', offset + 4, offset + 8);
+      offset += size + 12;
+      if (offset > bytes.length) invalid();
+      if (['acTL', 'fcTL', 'fdAT'].includes(type)) animated = true;
+      if (type === 'IDAT') hasData = true;
+      if (type === 'IEND') { ended = size === 0; break; }
+    }
+    if (!hasData || !ended || offset !== bytes.length) invalid();
+  } else if (info.extension === 'jpg') {
+    if (bytes.readUInt16BE(bytes.length - 2) !== 0xffd9) invalid();
+  } else if (bytes[bytes.length - 1] !== 0x3b) invalid();
+  return { ...info, animated };
 }
