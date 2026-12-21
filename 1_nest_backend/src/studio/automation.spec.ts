@@ -937,7 +937,7 @@ it.each(['EMPTY','UNKNOWN'] as const)('bounds %s discovery independently of cand
     await tick(30000);
     await tick(45000);
     expect((await service.status()).blocker).toBe('DISCOVERY_RECOVERY_COOLDOWN');
-    expect((await service.status()).discoveryRetryAt).toBe(new Date(+date+60000).toISOString());
+    expect((await service.status()).discoveryRetryAt).toBe(new Date(+date+15*60000).toISOString());
   }else{
     await tick(30000);
     await tick(45000);
@@ -958,9 +958,9 @@ it.each(['EMPTY','UNKNOWN'] as const)('bounds %s discovery independently of cand
     expect(productionUsage(await db.day('2026-11-26',date.toISOString())).discoveryAttempts).toBe(4);
     expect((await service.status()).blocker).toBe('DISCOVERY_EXHAUSTED');
   }else{
-    await tick(61000);
+    await tick(15*60000+1000);
     expect(dispatch.mock.calls[3][1].discoveryKeyword).toBe(topic);
-    await tick(62000);
+    await tick(15*60000+2000);
     expect((await service.policy()).mode).toBe('ENABLED');
   }
 });
@@ -1323,4 +1323,21 @@ it('prefers another keyword when repeated collection does not produce editoriall
   const batches=reservations.map((slot,i)=>({id:slot.batchId,results:[],
     collected:{collectedRoots:3,collectedSourceIds:['a','b','c'].map(id=>id+i)}})) as any;
   expect(nextDiscovery(policy,reservations,reservations,batches,now,[],true)).toMatchObject({keyword:'kể chuyện'});
+});
+
+it('parks repeated ambiguous empty searches without treating them as access denials',()=>{
+  const now=new Date('2026-12-21T02:10:00+07:00');
+  const policy={...productionDefaults(),discoveryStrategy:'TOPIC_FIRST' as const,topics:['topic'],
+    keywordPool:[{topic:'topic',query:'chuyện vui',enabled:true}]};
+  const history=[8,4].map((minutes,i)=>({
+    id:String(i),dispatch:{topic:'topic',discoveryKeyword:'chuyện vui'},
+    discoveryOutcome:'FAILED',discoveryErrors:['CONVERSATION_NO_PUBLIC_CANDIDATES','DISCOVERY_UNKNOWN_AT_DISCOVERY'],
+    finishedAt:new Date(+now-minutes*60_000).toISOString(),
+  })) as unknown as ProductionDay['reservations'];
+  expect(keywordOutcome(history[1])).toBe('UNCONFIRMED_EMPTY');
+  expect(nextDiscovery(policy,history,history,[],now)).toEqual({
+    blocker:'DISCOVERY_RECOVERY_COOLDOWN',nextProbeAt:new Date(+now+26*60_000).toISOString(),
+  });
+  const alternate={...policy,keywordPool:[...policy.keywordPool,{topic:'topic',query:'kể chuyện',enabled:true}]};
+  expect(nextDiscovery(alternate,history,history,[],now)).toMatchObject({keyword:'kể chuyện'});
 });

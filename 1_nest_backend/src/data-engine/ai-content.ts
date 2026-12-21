@@ -576,6 +576,15 @@ export class AiContentEvaluator {
     const rows = await this.candidateCheckpoints(input, prepared);
     return rows.flatMap((row) => (row.cached?.row ? [row.cached.row] : []));
   }
+  async blockedCandidateInvocations(input: AiCollectionInput, eligibleReplyIds: ReadonlySet<string>, scope: AiBudgetScope) {
+    if(!this.provider.blockedInvocations)return new Set<string>();
+    const prepared=this.assessmentInput(input,eligibleReplyIds);
+    const pending=(await this.candidateCheckpoints(input,prepared)).filter(entry=>!entry.cached);
+    const blocked=this.provider.blockedInvocations(pending.map(entry=>({
+      ...scope, system:prepared.system,input:entry.requestInput,maxTokens:prepared.cfg.maxTokens,invocationKey:entry.checkpointId,
+    })));
+    return new Set(pending.filter(entry=>blocked.has(entry.checkpointId)).map(entry=>entry.candidate.sourceId));
+  }
   async rootTopic(
     sourceId: string,
     sourceText: string,

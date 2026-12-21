@@ -140,6 +140,10 @@ describe('Hugging Face bounded provider', () => {
       const request={system:'test',input:{},productionDayKey:'2026-12-14',invocationKey:'stable-candidate'};
       void first.completeJson(request);
       await submitted;
+      expect(restart.blockedInvocations([request,{...request,invocationKey:'other'}]))
+        .toEqual(new Set(['stable-candidate']));
+      expect(restart.budgetBlocker('2026-12-14')).toBe('AI_COST_TRACKING_UNAVAILABLE');
+      expect(restart.budgetBlocker('2026-12-15')).toBeNull();
       await expect(restart.completeJson({...request,invocationKey:'other'})).rejects.toThrow('AI_COST_TRACKING_UNAVAILABLE');
       await expect(restart.completeJson({...request,productionDayKey:'2026-12-15'})).rejects.toThrow('AI_INVOCATION_ALREADY_SUBMITTED');
       await restart.completeJson({...request,productionDayKey:'2026-12-15',invocationKey:'new-source'});

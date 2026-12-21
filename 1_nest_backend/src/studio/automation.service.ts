@@ -830,7 +830,7 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
         (batch) =>
           admitted.has(batch.dispatchRequestId) &&
           terminal(batch) &&
-          (batch.browserInfrastructure || batch.discoveryRunId) &&
+          (batch.browserInfrastructure || batch.discoveryRunId&&batch.collected?.collectedRoots>0) &&
           !batch.dispatch?.recovery,
       )
       .sort((a, b) => Date.parse(b.completedAt) - Date.parse(a.completedAt))[0];
@@ -927,6 +927,7 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
     const considered = new Set(batches.flatMap(batch => batch.results
       .filter(row => row.sessionId || row.renderJobId)
       .map(row => canonicalPost(row.sourceUrl)?.id)));
+    const pending: Array<{batch:AutonomousProductBatch;row:AutonomousProductBatch['results'][number];key:string}>=[];
     for (const batch of batches
       .slice()
       .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))) {
@@ -936,12 +937,21 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
         const key = canonicalPost(row.sourceUrl)?.id;
         if (!key || considered.has(key)) continue;
         considered.add(key);
-        const latestRecovery=day.reservations.slice().reverse().find(
-          slot=>slot.dispatch?.recovery?.collectionId===row.collectionId,
-        );
+        pending.push({batch,row,key});
+      }
+    }
+    const history=days.flatMap(record=>record.reservations);
+    pending.sort((a,b)=>Number(b.row.durationFeasible===true||b.row.collectionSupply?.feasible===true)-
+      Number(a.row.durationFeasible===true||a.row.collectionSupply?.feasible===true));
+    for(const {batch,row,key} of pending){
+        const recoveries=history.filter(slot=>slot.dispatch?.recovery?.collectionId===row.collectionId)
+          .sort((a,b)=>Date.parse(b.createdAt)-Date.parse(a.createdAt));
+        const latestRecovery=recoveries[0];
+        const availabilityFailure=row.warnings.some(isAiAvailabilityFailure);
         if (
           !row.collectionId ||
-          (latestRecovery && !(latestRecovery.batchId===batch.id && row.warnings.some(isAiAvailabilityFailure))) ||
+          (latestRecovery && !(latestRecovery.batchId===batch.id && (availabilityFailure||
+            recoveries.length<2&&(row.failureCode==='AI_PROVIDER_FAILED'||row.warnings.includes('AI_COST_TRACKING_UNAVAILABLE'))))) ||
           day.reservations.some(
             (slot) =>
               slot.candidateKey === key && slot.error === 'EXCEPTION_REVIEW_CAPACITY',
@@ -957,7 +967,6 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
           slot.batchId===batch.id && slot.candidateKey===key && !slot.dispatch))) continue;
         if (recovery && (recovery.cacheOnly || aiLimit > 0 && (recovery.continuation || attempts > 0)))
           return { recovery, topic: batch.request.topic, keyword: batch.dispatch?.discoveryKeyword, feedUrl: batch.dispatch?.feedUrl, contentFirst: batch.dispatch?.contentFirst };
-      }
     }
     return null;
   }
@@ -1084,10 +1093,6 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
         await this.launchRevision(day.dayKey, pendingEdit.id);
         return;
       }
-      if (aiAvailability) {
-        this.blocker = aiAvailability.code;
-        return;
-      }
       if (day.reservations.some((x) => x.dispatch && active(x))) return;
       const failures = day.reservations
         .filter(
@@ -1121,7 +1126,8 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
       const slots = await this.capacity(policy, usage.newVideos);
       const capacity = Math.min(3, slots.remainingDailyVideos??Infinity, slots.videoSlots);
       const attempts = Math.min(10, (policy.dailyAttemptLimit??Infinity) - usage.attempts);
-      const aiLimit = policy.dailyAiRequestLimit - usage.aiRequests;
+      const providerBlocker=this.pipeline.aiBudgetBlocker?.(window.dayKey)??aiAvailability?.code;
+      const aiLimit = providerBlocker ? 0 : policy.dailyAiRequestLimit - usage.aiRequests;
       if (slots.remainingDailyVideos===0) {
         this.blocker = 'VIDEO_TARGET_REACHED';
         return;
@@ -1139,7 +1145,7 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
         attempts,
       );
       if ((aiLimit <= 0 || attempts <= 0) && !saved) {
-        this.blocker = attempts <= 0 ? 'CANDIDATE_BUDGET_EXHAUSTED' : 'AI_BUDGET_EXHAUSTED';
+        this.blocker = providerBlocker ?? (attempts <= 0 ? 'CANDIDATE_BUDGET_EXHAUSTED' : 'AI_BUDGET_EXHAUSTED');
         return;
       }
       const discovery=saved?null:nextDiscovery(policy,day.reservations,

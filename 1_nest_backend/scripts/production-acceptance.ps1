@@ -184,6 +184,7 @@ if ($BatchPilot) {
         schedule=@{enabled=$UseSchedule.IsPresent;start=$ScheduleStart;end=$ScheduleEnd}
         renderPreset='1080P60'; approvalPolicy='EXCEPTION_ONLY'; dailyRerenderLimit=0
     }
+    if ($PSBoundParameters.ContainsKey('DiscoveryBudget')) { $pilotPolicy.dailyDiscoveryLimit=$DiscoveryBudget }
     if (!$pilotPolicy.topics.Count -or $ScheduleStart -eq $ScheduleEnd) { throw 'Invalid pilot topic or schedule.' }
 }
 $root = (Resolve-Path -LiteralPath $DataRoot).Path
@@ -388,7 +389,7 @@ function Get-ValidatedVideo($Outcome,[string]$ExpectedSession=$SessionId,[string
     @{ path=$video; renderJobId=$job; sha256=$sha; artifact=$row.artifact; manifest=(Join-Path $folder 'manifest.json') }
 }
 
-function Get-PilotArtifacts($Batches,$Inventory) {
+function Get-PilotArtifacts($Batches,$Inventory,[switch]$Recovered) {
     $discovered = @($Batches | Where-Object { $_.discoveryRunId -and $_.collected.execution -eq 'LIVE' } | ForEach-Object { $_.collected.discoveredSourceIds })
     $roots=[Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     $hashes=[Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
@@ -397,7 +398,9 @@ function Get-PilotArtifacts($Batches,$Inventory) {
             $source=$row.selectedSourceIds[0]
             if ($ResumeEditorialBatch) {
                 if ($batch.id -ne $ResumeEditorialBatch -or $row.editorialRecovery.outcome -ne 'RENDER_CHECKED') { continue }
-            } elseif ($source -ceq $SourceId -or $discovered -cnotcontains $source) { continue }
+            } elseif ($Recovered) {
+                if (!$batch.dispatch.recovery -or $batch.dispatch.recovery.sourceUrl -cne $row.sourceUrl) { continue }
+            } elseif ($batch.dispatch.recovery -or $source -ceq $SourceId -or $discovered -cnotcontains $source) { continue }
             try {
                 $video=Get-ValidatedVideo @{row=$row} $row.sessionId $source $Inventory
                 if ($video -and !$roots.Contains($source) -and $hashes.Add($video.sha256)) {
@@ -730,7 +733,8 @@ try {
                     break
                 }
                 if (!$Daily -and $current.blocker -in @('VIDEO_TARGET_REACHED','CANDIDATE_BUDGET_EXHAUSTED','AI_BUDGET_EXHAUSTED',
-                    'DISCOVERY_EXHAUSTED','INVENTORY_FULL')) { $final.stopReason=$current.blocker; break }
+                    'DISCOVERY_EXHAUSTED','INVENTORY_FULL','AI_COST_TRACKING_UNAVAILABLE','AI_REQUEST_BUDGET_EXCEEDED',
+                    'AI_TOKEN_BUDGET_EXCEEDED','AI_COST_BUDGET_EXCEEDED')) { $final.stopReason=$current.blocker; break }
             }
             if (!$Daily -and (Get-Date) -ge $deadline) { $final.stopReason='PILOT_TIME_LIMIT'; break }
             Start-Sleep -Seconds 2
@@ -880,6 +884,7 @@ try {
                     } else { $batches=@() }
                     $final.batches=$batches
                     $final.videos=@(Get-PilotArtifacts $batches $final.inventory)
+                    if (!$ResumeEditorialBatch) { $final.recoveredVideos=@(Get-PilotArtifacts $batches $final.inventory -Recovered) }
                     $final.inference=$final.applicationReport.inference
                     if ($ResumeEditorialBatch -and $null -ne $final.aiUsageBefore.requests -and $null -ne $final.inference.requests) {
                         $final.newAiRequests=$final.inference.requests-$final.aiUsageBefore.requests
@@ -898,7 +903,7 @@ try {
                     if ($final.stopReason -eq 'SAVED_EDITORIAL_RECOVERY_INELIGIBLE') { $final.result='RECOVERY_INELIGIBLE' }
                     elseif ($ResumeEditorialBatch -and $final.videos.Count) { $final.result='SAVED_DRAFTS_VALIDATED' }
                     elseif ($final.videos.Count -ge 3) { $final.result='PASS' }
-                    elseif ($final.videos.Count) { $final.result='PARTIAL' }
+                    elseif ($final.videos.Count -or $final.recoveredVideos.Count) { $final.result='PARTIAL' }
                     elseif (!$final.error) { $final.result='NO_VALIDATED_VIDEO' }
                 } elseif (!$BatchPilot) { $final.savedOutcome=Read-Outcome }
                 Write-Json (Join-Path $run 'report.json') $final
@@ -909,6 +914,7 @@ try {
                 Write-Host "Report: $(Join-Path $run 'report.json')"
                 if ($final.video) { Write-Host "MP4: $($final.video.path)" }
                 foreach($video in @($final.videos | Where-Object { $_ })) { Write-Host "MP4: $($video.path)" }
+                foreach($video in @($final.recoveredVideos | Where-Object { $_ })) { Write-Host "Recovered MP4: $($video.path)" }
             }
         } finally { $lock.Dispose(); $machineLock.Dispose() }
     }

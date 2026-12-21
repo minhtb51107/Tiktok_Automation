@@ -16,6 +16,8 @@ export function keywordOutcome(row: ProductionReservation) {
   if(row.infrastructureFailure || codes.some(code=>/RESOURCE|TIMEOUT|NETWORK|BROWSER/.test(code)))return 'TEMPORARY_INFRASTRUCTURE';
   if(codes.some(code=>/NO_NEW_CANDIDATES/.test(code)))return 'DUPLICATE_SATURATION';
   if(codes.some(code=>/PARSER_FAILURE|EXACT_ROOT_BODY_UNVERIFIED|MALFORMED_RESPONSE/.test(code)))return 'PARSER_FAILURE';
+  if(codes.includes('CONVERSATION_NO_PUBLIC_CANDIDATES')&&codes.includes('DISCOVERY_UNKNOWN_AT_DISCOVERY'))
+    return 'UNCONFIRMED_EMPTY';
   if(row.discoveryOutcome==='EMPTY')return 'EMPTY';
   return row.discoveryOutcome ?? 'UNKNOWN';
 }
@@ -100,10 +102,11 @@ export function nextDiscovery(policy: AutomationPolicy, today: ProductionReserva
     const recent=attempts[attempts.length-1];
     const outcome=recent?keywordOutcome(recent):'RESULTS';
     if(contentFirst&&outcome==='ACCESS_RESTRICTED'&&!rateLimited(recent))continue;
+    const empty=(value:string)=>['EMPTY','DUPLICATE_SATURATION','UNCONFIRMED_EMPTY'].includes(value);
     let failures=0;
-    for(let i=attempts.length-1;i>=0&&keywordOutcome(attempts[i])===outcome;i--)failures++;
+    for(let i=attempts.length-1;i>=0&&(empty(outcome)?empty(keywordOutcome(attempts[i])):keywordOutcome(attempts[i])===outcome);i--)failures++;
     const delay=outcome==='RESULTS'?0:
-      ['EMPTY','DUPLICATE_SATURATION'].includes(outcome)?minutes(15):
+      empty(outcome)?minutes(Math.min(90,15*2**Math.min(3,Math.max(0,failures-1)))):
       minutes(Math.min(30,2**Math.min(5,Math.max(0,failures-1))));
     const due=Math.max(pacing,recent?Date.parse(recent.finishedAt)+delay:0);
     earliest=Math.min(earliest,due);
@@ -117,7 +120,7 @@ export function nextDiscovery(policy: AutomationPolicy, today: ProductionReserva
     const score=metric?(metric.finishedVideos*12+metric.editorialAccepted*4+metric.durationFeasible*2+
       Math.min(metric.uniqueVerifiedCollections,metric.durationFeasible*2)+Math.min(metric.uniqueRoots,10)*0.1)/(n+2):0;
     choices.push({topic:row.topic,keyword:row.query,n,score,lastAt:recent?.finishedAt??'',
-      saturated:lowConversion||['EMPTY','DUPLICATE_SATURATION'].includes(outcome)});
+      saturated:lowConversion||empty(outcome)});
   }
   // Every fourth fresh opportunity explores the least tried eligible query.
   const explore=past.length%4===0;

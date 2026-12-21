@@ -41,6 +41,8 @@ export interface ContentAiProvider {
   completeJson(request: AiJsonRequest): Promise<AiCompletion>;
   availability?(now?: Date): AiProviderAvailability | null;
   recoveryStatus?(now?: Date): AiProviderAvailability | null;
+  blockedInvocations?(requests: AiJsonRequest[]): ReadonlySet<string>;
+  budgetBlocker?(dayKey: string): string | null;
   recordValidationOutcome?(
     ledgerId: string,
     outcome: 'VALIDATED' | 'VALIDATION_FAILED',
@@ -335,6 +337,24 @@ function providerDeclined(events:AiInferenceLedgerEvent[]) {
     events.some(event=>event.status==='PROVIDER_FAILED'&&
       ([400,401,402,403,404,429].includes(event.httpStatus??0)||event.failureCategory==='AI_RATE_LIMITED'));
 }
+
+function requestIdentity(request: AiJsonRequest, cfg: ReturnType<typeof huggingFaceConfig>) {
+  const max = Math.min(request.maxTokens ?? cfg.maxTokens, cfg.maxTokens);
+  const inputHash = createHash('sha256').update(JSON.stringify({
+    system: request.system, input: request.input, maxTokens: max, temperature: request.temperature ?? 0.1,
+  })).digest('hex');
+  const invocationKey = request.invocationKey && createHash('sha256').update(JSON.stringify([
+    request.invocationKey,inputHash,cfg.model,cfg.provider,cfg.reasoningMode,
+  ])).digest('hex');
+  return { max, inputHash, invocationKey };
+}
+
+function matchesInvocation(pending: AiInferenceLedgerEvent, request: AiJsonRequest,
+  identity: ReturnType<typeof requestIdentity>, cfg: ReturnType<typeof huggingFaceConfig>) {
+  return (identity.invocationKey && pending.invocationKey===identity.invocationKey) ||
+    (request.priorLedgerIds?.includes(pending.ledgerId) && !pending.invocationKey &&
+      pending.inputHash===identity.inputHash && pending.model===cfg.model && pending.provider===cfg.provider);
+}
 export const isAiAvailabilityFailure = (code: string) =>
   /^AI_(?:RATE_LIMITED|PROVIDER_(?:COOLDOWN|QUOTA_EXHAUSTED|PROBING|RETRY_LIMIT))$/.test(code);
 
@@ -527,25 +547,33 @@ export class HuggingFaceContentProvider implements ContentAiProvider {
         : {}),
     });
   }
+  blockedInvocations(requests: AiJsonRequest[]) {
+    const cfg=huggingFaceConfig(this.env);
+    const unresolved=[...this.requestsById().values()].flatMap(events=>{
+      const pending=events.find(event=>event.status==='PENDING');
+      return pending&&!providerDeclined(events)?[pending]:[];
+    });
+    return new Set(requests.flatMap(request=>{
+      if(!request.invocationKey)return [];
+      const identity=requestIdentity(request,cfg);
+      return unresolved.some(pending=>matchesInvocation(pending,request,identity,cfg))?[request.invocationKey]:[];
+    }));
+  }
+  budgetBlocker(dayKey: string) {
+    const usage=this.dailyUsage(this.requestsById(),dayKey,this.schedule());
+    const cfg=huggingFaceConfig(this.env);
+    if(usage.requests>=cfg.requestBudget)return 'AI_REQUEST_BUDGET_EXCEEDED';
+    if(!usage.costTrackingAvailable)return 'AI_COST_TRACKING_UNAVAILABLE';
+    if(usage.reportedCostUsd>=cfg.costBudgetUsd)return 'AI_COST_BUDGET_EXCEEDED';
+    if(usage.reservedOutputTokens>=cfg.tokenBudget)return 'AI_TOKEN_BUDGET_EXCEEDED';
+    return null;
+  }
   async completeJson(request: AiJsonRequest): Promise<AiCompletion> {
     const cfg = huggingFaceConfig(this.env),
       key = this.env.HUGGINGFACE_API_KEY?.trim();
     if (!key) throw Error('AI_BLOCKED_AUTH');
-    const max = Math.min(request.maxTokens ?? cfg.maxTokens, cfg.maxTokens);
-    const ledgerId = randomUUID(),
-      inputHash = createHash('sha256')
-        .update(
-          JSON.stringify({
-            system: request.system,
-            input: request.input,
-            maxTokens: max,
-            temperature: request.temperature ?? 0.1,
-          }),
-        )
-        .digest('hex');
-    const invocationKey=request.invocationKey&&createHash('sha256').update(JSON.stringify([
-      request.invocationKey,inputHash,cfg.model,cfg.provider,cfg.reasoningMode,
-    ])).digest('hex');
+    const identity=requestIdentity(request,cfg),{max,inputHash,invocationKey}=identity;
+    const ledgerId=randomUUID();
     const day=await serializeAdmission(this.ledger.file,async()=>{
       const schedule=this.schedule(), now=new Date();
       const productionDayKey=request.productionDayKey??productionWindow(now,schedule).dayKey;
@@ -556,10 +584,8 @@ export class HuggingFaceContentProvider implements ContentAiProvider {
       for(const events of rows.values()){
         const pending=events.find(event=>event.status==='PENDING');
         if(!pending)continue;
-        const matches=invocationKey&&pending.invocationKey===invocationKey ||
-          request.priorLedgerIds?.includes(pending.ledgerId)&&!pending.invocationKey&&
-          pending.inputHash===inputHash&&pending.model===cfg.model&&pending.provider===cfg.provider;
-        if(matches&&!providerDeclined(events))throw Error('AI_INVOCATION_ALREADY_SUBMITTED');
+        if(matchesInvocation(pending,request,identity,cfg)&&!providerDeclined(events))
+          throw Error('AI_INVOCATION_ALREADY_SUBMITTED');
       }
       const usage=this.dailyUsage(rows,productionDayKey,schedule);
       if(usage.requests>=cfg.requestBudget)throw Error('AI_REQUEST_BUDGET_EXCEEDED');

@@ -652,6 +652,9 @@ export class ProductPipelineService {
   aiAvailability(now = new Date()) {
     return this.ai?.provider?.availability?.(now) ?? null;
   }
+  aiBudgetBlocker(dayKey:string) {
+    return this.ai?.provider?.budgetBlocker?.(dayKey)??null;
+  }
 
   constructor(
     readonly studio: StudioService,
@@ -789,6 +792,8 @@ export class ProductPipelineService {
       const job = await this.getAuto(id);
       if (job.dispatch&&!scheduled)throw new ConflictException('USE_AUTOMATION_SCHEDULER');
       if (this.autoRunning.has(id) || job.status === 'COMPLETED') return job;
+      // Reconciliation may have taken its snapshot before a durable terminal write.
+      if(scheduled&&!['QUEUED','RUNNING'].includes(job.status))return job;
       if (scheduled&&(job.restartAttempts??0)>=1)throw new ConflictException('AUTOMATION_ATTEMPT_LIMIT');
       if (scheduled)job.restartAttempts=(job.restartAttempts??0)+1;
       const editorialResume=process.env.STUDIO_AUTOMATION_EDITORIAL_RESUME_BATCH===id&&
@@ -1729,9 +1734,13 @@ export class ProductPipelineService {
         for(const row of checkpoints)if(!byId.has(row.sourceId))byId.set(row.sourceId,row);
       }
       const verdict=assessedReplyDecision;
-      const viablePlans=plans.filter(plan=>plan.ids.every(id=>!byId.has(id)||verdict(byId.get(id))==='ACCEPT'));
+      const blocked=await evaluator.blockedCandidateInvocations?.(input,eligibleIds,budgetScope)??new Set<string>();
+      const plausiblePlans=plans.filter(plan=>plan.ids.every(id=>!byId.has(id)||verdict(byId.get(id))==='ACCEPT'));
+      const viablePlans=plausiblePlans.filter(plan=>plan.ids.every(id=>byId.has(id)||!blocked.has(id)));
+      if(plausiblePlans.length&&!viablePlans.length)throw Error('AI_INVOCATION_ALREADY_SUBMITTED');
+      const cachedHasPlan=viablePlans.some(plan=>plan.ids.every(id=>byId.has(id)));
       const shortlist=new Set<string>();
-      for(const plan of oldHasPlan?[]:viablePlans.slice(0,3)){
+      for(const plan of cachedHasPlan?[]:viablePlans.slice(0,3)){
         const union=new Set([...shortlist,...plan.ids.filter(id=>!byId.has(id))]);
         if(union.size>MAX_DURATION_SELECTED_REPLIES)continue;
         for(const id of union)shortlist.add(id);
@@ -1815,17 +1824,23 @@ export class ProductPipelineService {
     const sourceId=canonicalPost(result.sourceUrl)?.id;
     if(this.automaticDiscoveryProvider()==='TINYSEARCH'&&(!sourceId||!tinySearchCollectionAuthorized(sourceId)))return null;
     const budgetBlocked=['AI_BUDGET_EXHAUSTED','AI_FAILED'].includes(result.status) &&
-      result.warnings.some(code=>code==='DAILY_AI_LIMIT_REACHED'||/^AI_(REQUEST|TOKEN|COST)_BUDGET_EXCEEDED$/.test(code));
-    const cacheOnly=!!result.assessmentId&&!result.editorial&&
+      result.warnings.some(code=>code==='DAILY_AI_LIMIT_REACHED'||code==='AI_COST_TRACKING_UNAVAILABLE'||
+        /^AI_(REQUEST|TOKEN|COST)_BUDGET_EXCEEDED$/.test(code));
+    const legacyCacheOnly=!!result.assessmentId&&!result.editorial&&
       (result.status==='NOT_ENOUGH_CONTENT'||result.status==='WAITING_HUMAN'&&result.warnings.includes('ROOT_TOPIC_REVIEW_REQUIRED'));
+    let cacheOnly=legacyCacheOnly;
     const continuation = Boolean(batch.dispatch && sourceId &&
       (batch.collected?.attemptedRootIds?.includes(sourceId) || batch.dispatch.recovery?.continuation));
     const parked = result.status === 'PENDING_EDITORIAL' ||
       (result.status === 'AI_FAILED' && result.warnings.some(isAiAvailabilityFailure));
-    if ((!budgetBlocked && !cacheOnly && !(continuation && parked)) ||
+    const exactRetry=continuation&&result.status==='AI_FAILED'&&result.failureCode==='AI_PROVIDER_FAILED'&&
+      !!result.aiLedgerIds?.length&&!!(batch.dispatch?.contentFirst||batch.dispatch?.feedUrl);
+    if ((!budgetBlocked && !cacheOnly && !(continuation && (parked||exactRetry))) ||
         (continuation && (batch.discoveryProvider ?? 'THREADS_PUBLIC_BROWSER') !== this.automaticDiscoveryProvider()))
       return null;
     const record = await this.conversations.engine.collection(result.collectionId);
+    if(result.status==='PENDING_EDITORIAL'&&(batch.dispatch?.contentFirst||batch.dispatch?.feedUrl)&&
+      record.collection.acquisition?.supply?.feasible===false)return null;
     const root = record.collection.root;
     const identity = canonicalPost(root.url);
     const observedAt = Date.parse(root.provenance.observedAt);
@@ -1833,7 +1848,22 @@ export class ProductPipelineService {
         root.provenance.synthetic || !root.originalText.trim() ||
         !Number.isFinite(observedAt) || observedAt > now || now-observedAt > 24*60*60_000)
       return null;
-    if(cacheOnly){
+    if(exactRetry&&!parked){
+      const cascade=cascadeConversation(record.collection,new Date(now).toISOString(),[],{durationPoolLimit:MAX_DURATION_CANDIDATES});
+      const input={collectionId:result.collectionId,collection:record.collection,style:'SERIOUS' as const,heuristic:record.evaluation};
+      const ids=new Set(cascade.pool.map(reply=>reply.id));
+      const [blocked,cached]=await Promise.all([
+        this.ai.evaluator.blockedCandidateInvocations(input,ids,{priorLedgerIds:result.aiLedgerIds}),
+        this.ai.evaluator.cachedCandidateAssessments(input,ids),
+      ]);
+      const validated=new Map(cached.map(candidate=>[candidate.sourceId,assessedReplyDecision(candidate)]));
+      if(!blocked.size||!durationPlans(cascade.root,cascade.pool.filter(reply=>
+        validated.has(reply.id)?validated.get(reply.id)==='ACCEPT':!blocked.has(reply.id)),batch.request.speed,true).length)
+        return null;
+      cacheOnly=durationPlans(cascade.root,cascade.pool.filter(reply=>validated.get(reply.id)==='ACCEPT'),
+        batch.request.speed,true).length>0;
+    }
+    if(legacyCacheOnly){
       const cascade=cascadeConversation(record.collection,new Date(now).toISOString(),(batch.dispatch?.feedUrl||batch.dispatch?.contentFirst)?[]:[batch.request.topic]);
       const input={collectionId:result.collectionId,collection:record.collection,style:'SERIOUS' as const,heuristic:record.evaluation};
       const exact=await this.ai.evaluator.cachedAssessment(input,new Set(cascade.legacyIds));
@@ -1843,7 +1873,7 @@ export class ProductPipelineService {
         !durationPlans(cascade.root,cascade.pool.filter(reply=>exact.candidates.some(row=>row.sourceId===reply.id&&assessedReplyDecision(row)==='ACCEPT')),batch.request.speed,true).length)return null;
     }
     return {batchId:batch.id,collectionId:result.collectionId,sourceUrl:identity.url,
-      ...(cacheOnly?{cacheOnly:true}:{}), ...(continuation&&!cacheOnly?{continuation:true}:{})};
+      ...(cacheOnly?{cacheOnly:true}:{}), ...(continuation&&!legacyCacheOnly?{continuation:true}:{})};
   }
 
   private async exactTtsSession(batch: AutonomousProductBatch, row: AutonomousVideoResult) {
@@ -2152,6 +2182,7 @@ export class ProductPipelineService {
               if(!collectionId)throw Error('AUTONOMOUS_COLLECTION_IMPORT_FAILED');
               job.results.push({sourceUrl:collection.root.url,collectionId,assessmentId:null,sessionId:null,
                 renderJobId:null,status:'PENDING_EDITORIAL',checkpoint:'COLLECTED',selectedSourceIds:[],
+                collectionSupply:collection.acquisition?.supply,
                 estimatedSeconds:null,measuredSeconds:null,timelineSeconds:null,warnings:[]});
               await this.saveAuto(job);
             },
@@ -2218,7 +2249,9 @@ export class ProductPipelineService {
         }
         const known = new Set((await this.listAuto()).filter(row => row.id !== id)
           .flatMap(row => row.results.map(result => canonicalPost(result.sourceUrl)?.id).filter(Boolean)));
-        for (const [index,collection] of collections.entries()) {
+        const readyFirst=collections.map((collection,index)=>({collection,index})).sort((a,b)=>
+          Number(b.collection.acquisition?.supply?.feasible===true)-Number(a.collection.acquisition?.supply?.feasible===true));
+        for (const {index,collection} of readyFirst) {
           await this.checkAuto(job);
           if(this.automaticDiscoveryProvider()==='TINYSEARCH'&&!tinySearchCollectionAuthorized(collection.root.id))
             throw Error('TINYSEARCH_ACCESS_BLOCKED_COLLECTION_APPROVAL');

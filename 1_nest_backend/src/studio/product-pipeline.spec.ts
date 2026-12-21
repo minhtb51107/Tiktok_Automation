@@ -755,6 +755,16 @@ it('limits saved editorial TTS recovery to the expressly scoped session and orig
   }
 });
 
+it('leaves a persisted resource-stopped batch terminal when reconciliation has an older snapshot',async()=>{
+  const service=new ProductPipelineService({} as any,null,null,null);
+  const batch={id:'fixture',dispatch:{},status:'BLOCKED',restartAttempts:0};
+  const save=jest.fn();
+  Object.assign(service,{getAuto:async()=>batch,saveAuto:save});
+  await expect(service.resumeAuto(batch.id,true)).resolves.toBe(batch);
+  expect(save).not.toHaveBeenCalled();
+  expect(batch.restartAttempts).toBe(0);
+});
+
 it.each(['CONVERSATION_RESOURCE_GUARD_STOP_PHYSICAL','AI_RATE_LIMITED'])(
   'preserves all seven verified captures before stopping for %s',async code=>{
     const collections=Array.from({length:7},(_,i)=>({
