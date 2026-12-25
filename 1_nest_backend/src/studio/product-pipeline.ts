@@ -1507,6 +1507,7 @@ export class ProductPipelineService {
           if(!await prepare())return;
         }
       }
+      await this.studio.releaseProductionVoice();
       if(outside()){
         result.status='NOT_ENOUGH_CONTENT';
         result.failureCode=result.timelineSeconds>90?'CONTENT_DURATION_TOO_LONG':'CONTENT_NOT_ENOUGH';

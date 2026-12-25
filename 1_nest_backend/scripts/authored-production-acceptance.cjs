@@ -17,18 +17,95 @@ const stories = [
     'Nhà tôi thường mang nhiều bình nước giống nhau khi đi dã ngoại. Tôi cắt băng dính màu thành các hình khác nhau rồi dán ở đáy bình. Cách này tiện hơn chỉ đổi màu vì người thân của tôi khó phân biệt một vài màu khi trời tối. Với đồ dễ gửi nhầm như ô hoặc áo mưa, tôi thích gắn dấu ở hai chỗ: một chỗ nhìn thấy khi đồ đang gấp và một chỗ chỉ thấy khi mở ra. Nếu có người cầm nhầm, họ dễ phát hiện trước khi đi quá xa. Tôi cũng chụp một ảnh đồ trước chuyến đi để mô tả cho quầy giữ đồ khi cần. Việc này đã giúp tôi tìm lại một túi vải ở nhà văn hóa. Trên ảnh thấy rõ một đường chỉ may lệch ở quai, đủ để nhận diện mà không phải ghi số điện thoại lên túi.'],
 ];
 
+// Fixed, project-owned inputs for measuring the production stages independently
+// of provider availability. This mode never starts AUTO or writes its inventory.
+async function benchmarkDrafts(app, conversation, collections, renderPreset, root) {
+  const { StudioService } = require('../dist/studio/studio.service');
+  const { ProductPipelineService, autonomousProductRequest, seriousDraftDurationStatus } = require('../dist/studio/product-pipeline');
+  const { validateDraftArtifact } = require('../dist/studio/production-artifact');
+  const { draftSpeechEligibility } = require('../dist/studio/draft-pronunciation');
+  const studio = app.get(StudioService), pipeline = app.get(ProductPipelineService);
+  const { voice, speed } = autonomousProductRequest({topic:'Authored benchmark'});
+  const report = {scope:'AUTHORED_PRODUCTION_ONLY', renderPreset, status:'INCOMPLETE', drafts:[]};
+  const save = () => fs.writeFile(path.join(root,'benchmark-report.json'), JSON.stringify(report,null,2));
+  for (const collection of collections) {
+    const draft = {source:collection.root.id,startedAt:new Date().toISOString(),audio:[]};
+    report.drafts.push(draft);
+    try {
+      await studio.withProductionWorker(async () => {
+        const run = await conversation.engine.importCollection(collection, randomUUID());
+        const review = await conversation.engine.review(run.results[0].collectionId);
+        let s = await studio.createConversationDraft(collection, {...review,
+          selectedReplyIds:collection.replies.map(reply=>reply.id),selectedObservedUrls:[],
+          decision:'NEEDS_REVIEW',reason:'AUTHORED_ACCEPTANCE_FIXTURE'},randomUUID(),true);
+        draft.sessionId=s.id;
+        s=await studio.applyAutomaticSeriousAssets(s.id,s.revision,'DEFER');
+        s=await studio.normalizeAutomaticDraft(s.id,s.revision);
+        for (const item of s.items.filter(row=>row.selected).sort((a,b)=>a.order-b.order)) {
+          if (!draftSpeechEligibility(item.spokenText,item.pronunciationOverrides).eligible)
+            throw Error('PRONUNCIATION_REVIEW_REQUIRED');
+          s=await studio.voiceAction(s.id,item.id,{revision:s.revision,action:'GENERATE',voice,speed,draft:true},undefined,Date.now()+300000);
+          const job=s.voiceJobs.at(-1);
+          if (job.status!=='GENERATED') throw Error(job.error||'VOICE_FAILED');
+          const asset=s.voiceAssets.find(a=>a.id===job.assetId);
+          if (!asset?.synthesisPerformed || !asset.synthesisMetrics?.synthesizedChunks)
+            throw Error('FRESH_SYNTHESIS_REQUIRED');
+          draft.audio.push({assetId:asset.id,durationMs:asset.durationMs,elapsedMs:job.elapsedMs,generated:asset.synthesisPerformed});
+          await save();
+        }
+        await studio.releaseProductionVoice();
+        await studio.preparePreview(s.id,s.revision,true);
+        s=await studio.load(s.id);
+        const timeline=s.project.timeline;
+        if (!seriousDraftDurationStatus(timeline.totalFrames/timeline.fps).startsWith('PASS'))
+          throw Error('MEASURED_DURATION_OUT_OF_RANGE');
+        const measured=await studio.applyAutomaticSeriousAssets(s.id,s.revision,'MEASURED');
+        if (measured.revision!==s.revision) {
+          await studio.preparePreview(s.id,measured.revision,true);
+          s=await studio.load(s.id);
+        }
+        await studio.productionRenderHandoff();
+        const job=await pipeline.renderPreparedDraft(s,renderPreset,'bench-'+randomUUID());
+        draft.jobId=job.jobId;
+        await save();
+        const finished=await pipeline.waitStudioJob(job.jobId,Date.now()+1200000);
+        if(finished.status!=='SUCCEEDED') throw Error(finished.error||'RENDER_FAILED');
+        draft.artifact=await validateDraftArtifact(studio,s.id,job.jobId,renderPreset,job.inputRevision);
+        if (renderPreset==='1080P60' && draft.artifact.metrics.executionStrategy!=='SPARSE_STATIC')
+          throw Error('SPARSE_STATIC_REQUIRED');
+        if (!seriousDraftDurationStatus(draft.artifact.durationSeconds).startsWith('PASS'))
+          throw Error('MP4_DURATION_OUT_OF_RANGE');
+      });
+      draft.finishedAt=new Date().toISOString();
+      console.log(JSON.stringify({source:draft.source,seconds:draft.artifact.durationSeconds,sha256:draft.artifact.sha256}));
+    } catch (error) {
+      draft.failure=error.message.split(':')[0].slice(0,80);
+      throw error;
+    } finally { await save(); }
+  }
+  if (new Set(report.drafts.map(d=>d.artifact.sha256)).size!==3) throw Error('THREE_DISTINCT_DRAFTS_REQUIRED');
+  report.status='PASS';
+  await save();
+}
+
 async function main() {
+  const productionOnly = process.argv.includes('--production-only');
+  const renderPreset = process.argv.find(arg => arg.startsWith('--render-preset='))?.split('=')[1] ?? '720P';
+  if (!['720P', '1080P30', '1080P60'].includes(renderPreset)) throw Error('RENDER_PRESET_UNSUPPORTED');
+  const aiLimit = Number(process.argv.find(arg => arg.startsWith('--ai-limit='))?.slice('--ai-limit='.length) ?? 12);
+  if (!Number.isInteger(aiLimit) || aiLimit < 1 || aiLimit > 12) throw Error('INVALID_ACCEPTANCE_AI_LIMIT');
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'authored-studio-acceptance-'));
   const runtime = JSON.parse(await fs.readFile('.studio-data/runtime.local.json', 'utf8'));
   for (const key of ['STUDIO_PYTHON','STUDIO_KOKORO_SOURCE','STUDIO_KOKORO_MODEL','STUDIO_KOKORO_CONFIG','STUDIO_KOKORO_VOICE_DIR','STUDIO_TTS_DEVICE'])
     if (runtime[key]) process.env[key] = runtime[key];
   Object.assign(process.env, {
-    STUDIO_DATA_ROOT: root, STUDIO_OPERATOR_ONLY: '0', STUDIO_AUTOMATION_ENABLED: '1',
+    STUDIO_DATA_ROOT: root, STUDIO_OPERATOR_ONLY: '0', STUDIO_AUTOMATION_ENABLED: productionOnly ? '0' : '1',
     STUDIO_AUTOMATION_TOKEN: randomUUID()+randomUUID(), STUDIO_AUTOMATION_DISCORD_ENABLED: '0',
     STUDIO_DATA04_LIVE_ENABLED: '0', STUDIO_DATA_QUALITY_LIVE_ENABLED: '0', STUDIO_PRODUCT_AUTOMATION_LIVE_ENABLED: '0',
     STUDIO_AUTOMATION_BATCH_PILOT: '0', STUDIO_AUTOMATION_SAVED_BATCH_ID: '',
     STUDIO_AUTOMATION_EDITORIAL_RESUME_BATCH: '', STUDIO_TIKTOK_LIVE_ENABLED:'0', HUGGINGFACE_LEDGER_PATH: path.join(root, 'ai-inference-ledger.jsonl'),
   });
+  if (productionOnly) process.env.HUGGINGFACE_API_KEY=' ';
   require('../dist/config/backend-env');
   const { NestFactory } = require('@nestjs/core');
   const { AppModule } = require('../dist/app.module');
@@ -85,10 +162,11 @@ async function main() {
   try {
     await app.listen(0,'127.0.0.1');
     process.env.PORT=String(app.getHttpServer().address().port);
+    if (productionOnly) return await benchmarkDrafts(app,conversation,collections,renderPreset,root);
     const policy=await automation.policy();
     await automation.configure({requestId:'authored-config',revision:policy.revision,policy:{
       schedule:{...policy.schedule,enabled:false},maxPendingVideos:3,dailyAttemptLimit:3,dailyDiscoveryLimit:3,
-      dailyAiRequestLimit:Math.min(12,policy.dailyAiRequestLimit),renderPreset:'720P',
+      dailyAiRequestLimit:Math.min(aiLimit,policy.dailyAiRequestLimit),renderPreset,
     }},'PATCH');
     await automation.configure({requestId:'authored-start',revision:(await automation.policy()).revision},'START');
     const deadline=Date.now()+45*60_000;
@@ -97,9 +175,13 @@ async function main() {
       const status=await automation.status();
       const videos=await automation.videos();
       const state=JSON.stringify({mode:status.policy.mode, active:status.active, blocker:status.blocker, videos:videos.length, usage:status.usage});
-      if (state!==lastState) {console.log(state);lastState=state;}
+      if (state!==lastState) {
+        console.log(JSON.stringify({...JSON.parse(state),at:new Date().toISOString(),
+          availableMiB:Math.round(os.freemem()/1048576),backendRssMiB:Math.round(process.memoryUsage.rss()/1048576)}));
+        lastState=state;
+      }
       const finished=!status.active&&(videos.length>=3||status.policy.mode==='BLOCKED'||
-        ['CANDIDATE_BUDGET_EXHAUSTED','DISCOVERY_EXHAUSTED','AI_BUDGET_EXHAUSTED','INVENTORY_FULL'].includes(status.blocker));
+        ['CANDIDATE_BUDGET_EXHAUSTED','DISCOVERY_EXHAUSTED','AI_BUDGET_EXHAUSTED','AI_COST_TRACKING_UNAVAILABLE','INVENTORY_FULL'].includes(status.blocker));
       if(finished||Date.now()>=deadline){
         terminalBlocker=finished?status.blocker:'ACCEPTANCE_TIMEOUT';
         if(!['DISABLED','DRAINING'].includes(status.policy.mode))
@@ -111,13 +193,15 @@ async function main() {
     }
   } finally {
     try {
-      const inventory=await automation.videos();
-      const validatedVideos=inventory.length;
-      const acceptance={status:validatedVideos===3?'PASS':'INCOMPLETE',validatedVideos,terminalBlocker};
-      await fs.writeFile(report,JSON.stringify({...await automation.report(),acceptance},null,2));
-      if(acceptance.status!=='PASS') process.exitCode=1;
-      console.log(JSON.stringify(acceptance));
-      console.log('Report:',report);
+      if (!productionOnly) {
+        const inventory=await automation.videos();
+        const validatedVideos=inventory.length;
+        const acceptance={status:validatedVideos===3?'PASS':'INCOMPLETE',validatedVideos,terminalBlocker,renderPreset};
+        await fs.writeFile(report,JSON.stringify({...await automation.report(),acceptance},null,2));
+        if(acceptance.status!=='PASS') process.exitCode=1;
+        console.log(JSON.stringify(acceptance));
+        console.log('Report:',report);
+      }
     } finally {await app.close();}
   }
 }

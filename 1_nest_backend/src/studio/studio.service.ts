@@ -1376,13 +1376,20 @@ export class StudioService {
   }
   async productionRenderHandoff() {
     assertBrowserResourceHandoff();
-    await this.voice.closeAndWait().catch(()=>{throw Error('RESOURCE_CLEANUP_UNVERIFIED');});
+    await this.releaseProductionVoice();
     if (process.platform === 'win32') {
       const admission = await this.voice.resourceAdmission('RENDER');
       if (!admission.allowed)
         throw Error('RESOURCE_GUARD_STOP: render handoff headroom denied (' + admission.denialReason +
           ', availableMiB=' + (admission.minimumAvailableMiB ?? 'UNKNOWN') +
           ', commitReserveMiB=' + (admission.minimumCommitReserveMiB ?? 'UNKNOWN') + ')');
+    }
+  }
+  async releaseProductionVoice() {
+    try {
+      await this.voice.closeAndWait();
+    } catch (cause) {
+      throw Object.assign(new Error('RESOURCE_CLEANUP_UNVERIFIED'), { cause });
     }
   }
   async productionRuntimeReady() {
@@ -1400,7 +1407,13 @@ export class StudioService {
     const owner = Symbol('production');
     this.productionOwner = owner;
     try { return await this.productionScope.run(owner, work); }
-    finally { this.productionOwner = undefined; }
+    finally {
+      try {
+        await this.releaseProductionVoice();
+      } finally {
+        this.productionOwner = undefined;
+      }
+    }
   }
   private async exclusive<T>(fn: () => Promise<T>, leaseToken?: string) {
     assertNoLocalProbe(leaseToken);

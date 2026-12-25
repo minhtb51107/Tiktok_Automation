@@ -212,6 +212,7 @@ describe('product pipeline snapshot', () => {
       expect(studio.normalizeAutomaticDraft).not.toHaveBeenCalled();
       expect(studio.voiceAction).not.toHaveBeenCalled();
       delete active.items[0].metadata;
+      studio.releaseProductionVoice = jest.fn(async () => undefined);
       await (service as any).continueAutomaticDraft(batch,result);
       expect(studio.normalizeAutomaticDraft).toHaveBeenCalledWith(
         active.id,
@@ -223,6 +224,7 @@ describe('product pipeline snapshot', () => {
         'DEFER',
       );
       expect(studio.voiceAction).not.toHaveBeenCalled();
+      expect(studio.releaseProductionVoice).toHaveBeenCalledTimes(1);
       expect(result).toMatchObject({
         status: 'NOT_ENOUGH_CONTENT',
         measuredSeconds: 59,

@@ -3,7 +3,25 @@ import { ScraperService } from '../modules/core/scraper/scraper.service';
 import { promises as fs } from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { describe, it, expect } from '@jest/globals';
+import { describe, it, expect, jest } from '@jest/globals';
+
+describe('Studio production ownership', () => {
+  it('keeps ownership until Kokoro cleanup completes after a failed candidate', async () => {
+    const service = new StudioService({} as ScraperService);
+    let finishCleanup: () => void;
+    const cleanup = new Promise<void>((resolve) => { finishCleanup = resolve; });
+    const release = jest.spyOn(service, 'releaseProductionVoice').mockReturnValue(cleanup);
+    const work = service.withProductionWorker(async () => { throw new Error('candidate failed'); });
+    const failure = expect(work).rejects.toThrow('candidate failed');
+    await Promise.resolve();
+    expect(release).toHaveBeenCalledTimes(1);
+    expect(service.hasHeavyWorker()).toBe(true);
+    await expect(service.withProductionWorker(async () => undefined)).rejects.toThrow('RESOURCE_BLOCKED');
+    finishCleanup();
+    await failure;
+    expect(service.hasHeavyWorker()).toBe(false);
+  });
+});
 
 describe('Studio source persistence', () => {
   it('retains the first source when the second URL fails', async () => {
