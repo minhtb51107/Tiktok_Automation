@@ -11,6 +11,8 @@ param(
     [switch]$RetryTimeout,
     [switch]$ContinueAdmission,
     [switch]$BatchPilot,
+    [switch]$ReprobeBrowser,
+    [string]$ResumeCollections,
     [switch]$Daily,
     [switch]$ConfirmAuthorizedSources,
     [string]$VideoId,
@@ -110,6 +112,12 @@ if ($Action -eq 'Monitor' -and !$PSBoundParameters.ContainsKey('DataRoot')) { th
 if ($Action -eq 'Reject' -and !$ConfirmReject) { throw 'Review the video and pass -ConfirmReject to reject the exact version.' }
 if ($Action -eq 'RejectReview' -and (!$ConfirmReject -or $ReviewRevision -lt 1 -or $ReviewId -notmatch '^[a-f0-9]{12,64}$')) {
     throw 'Supply the exact ReviewId, ReviewRevision and ConfirmReject.'
+}
+if (($ReprobeBrowser -or $ResumeCollections) -and (!$BatchPilot -or !$PSBoundParameters.ContainsKey('DataRoot') -or
+    $Daily -or $ProbeDiscovery -or $ResumeEditorialBatch -or $RetryTimeout -or $ContinueAdmission -or
+    ($ReprobeBrowser -and ($Action -ne 'Check' -or $ResumeCollections -or !$PSBoundParameters.ContainsKey('BatchId'))) -or
+    ($ResumeCollections -and ($Action -ne 'Start' -or !$ConfirmAuthorizedSources -or $ResumeCollections -notmatch '^[a-f0-9-]{36}$')))) {
+    throw 'Specify BatchPilot, existing DataRoot and either Check -ReprobeBrowser -BatchId or Start -ResumeCollections <batch> -ConfirmAuthorizedSources.'
 }
 if ($Daily -and (!$ConfirmAuthorizedSources -or !$BatchPilot -or !$PSBoundParameters.ContainsKey('DataRoot') -or
     $Action -ne 'Start' -or $ResumeEditorialBatch -or $ProbeDiscovery -or
@@ -528,13 +536,20 @@ try {
     }
     $reattach = $BatchPilot -and $policy.mode -in @('ENABLED','DRAINING')
     if ($BatchPilot) {
+        if ($reattach -and [string]$policy.collectionScope -cne [string]$ResumeCollections) {
+            throw 'An interrupted collection run requires its original -ResumeCollections batch ID.'
+        }
+        if (($ReprobeBrowser -or $ResumeCollections) -and (($reattach -and !$ResumeCollections) -or $policy.autoPublish -ne $false -or $policy.pilotWindow)) {
+            throw 'Scoped checkpoint mode requires an idle, unpublished runtime with its saved daily policy.'
+        }
+        if ($ResumeCollections -and $policy.mode -eq 'BLOCKED') { throw 'Use Check -ReprobeBrowser before scoped continuation.' }
         if ($Daily -and ($policy.autoPublish -ne $false -or ($policy.discoveryStrategy -eq 'TOPIC_FIRST' -and !$policy.topics.Count))) {
             throw 'Daily requires autoPublish disabled and a topic when using TOPIC_FIRST.'
         }
         if ($Daily -and ($policy.mode -eq 'BLOCKED' -or ($reattach -and $policy.pilotWindow))) {
             throw 'Resolve the existing production blocker or drain the bounded pilot before starting Daily.'
         }
-        if ($reattach -and !$Daily) {
+        if ($reattach -and !$Daily -and !$ResumeCollections) {
             if (!$ResumeEditorialBatch -and ($Action -ne 'Start' -or !$policy.pilotWindow -or $pilotPolicy.dailyVideoLimit -ne $policy.dailyVideoLimit -or
                 $pilotPolicy.dailyAttemptLimit -ne $policy.dailyAttemptLimit -or $pilotPolicy.dailyAiRequestLimit -ne $policy.dailyAiRequestLimit -or
                 $pilotPolicy.schedule.enabled -ne $policy.schedule.enabled -or $ScheduleStart -ne $policy.schedule.start -or
@@ -544,7 +559,8 @@ try {
             if (!$ResumeEditorialBatch) { Assert-OrdinalTopics $pilotPolicy.topics $policy.topics 'existing pilot configuration' }
         }
         $final.mode=if($Daily){'DAILY'}else{'BATCH_PILOT'}
-        if ($Daily) { $final.configuration=$policy }
+        if ($ResumeCollections) { $final.savedCollectionBatch=$ResumeCollections; $final.configuration=$policy }
+        elseif ($Daily) { $final.configuration=$policy }
         elseif ($ResumeEditorialBatch) { $final.savedEditorialBatch=$ResumeEditorialBatch; $final.configuration=$policy }
         else { $final.configuration=$pilotPolicy }
         $final.Remove('batchId'); $final.Remove('sessionId'); $final.Remove('sourceId')
@@ -590,7 +606,8 @@ try {
         STUDIO_AUTOMATION_EDITORIAL_TTS_SESSION=$(if($RetryEditorialTts){$SessionId}else{''})
         STUDIO_AUTOMATION_DRAFT_SPEECH_SESSION=$(if($RecoverDraftPronunciation){$SessionId}else{''})
         STUDIO_AUTOMATION_DRAFT_MEDIA_SESSION=$(if($RecoverDraftMedia){$SessionId}else{''})
-        STUDIO_AUTOMATION_BATCH_PILOT=$(if($BatchPilot -and !$ResumeEditorialBatch -and !$Daily){'1'}else{'0'})
+        STUDIO_AUTOMATION_COLLECTION_BATCH=$(if($ResumeCollections){$ResumeCollections}else{''})
+        STUDIO_AUTOMATION_BATCH_PILOT=$(if($BatchPilot -and !$ResumeCollections -and !$ResumeEditorialBatch -and !$Daily){'1'}else{'0'})
         STUDIO_AUTOMATION_PILOT_EXCLUDED_ROOTS=$(if($BatchPilot){$SourceId}else{''})
         HUGGINGFACE_LEDGER_PATH=(Join-Path $root 'ai-inference-ledger.jsonl')
         STUDIO_AUTOMATION_SAVED_BATCH_ID=$(if($ContinueAdmission){$BatchId}else{''})
@@ -639,19 +656,29 @@ try {
         throw 'The loopback listener does not belong to the launched backend.'
     }
     $final.initialStatus=$current
-    if ($Daily -and !$reattach -and $current.policy.discoveryStrategy -eq 'CONTENT_FIRST' -and
+    if ($ReprobeBrowser) {
+        $proof=Call-Api 'reprobe-browser' POST @{batchId=$BatchId} -TimeoutSec 40
+        if ($proof.status -ne 'CLEARED' -or !$proof.handoff.verifiedAt) { throw 'BROWSER_HANDOFF_UNVERIFIED' }
+        $final.handoff=$proof.handoff
+        if ($current.policy.mode -eq 'BLOCKED') { $current=Request-Drain }
+        $current=Call-Api status
+        $final.savedContinuations=$current.savedContinuations
+        $final.result='BROWSER_HANDOFF_VERIFIED'
+        return
+    }
+    if (($Daily -or $ResumeCollections) -and !$reattach -and $current.policy.discoveryStrategy -eq 'CONTENT_FIRST' -and
         !$current.sourceAccess.authorizedSearch -and !@($current.sourceAccess.authorizedFeeds | Where-Object { $_ }).Count) {
         $final.result='BLOCKED'
         throw 'CONTENT_FIRST_AUTHORIZED_SOURCE_REQUIRED'
     }
-    if ($BatchPilot) {
+    if ($BatchPilot -and !$ReprobeBrowser) {
         $providerStatus=Invoke-JsonApi "http://127.0.0.1:$Port/api/studio/data/ai/status" 'GET' $null 10
         $final.provider=$providerStatus.config
         if (!$final.provider) { throw 'Could not read the configured Hugging Face provider.' }
         if ($Action -eq 'Start' -and !$ResumeEditorialBatch -and $final.provider.credential -ne 'present') { throw 'Hugging Face credentials are missing from the local backend configuration.' }
     }
     $initialReport = Call-Api report
-    if ($ResumeEditorialBatch) { $final.aiUsageBefore=$initialReport.inference }
+    if ($ResumeEditorialBatch -or $ResumeCollections) { $final.aiUsageBefore=$initialReport.inference }
     if (!$BatchPilot -and -not @($initialReport.batches | Where-Object { $_.id -eq $BatchId }).Count) { throw 'The saved batch has no visible reservation.' }
     $measure = & $config.STUDIO_PYTHON -B (Join-Path $PSScriptRoot 'kokoro_memory.py') --series
     if ($LASTEXITCODE -ne 0) { throw 'Native headroom probe failed.' }
@@ -694,7 +721,7 @@ try {
             $current=Read-ProductionStatus $state
             if ($current.policy.mode -eq 'BLOCKED') { $current=Request-Drain }
             $revision=$current.policy.revision
-            if (!$ResumeEditorialBatch -and !$Daily) {
+            if (!$ResumeCollections -and !$ResumeEditorialBatch -and !$Daily) {
                 $final.unicodeRoundtrip=Set-VerifiedPilotPolicy $pilotPolicy $revision
                 $revision=$final.unicodeRoundtrip.revision
             }
@@ -878,6 +905,8 @@ try {
                     }
                     if ($ResumeEditorialBatch) {
                         $batches=@($batches | Where-Object { $_.id -eq $ResumeEditorialBatch })
+                    } elseif ($ResumeCollections) {
+                        $batches=@($batches | Where-Object { $_.dispatch.recovery.batchId -eq $ResumeCollections -and $_.dispatch.recovery.continuation })
                     } elseif ($final.startedProductionAt) {
                         $budgetDay=(Read-Json $policyPath).pilotWindow.dayKey
                         $batches=@($batches | Where-Object { $_.dispatch.dayKey -eq $budgetDay })
@@ -886,7 +915,7 @@ try {
                     $final.videos=@(Get-PilotArtifacts $batches $final.inventory)
                     if (!$ResumeEditorialBatch) { $final.recoveredVideos=@(Get-PilotArtifacts $batches $final.inventory -Recovered) }
                     $final.inference=$final.applicationReport.inference
-                    if ($ResumeEditorialBatch -and $null -ne $final.aiUsageBefore.requests -and $null -ne $final.inference.requests) {
+                    if (($ResumeEditorialBatch -or $ResumeCollections) -and $null -ne $final.aiUsageBefore.requests -and $null -ne $final.inference.requests) {
                         $final.newAiRequests=$final.inference.requests-$final.aiUsageBefore.requests
                         $final.cachedAssessmentIds=@($batches | ForEach-Object { $_.results } |
                             Where-Object { $_.editorialRecovery -and $_.assessmentId } |
@@ -900,7 +929,20 @@ try {
                         Where-Object { $_ -and $_.status -notin @('COMPLETED','WAITING_HUMAN') })
                     $batchIds=@($batches | ForEach-Object { $_.id })
                     $final.waitingForReview=@($final.reviews | Where-Object { $_.batchId -in $batchIds -and $_.status -eq 'OPEN' -and $_.type -ne 'VIDEO_REVIEW' })
-                    if ($final.stopReason -eq 'SAVED_EDITORIAL_RECOVERY_INELIGIBLE') { $final.result='RECOVERY_INELIGIBLE' }
+                    if ($ResumeCollections) {
+                        $final.checkpointOutcomes=@($batches | ForEach-Object {
+                            [pscustomobject]@{batchId=$_.id;collectionId=$_.dispatch.recovery.collectionId;
+                                verification=$_.sourceRecheck.status;recheckFailure=$_.sourceRecheck.reason
+                                batchStatus=$_.status;result=@($_.results | ForEach-Object {$_.status});errors=$_.errors}
+                        })
+                        $expected=@($batches | ForEach-Object { $_.results } | Where-Object { $_.status -eq 'COMPLETED' }).Count
+                        $pending=@($batches | Where-Object { $_.status -in @('QUEUED','RUNNING','BLOCKED') -or $_.sourceRecheck.status -eq 'STARTED' })
+                        $final.result=if($final.error){'ERROR'}
+                            elseif ($final.artifactFailures.Count -or $final.recoveredVideos.Count -ne $expected){'CHECKPOINT_ARTIFACT_UNVERIFIED'}
+                            elseif ($pending.Count -or $final.stopReason -ne 'SAVED_COLLECTIONS_SETTLED'){'CHECKPOINTS_INTERRUPTED'}
+                            else{'CHECKPOINTS_SETTLED'}
+                    }
+                    elseif ($final.stopReason -eq 'SAVED_EDITORIAL_RECOVERY_INELIGIBLE') { $final.result='RECOVERY_INELIGIBLE' }
                     elseif ($ResumeEditorialBatch -and $final.videos.Count) { $final.result='SAVED_DRAFTS_VALIDATED' }
                     elseif ($final.videos.Count -ge 3) { $final.result='PASS' }
                     elseif ($final.videos.Count -or $final.recoveredVideos.Count) { $final.result='PARTIAL' }

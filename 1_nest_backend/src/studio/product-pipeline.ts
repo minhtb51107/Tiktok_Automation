@@ -1,3 +1,5 @@
+import { AutomationStore, automationKey } from './automation.store';
+import { verifyBrowserHandoff } from '../data-engine/browser-handoff';
 import type { QualityRun } from '../data-engine/content-discovery';
 import { ttsAdmission, type TtsFailureEvidence } from './tts-resource-policy';
 import { BadRequestException, ConflictException, Injectable, Optional } from '@nestjs/common';
@@ -217,6 +219,8 @@ export interface AutonomousProductBatch {
     priorFailure:TtsFailureEvidence & {classification:'ADMISSION_DENIED'};
   };
   browserInfrastructure?: { failureCode: string; cleanupVerified: boolean; diagnosticReference: string };
+  sourceRecheck?: {collectionId:string;status:'STARTED'|'VERIFIED'|'FAILED';observedAt?:string;
+    inputHash:string;captureHash?:string;reason?:string;audits:NonNullable<QualityRun['accessAudits']>};
   dispatchRequestId?: string;
   dispatch?: AutomaticDispatch;
   discoveryResumeAttempted?: boolean;
@@ -662,6 +666,7 @@ export class ProductPipelineService {
     readonly ai: AiContentStudioService,
     readonly editorial: EditorialStudioService,
     @Optional() readonly quality?: ContentQualityService,
+    @Optional() readonly automationStore?: AutomationStore,
   ) {}
   private file(id: string) {
     if (!/^[a-f0-9-]{36}$/.test(id))
@@ -729,6 +734,9 @@ export class ProductPipelineService {
     return this.serializeAuto(async () => {
       if (body?.confirmLive !== true || !this.productionLiveAuthorized())
         throw new BadRequestException('AUTONOMOUS_LIVE_APPROVAL_REQUIRED');
+      const scoped=process.env.STUDIO_AUTOMATION_COLLECTION_BATCH;
+      if (scoped && (!dispatch?.recovery?.continuation || dispatch.recovery.batchId!==scoped))
+        throw new ConflictException('SAVED_COLLECTION_SCOPE_MISMATCH');
       if (process.env.STUDIO_AUTOMATION_ENABLED==='1'&&!dispatch)throw new ConflictException('USE_AUTOMATION_SCHEDULER');
       if (!this.quality) throw new BadRequestException('AUTONOMOUS_DISCOVERY_UNAVAILABLE');
       this.requireContentSource(dispatch);
@@ -794,6 +802,19 @@ export class ProductPipelineService {
       if (this.autoRunning.has(id) || job.status === 'COMPLETED') return job;
       // Reconciliation may have taken its snapshot before a durable terminal write.
       if(scheduled&&!['QUEUED','RUNNING'].includes(job.status))return job;
+      // An interrupted browser check has no durable cleanup acknowledgement.
+      // Seal it before retry admission or any external call, even if the source has since expired.
+      if (job.sourceRecheck?.status==='STARTED') {
+        job.sourceRecheck.status='FAILED';
+        job.sourceRecheck.reason='SAVED_SOURCE_RECHECK_INTERRUPTED';
+        job.browserInfrastructure={failureCode:'CONVERSATION_BROWSER_CLEANUP_UNVERIFIED',
+          cleanupVerified:false,diagnosticReference:snapshotHash(job.sourceRecheck)};
+        job.status='BLOCKED';
+        job.completedAt=new Date().toISOString();
+        job.errors.push(job.browserInfrastructure.failureCode);
+        await this.saveAuto(job);
+        return job;
+      }
       if (scheduled&&(job.restartAttempts??0)>=1)throw new ConflictException('AUTOMATION_ATTEMPT_LIMIT');
       if (scheduled)job.restartAttempts=(job.restartAttempts??0)+1;
       const editorialResume=process.env.STUDIO_AUTOMATION_EDITORIAL_RESUME_BATCH===id&&
@@ -1819,9 +1840,39 @@ export class ProductPipelineService {
     await this.continueAutomaticDraft(batch,result,deadlineAt);
   }
 
-  async savedAssessmentCandidate(batch: AutonomousProductBatch, result: AutonomousVideoResult, now = Date.now()) {
+  async inspectInterruptedBrowser(batch: AutonomousProductBatch) {
+    const fault=batch.browserInfrastructure;
+    if(!fault || fault.cleanupVerified || fault.failureCode!=='CONVERSATION_BROWSER_CLEANUP_UNVERIFIED' ||
+       !batch.dispatch)
+      throw Error('BROWSER_INCIDENT_MISMATCH');
+    const check=batch.sourceRecheck;
+    if(check){
+      if(check.status!=='FAILED'||check.collectionId!==batch.dispatch.recovery?.collectionId||
+         snapshotHash(check)!==fault.diagnosticReference||!check.audits.length||check.audits.some(a=>!a.resources))
+        throw Error('BROWSER_AUDIT_INCOMPLETE');
+      return verifyBrowserHandoff(check.audits.map(a=>a.resources));
+    }
+    if(fault.diagnosticReference!==batch.discoveryRunId || batch.collected?.execution!=='LIVE')
+      throw Error('BROWSER_INCIDENT_MISMATCH');
+    const run=await this.quality.engine.get(fault.diagnosticReference);
+    if(run.id!==batch.discoveryRunId || run.execution!=='LIVE' || !run.errors.includes(fault.failureCode) ||
+       !run.accessAudits?.length || run.accessAudits.some(a=>!a.resources))
+      throw Error('BROWSER_AUDIT_INCOMPLETE');
+    return verifyBrowserHandoff(run.accessAudits.map(a=>a.resources));
+  }
+
+  async savedAssessmentCandidate(batch: AutonomousProductBatch, result: AutonomousVideoResult, now = Date.now(), planOnly=false) {
     if (!result.collectionId || result.sessionId || result.reviewDeferral) return null;
-    if (batch.browserInfrastructure?.cleanupVerified === false) return null;
+    const incident=batch.browserInfrastructure;
+    if (incident?.cleanupVerified===false) {
+      if(!this.automationStore || !this.quality || batch.discoveryRunId!==incident.diagnosticReference ||
+         result.checkpoint!=='COLLECTED' || result.status!=='PENDING_EDITORIAL')return null;
+      const proof=await this.automationStore.get<import('./automation.types').AutomationInfrastructureRecovery>(
+        'infrastructure',automationKey('verified-browser',batch.id,incident.diagnosticReference));
+      if(proof?.status!=='CLEARED'||proof.batchId!==batch.id||!proof.handoff?.verifiedAt||
+         proof.diagnosticReference!==incident.diagnosticReference||!proof.probe?.cleanupVerified||
+         !proof.probe.monitorExited)return null;
+    }
     const sourceId=canonicalPost(result.sourceUrl)?.id;
     if(this.automaticDiscoveryProvider()==='TINYSEARCH'&&(!sourceId||!tinySearchCollectionAuthorized(sourceId)))return null;
     const budgetBlocked=['AI_BUDGET_EXHAUSTED','AI_FAILED'].includes(result.status) &&
@@ -1840,6 +1891,11 @@ export class ProductPipelineService {
         (continuation && (batch.discoveryProvider ?? 'THREADS_PUBLIC_BROWSER') !== this.automaticDiscoveryProvider()))
       return null;
     const record = await this.conversations.engine.collection(result.collectionId);
+    if (incident?.cleanupVerified===false) {
+      const run=await this.quality.engine.get(batch.discoveryRunId);
+      if(run.execution!=='LIVE'||run.id!==batch.discoveryRunId||!run.collections.some(c=>
+        c.root.url===result.sourceUrl && snapshotHash(c)===snapshotHash(record.collection))) return null;
+    }
     if(result.status==='PENDING_EDITORIAL'&&(batch.dispatch?.contentFirst||batch.dispatch?.feedUrl)&&
       record.collection.acquisition?.supply?.feasible===false)return null;
     const root = record.collection.root;
@@ -1847,8 +1903,14 @@ export class ProductPipelineService {
     const observedAt = Date.parse(root.provenance.observedAt);
     if (!identity || identity.url !== canonicalPost(result.sourceUrl)?.url ||
         root.provenance.synthetic || !root.originalText.trim() ||
-        !Number.isFinite(observedAt) || observedAt > now || now-observedAt > 24*60*60_000)
-      return null;
+        !Number.isFinite(observedAt) || observedAt > now) return null;
+    const expired=now-observedAt > 24*60*60_000;
+    // A read-only plan can report expired checkpoints. Only an explicit scoped dispatch
+    // can act on this requirement, after a fresh check of the same conversation.
+    if (expired && !(planOnly && incident?.cleanupVerified===false && continuation &&
+        result.checkpoint==='COLLECTED' && result.status==='PENDING_EDITORIAL' && record.collection.acquisition?.supply?.feasible===true &&
+        !result.assessmentId && batch.discoveryProvider==='THREADS_PUBLIC_BROWSER' &&
+        this.productionLiveAuthorized())) return null;
     if(exactRetry&&!parked){
       const cascade=cascadeConversation(record.collection,new Date(now).toISOString(),[],{durationPoolLimit:MAX_DURATION_CANDIDATES});
       const input={collectionId:result.collectionId,collection:record.collection,style:'SERIOUS' as const,heuristic:record.evaluation};
@@ -1874,6 +1936,7 @@ export class ProductPipelineService {
         !durationPlans(cascade.root,cascade.pool.filter(reply=>exact.candidates.some(row=>row.sourceId===reply.id&&assessedReplyDecision(row)==='ACCEPT')),batch.request.speed,true).length)return null;
     }
     return {batchId:batch.id,collectionId:result.collectionId,sourceUrl:identity.url,
+      ...(expired?{requiresFreshEvidence:true}:{}),
       ...(cacheOnly?{cacheOnly:true}:{}), ...(continuation&&!legacyCacheOnly?{continuation:true}:{})};
   }
 
@@ -2148,15 +2211,62 @@ export class ProductPipelineService {
           return;
         }
         const recovery=job.dispatch?.recovery;
+        const scope=process.env.STUDIO_AUTOMATION_COLLECTION_BATCH;
+        if (scope && (!recovery?.continuation || recovery.batchId!==scope))
+          throw Error('SAVED_COLLECTION_SCOPE_MISMATCH');
         let collections: ThreadCollection[];
         if (recovery) {
           const original=await this.getAuto(recovery.batchId);
           const saved=original.results.find(row=>row.collectionId===recovery.collectionId && row.sourceUrl===recovery.sourceUrl);
-          const eligible=saved && await this.savedAssessmentCandidate(original,saved);
+          const eligible=saved && await this.savedAssessmentCandidate(original,saved,Date.now(),true);
           if (!eligible || (recovery.continuation && !eligible.continuation))
             throw Error('SAVED_COLLECTION_RECOVERY_INELIGIBLE');
           collections=[(await this.conversations.engine.collection(recovery.collectionId)).collection];
           job.collected={discoveredRoots:0,collectedReplies:collections[0].replies.length};
+          if(eligible.requiresFreshEvidence) {
+            if(!scope || scope!==original.id || !this.productionLiveAuthorized())
+              throw Error('SAVED_COLLECTION_LIVE_VERIFICATION_REQUIRED');
+            // Verify one exact permalink, with the original provider and budget. No query,
+            // no replacement of the historical collection or selection from newly seen replies.
+            this.requireContentSource(original.dispatch);
+            this.requirePinnedDiscovery(original);
+            const originalInput=collections[0];
+            const inputHash=snapshotHash(originalInput);
+            const prior=job.sourceRecheck;
+            if(prior){
+              if(prior.status!=='VERIFIED'||prior.inputHash!==inputHash||prior.collectionId!==recovery.collectionId||
+                 !(Date.parse(prior.observedAt)<=Date.now()&&Date.now()-Date.parse(prior.observedAt)<=86400000))
+                throw Error('SAVED_SOURCE_RECHECK_INTERRUPTED_OR_STALE');
+            }else{
+              job.sourceRecheck={status:'STARTED',collectionId:recovery.collectionId,inputHash,audits:[]};
+              await this.saveAuto(job);
+              const check=job.sourceRecheck;
+              try{
+                const current=await this.quality.data.studio.withControlledCollection(()=>
+                  this.quality.engine.provider.enrich(recovery.sourceUrl,a=>check.audits.push(structuredClone(a)),
+                    {...DEEP_CONVERSATION_BUDGET,adaptiveNarrationSpeed:job.request.speed}));
+                this.conversations.engine.verifySavedConversation(originalInput,current);
+                check.captureHash=snapshotHash(current);
+                check.observedAt=current.root.provenance.observedAt;
+                if(!check.audits.length || !check.audits.every(a=>a.resources?.cleanupVerified&&a.resources.monitorExited&&
+                  a.resources.remainingPids?.length===0))throw Error('CONVERSATION_BROWSER_CLEANUP_UNVERIFIED');
+                check.status='VERIFIED';
+              } catch(error) {
+                check.status='FAILED';
+                const code=(error as Error).message;
+                check.reason=/^[A-Z0-9_]{1,110}$/.test(code)?code:'SAVED_SOURCE_CHECK_FAILED';
+                const incomplete=!check.audits.length || check.audits.some(a=>!a.resources?.cleanupVerified||
+                  !a.resources.monitorExited||a.resources.remainingPids?.length!==0);
+                if(incomplete||isBrowserInfrastructureFailure(code)){
+                  job.browserInfrastructure={failureCode:incomplete?'CONVERSATION_BROWSER_CLEANUP_UNVERIFIED':code,
+                    cleanupVerified:!incomplete&&!!check.audits.length&&check.audits.every(a=>a.resources?.cleanupVerified&&a.resources.monitorExited),
+                    diagnosticReference:snapshotHash(check)};
+                  job.status='BLOCKED';job.errors.push(job.browserInfrastructure.failureCode);return;
+                }
+                throw Error(check.reason);
+              } finally { await this.saveAuto(job); }
+            }
+          }
         } else {
           this.requireContentSource(job.dispatch);
           if (!this.quality) throw Error('AUTONOMOUS_DISCOVERY_UNAVAILABLE');
@@ -2167,6 +2277,7 @@ export class ProductPipelineService {
             (process.env.STUDIO_AUTOMATION_PILOT_EXCLUDED_ROOTS??'').split(',').filter(id=>/^[a-zA-Z0-9_-]{1,64}$/.test(id)):[];
           const excludeRootIds=[...new Set([...previousRoots.filter(Boolean),...acceptedRoots,...(job.dispatch?.excludedRootIds??[])])].slice(-1000);
           const checkpoint={
+            productionTarget:job.request.targetVideos,
             runStarted:async(run:QualityRun)=>{
               job.discoveryRunId=run.id;
               await this.saveAuto(job);

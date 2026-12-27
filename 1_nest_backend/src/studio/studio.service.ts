@@ -1,3 +1,4 @@
+import { withProductionPower } from './production-power';
 import { ForbiddenException } from '@nestjs/common';
 import { assertBrowserResourceHandoff } from '../data-engine/browser-resource-guard';
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -1406,13 +1407,13 @@ export class StudioService {
     if (this.hasHeavyWorker()) throw new ConflictException('RESOURCE_BLOCKED');
     const owner = Symbol('production');
     this.productionOwner = owner;
-    try { return await this.productionScope.run(owner, work); }
-    finally {
-      try {
-        await this.releaseProductionVoice();
-      } finally {
-        this.productionOwner = undefined;
-      }
+    try {
+      return await withProductionPower(async () => {
+        try { return await this.productionScope.run(owner, work); }
+        finally { await this.releaseProductionVoice(); }
+      });
+    } finally {
+      this.productionOwner = undefined;
     }
   }
   private async exclusive<T>(fn: () => Promise<T>, leaseToken?: string) {

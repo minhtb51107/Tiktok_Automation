@@ -97,6 +97,27 @@ try {
     Assert ($offlineBudget.discoveryLimit -eq 15 -and $offlineBudget.discoveryAttempts -eq 1) 'Offline discovery follows saved policy and excludes recovery'
     $offHome=(Get-MonitorFrame $offSnap 0 98).text -join "`n"
     Assert ($offHome.Contains('BACKEND ĐÃ TẮT') -and $offHome.Contains('PHIÊN GẦN NHẤT (LỊCH SỬ') -and $offHome.Contains('Ứng viên 8/15')) 'Offline HOME clearly separates current stopped state from history'
+    $incident=Join-Path $root 'automation/infrastructure'
+    $null=[IO.Directory]::CreateDirectory($incident)
+    [IO.File]::WriteAllText((Join-Path $incident 'browser.json'),'{"status":"BLOCKED","batchId":"batch98","failureCode":"CONVERSATION_BROWSER_CLEANUP_UNVERIFIED"}')
+    $offline=Get-MonitorSnapshot $root $null $null $null $now
+    $offline.policy.mode='BLOCKED'
+    $offlineView=(Get-MonitorFrame $offline 0 98).text -join "`n"
+    Assert ($offline.blocker -eq 'CONVERSATION_BROWSER_CLEANUP_UNVERIFIED' -and !$offline.funnel.savedContinuations -and
+        $offlineView.Contains('BỊ CHẶN') -and !$offlineView.Contains('Không có điều kiện chặn') -and
+        $offlineView.Contains('ReprobeBrowser')) 'Offline blocked state has a reason, action and zero dispatchable checkpoints'
+    $cleared=@{active=$false;policy=$offSnap.policy;window=@{dayKey=$offSnap.day};infrastructure=@{status='CLEARED'}
+        blocker='SAVED_COLLECTIONS_SETTLED';savedContinuations=0;savedPendingVerification=0;usage=$offSnap.usage;
+        productionPower=@{state='IDLE';gapAt='2026-12-14T16:00:00Z';renewedAt='2026-12-14T16:00:01Z';maximumGapMs=30000}}
+    $after=Get-MonitorSnapshot $root $cleared $null $null $now
+    $screen=(Get-MonitorFrame $after 0 98).text -join ' '
+    Assert ($after.blocker -eq 'SAVED_COLLECTIONS_SETTLED' -and !$after.funnel.savedContinuations -and
+        $screen.Contains('Đã cấp lại yêu cầu') -and !$screen.Contains('Đang giữ yêu cầu')) 'Released lease with successful renewal and settled scope'
+    $cleared.policy=@{mode='ENABLED';maxPendingVideos=10}
+    $cleared.blocker=$null
+    $cleared.savedPendingVerification=3
+    $after=Get-MonitorSnapshot $root $cleared $null $null $now
+    Assert (!$after.blocker -and $after.funnel.savedPendingVerification -eq 3 -and !$after.funnel.savedContinuations) 'Do not reapply an obsolete blocker or count expired inputs as ready'
     $offInv=(Get-MonitorDetail $offSnap 'I' $offSnap.inventorySummary $root 98).text -join "`n"
     Assert ($offInv.Contains('Đọc metadata offline từ đĩa') -and $offInv.Contains('vid1abcdef01') -and $offInv.Contains('68s') -and $offInv.Contains('Kinh nghiệm đi làm năm đầu tiên') -and $offInv.Contains('MP4 0 MB')) 'Offline inventory view reads disk metadata and MP4 presence'
 

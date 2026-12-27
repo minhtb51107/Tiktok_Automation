@@ -40,6 +40,7 @@ import { isAiAvailabilityFailure } from '../data-engine/ai-provider';
 import { validateDraftArtifact } from './production-artifact';
 import { isOperatorRenderPreset } from './render.types';
 import { assertRenderable } from './production-contract';
+import { productionPowerStatus } from './production-power';
 import { probeNativeBrowserMonitor } from '../data-engine/browser-resource-guard';
 import { isBrowserInfrastructureFailure } from '../data-engine/browser-resource-policy';
 import type { AutomationInfrastructureRecovery } from './automation.types';
@@ -270,6 +271,14 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
           throw new ConflictException('AUTOMATION_REQUEST_ID_CONFLICT');
         return policy;
       }
+      if(action==='START'&&process.env.STUDIO_AUTOMATION_COLLECTION_BATCH) {
+        const scoped=process.env.STUDIO_AUTOMATION_COLLECTION_BATCH;
+        if(policy.mode!=='DISABLED'||policy.autoPublish||policy.pilotWindow||this.pipeline.hasActiveAuto()||this.studio.hasHeavyWorker())
+          throw new ConflictException('RECOVERY_REQUIRES_DISABLED_RUNTIME');
+        const infra=await this.store.get<AutomationInfrastructureRecovery>('infrastructure','browser');
+        if(infra?.status!=='CLEARED'||!await this.hasBrowserProof(scoped)||!this.pipeline.productionLiveAuthorized())
+          throw new ConflictException('VERIFIED_BROWSER_HANDOFF_REQUIRED');
+      }
       if (body?.revision !== policy.revision)
         throw new ConflictException('STALE_REVISION');
       const mutable = new Set([
@@ -352,6 +361,8 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
         ...patch,
         ...(patch?.dailyVideoLimit!==undefined&&patch.productionMode===undefined ? {productionMode:'DAILY_TARGET'} : {}),
         mode,
+        ...(action==='START'?{collectionScope:process.env.STUDIO_AUTOMATION_COLLECTION_BATCH||undefined}:
+          mode==='DISABLED'?{collectionScope:undefined}:{}),
         revision: policy.revision + 1,
         requestId,
         mutationKey: digest,
@@ -396,19 +407,30 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
     const { newVideos, waiting, attempts, discoveryAttempts, rerenders, aiRequests } =
       productionUsage(day);
     const capacity = await this.capacity(policy, newVideos);
+    const infrastructure=await this.store.get<AutomationInfrastructureRecovery>('infrastructure','browser');
+    const blocked=!!infrastructure&&['BLOCKED','PROBING','COOLDOWN'].includes(infrastructure.status);
+    const ready:string[]=[],pendingVerification:string[]=[];
+    if(!blocked && capacity.videoSlots>0 && capacity.remainingDailyVideos!==0 && this.pipeline.listAuto && this.pipeline.savedAssessmentCandidate && this.store.list){
+      const records=await this.store.list<ProductionDay>('days');
+      if(records.some(d=>d.reservations.some(slot=>slot.status==='RESERVED'&&!slot.dispatch)))
+        await this.nextSavedAssessment(day,records,await this.pipeline.listAuto(),new Date(),
+          this.pipeline.aiBudgetBlocker?.(window.dayKey)||this.pipeline.aiAvailability?.()?0:policy.dailyAiRequestLimit-aiRequests,
+          (policy.dailyAttemptLimit??Infinity)-attempts,ready,pendingVerification);
+    }
     return {
       policy,
       window,
       owned: this.owned,
-      infrastructure: await this.store.get<AutomationInfrastructureRecovery>(
-        'infrastructure',
-        'browser',
-      ),
+      infrastructure,
+      productionPower: productionPowerStatus(),
+      savedContinuations: ready.length,
+      savedPendingVerification: pendingVerification.length,
+      browserRecoveryAction: blocked?'VERIFY_OWNED_TREE_AND_NATIVE_MONITOR':null,
       active: this.pipeline.hasActiveAuto(),
       heavyWorkerActive: this.studio.hasHeavyWorker(),
       aiAvailability: this.pipeline.aiAvailability?.() ?? null,
       aiRecovery: this.pipeline.ai?.provider?.recoveryStatus?.() ?? null,
-      blocker: this.blocker,
+      blocker: blocked?infrastructure.failureCode:this.blocker,
       capacity,
       productionTarget: {mode:dailyTarget(policy)===null?'INVENTORY':'DAILY_TARGET',dailyLimit:dailyTarget(policy),
         remainingVideos:Math.min(capacity.videoSlots,capacity.remainingDailyVideos??Infinity)},
@@ -583,9 +605,14 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
     const enabledQueries=keywordPool(policy).filter(row=>row.enabled);
     let dirty = false;
     for (const slot of day.reservations.filter((row) => row.dispatch&&(!editorialBatch||row.batchId===editorialBatch))) {
+      const scope = process.env.STUDIO_AUTOMATION_COLLECTION_BATCH;
+      if (scope && (!slot.dispatch.recovery?.continuation || slot.dispatch.recovery.batchId !== scope)) continue;
       const batch = batches.find(
         (b) => b.id === slot.batchId || b.dispatchRequestId === slot.requestId,
       );
+      if (scope && batch && (batch.dispatchRequestId!==slot.requestId ||
+          batch.dispatch?.recovery?.collectionId!==slot.dispatch.recovery.collectionId ||
+          batch.dispatch?.recovery?.batchId!==scope)) throw Error('SAVED_COLLECTION_SCOPE_MISMATCH');
       if (!batch) {
         if (slot.batchId) throw Error('AUTOMATION_BATCH_MISSING');
         const configured=slot.dispatch.feedUrl?this.authorizedContentFeeds().includes(slot.dispatch.feedUrl):slot.dispatch.contentFirst?this.authorizedContentSearch()&&CONTENT_FIRST_QUERIES.includes(slot.dispatch.discoveryKeyword):enabledQueries.some(row=>
@@ -688,7 +715,7 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
           review = await this.review.park(batch, row, video);
         } else if (status === 'WAITING_HUMAN') {
           review = await this.review.park(batch, row, undefined, policy.maxPendingReviews, policy.pronunciationReviewTtlHours);
-          const canResume=canRun && !!review && productionUsage(day).newVideos < (editorialBatch?Math.min(3,policy.dailyVideoLimit):dailyTarget(policy)??Infinity) &&
+          const canResume=!process.env.STUDIO_AUTOMATION_COLLECTION_BATCH && canRun && !!review && productionUsage(day).newVideos < (editorialBatch?Math.min(3,policy.dailyVideoLimit):dailyTarget(policy)??Infinity) &&
             (await this.videos()).filter(isWaitingInInventory).length < policy.maxPendingVideos &&
             !this.pipeline.hasActiveAuto() && !this.studio.hasHeavyWorker();
           const newReading=editorialBatch&&review&&this.savedHumanReading(review,batch.id,row);
@@ -804,6 +831,57 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
     );
   }
 
+  private async hasBrowserProof(batchId: string) {
+    const batch=await this.pipeline.getAuto(batchId);
+    const reference=batch.browserInfrastructure?.diagnosticReference;
+    if(!reference || !terminal(batch))return false;
+    const proof=await this.store.get<AutomationInfrastructureRecovery>(
+      'infrastructure',automationKey('verified-browser',batchId,reference));
+    return proof?.status==='CLEARED' && proof.batchId===batchId && proof.diagnosticReference===reference &&
+      !!proof.handoff?.verifiedAt && proof.probe?.cleanupVerified && proof.probe.monitorExited;
+  }
+
+  async reprobeBrowser(batchId: string) {
+    this.requireOwner();
+    return this.store.serialize(async () => {
+      const policy=await this.policy();
+      const state=await this.store.get<AutomationInfrastructureRecovery>('infrastructure','browser');
+      if(!state||state.batchId!==batchId||!['BLOCKED','DISABLED'].includes(policy.mode)||
+         this.pipeline.hasActiveAuto()||this.studio.hasHeavyWorker())
+        throw new ConflictException('BROWSER_PROBE_REQUIRES_IDLE_INCIDENT');
+      const batch=await this.pipeline.getAuto(batchId);
+      if(!terminal(batch)||batch.browserInfrastructure?.diagnosticReference!==state.diagnosticReference||
+        !(await this.store.list<ProductionDay>('days')).some(day=>day.reservations.some(slot=>
+          slot.batchId===batchId&&slot.dispatch&&slot.requestId===batch.dispatchRequestId)))
+        throw new ConflictException('BROWSER_INCIDENT_MISMATCH');
+      if(state.status==='CLEARED'&&state.handoff && await this.hasBrowserProof(batchId))return state;
+      await this.verifyHandoff(batch,state);
+      if(state.status!=='CLEARED')throw new ConflictException(state.lastProbeFailure);
+      this.blocker=null;
+      return state;
+    });
+  }
+
+  private async verifyHandoff(batch:AutonomousProductBatch,state:AutomationInfrastructureRecovery) {
+    state.status='PROBING';
+    state.nextProbeAt=null;
+    state.recoveryAttempts=1;
+    await this.store.put('infrastructure','browser',state);
+    try {
+      const {report,...handoff}=await this.studio.withProductionWorker(()=>this.pipeline.inspectInterruptedBrowser(batch));
+      state.handoff=handoff;
+      state.probe=report;
+      state.status='CLEARED';
+      delete state.lastProbeFailure;
+      const key=automationKey('verified-browser',batch.id,state.diagnosticReference);
+      await this.store.put('infrastructure',key,{...state,id:key});
+    } catch (error) {
+      state.status='BLOCKED';
+      state.lastProbeFailure=/^BROWSER_[A-Z_]+$/.test((error as Error).message)?(error as Error).message:'BROWSER_REPROBE_UNVERIFIED';
+    }
+    await this.store.put('infrastructure','browser',state);
+  }
+
   private browserHealthProbe() {
     return probeNativeBrowserMonitor();
   }
@@ -831,7 +909,7 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
           admitted.has(batch.dispatchRequestId) &&
           terminal(batch) &&
           (batch.browserInfrastructure || batch.discoveryRunId&&batch.collected?.collectedRoots>0) &&
-          !batch.dispatch?.recovery,
+          (!batch.dispatch?.recovery || !!batch.sourceRecheck && !!batch.browserInfrastructure),
       )
       .sort((a, b) => Date.parse(b.completedAt) - Date.parse(a.completedAt))[0];
     const fault = latest?.browserInfrastructure;
@@ -896,6 +974,12 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
       state.status = probe.healthy ? 'RETRY_ADMITTED' : 'BLOCKED';
       await save();
     }
+    if (state.status==='BLOCKED' && canProbe && !state.recoveryAttempts &&
+        state.failureCode==='CONVERSATION_BROWSER_CLEANUP_UNVERIFIED' &&
+        latest?.id===state.batchId && !this.pipeline.hasActiveAuto() && !this.studio.hasHeavyWorker()) {
+      await this.verifyHandoff(latest,state);
+      if((state.status as string)==='CLEARED'){this.blocker=null;return state;}
+    }
     if (state.status === 'BLOCKED') {
       this.blocker = state.failureCode;
       const policy = await this.policy();
@@ -923,6 +1007,8 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
     now: Date,
     aiLimit: number,
     attempts: number,
+    ready?:string[],
+    pendingVerification?:string[],
   ) {
     const considered = new Set(batches.flatMap(batch => batch.results
       .filter(row => row.sessionId || row.renderJobId)
@@ -931,6 +1017,7 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
     for (const batch of batches
       .slice()
       .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))) {
+      if (process.env.STUDIO_AUTOMATION_COLLECTION_BATCH && batch.id!==process.env.STUDIO_AUTOMATION_COLLECTION_BATCH) continue;
       if (!terminal(batch) || (batch.dispatch?.feedUrl&&!this.authorizedContentFeeds().includes(batch.dispatch.feedUrl)) ||
         (batch.dispatch?.contentFirst&&!batch.dispatch.feedUrl&&!this.authorizedContentSearch())) continue;
       for (const row of batch.results) {
@@ -962,11 +1049,19 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
           batch,
           row,
           now.getTime(),
+          !!pendingVerification || !!process.env.STUDIO_AUTOMATION_COLLECTION_BATCH,
         );
         if (recovery?.continuation && !days.some(record => record.reservations.some(slot =>
           slot.batchId===batch.id && slot.candidateKey===key && !slot.dispatch))) continue;
-        if (recovery && (recovery.cacheOnly || aiLimit > 0 && (recovery.continuation || attempts > 0)))
+        if(process.env.STUDIO_AUTOMATION_COLLECTION_BATCH && !recovery?.continuation) continue;
+        if (recovery && (recovery.cacheOnly || aiLimit > 0 && (recovery.continuation || attempts > 0))) {
+          if (ready) {
+            if (recovery.requiresFreshEvidence) pendingVerification?.push(row.collectionId);
+            else ready.push(row.collectionId);
+            continue;
+          }
           return { recovery, topic: batch.request.topic, keyword: batch.dispatch?.discoveryKeyword, feedUrl: batch.dispatch?.feedUrl, contentFirst: batch.dispatch?.contentFirst };
+        }
     }
     return null;
   }
@@ -979,6 +1074,7 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
       const window = productionWindow(now, policy.schedule);
       const days = await this.store.list<ProductionDay>('days');
       const batches = await this.pipeline.listAuto();
+      const scope=process.env.STUDIO_AUTOMATION_COLLECTION_BATCH;
       const aiAvailability = this.pipeline.aiAvailability?.(now);
       const savedOnly=process.env.STUDIO_AUTOMATION_SAVED_BATCH_ID;
       const editorialBatch=process.env.STUDIO_AUTOMATION_EDITORIAL_RESUME_BATCH;
@@ -986,6 +1082,11 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
       const continuation=savedBatch?.ttsAdmissionContinuation;
       const pilotEnded=!!policy.pilotWindow && now.getTime()>=Date.parse(policy.pilotWindow.endsAt);
       const pilotCanDispatch=!policy.pilotWindow||(!pilotEnded&&policy.pilotWindow.dayKey===window.dayKey);
+      if (policy.mode==='ENABLED' && policy.collectionScope!== (process.env.STUDIO_AUTOMATION_COLLECTION_BATCH||undefined)) {
+        this.blocker='SAVED_COLLECTION_SCOPE_MISMATCH';
+        if(!this.pipeline.hasActiveAuto())await this.store.savePolicy({...policy,mode:'BLOCKED',revision:policy.revision+1});
+        return;
+      }
       const canRecover = policy.mode==='ENABLED' && (editorialBatch ? true : savedOnly ?
         !!continuation && continuation.requestId===policy.requestId :
         this.pipeline.productionLiveAuthorized() && window.open && pilotCanDispatch);
@@ -995,11 +1096,17 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
         now,
         canRecover,
       );
+      if(scope && policy.mode==='ENABLED' &&
+         (infrastructure?.status==='BLOCKED'||!infrastructure||!await this.hasBrowserProof(scope))) {
+        this.blocker=infrastructure?.status==='BLOCKED'?infrastructure.failureCode:'VERIFIED_BROWSER_HANDOFF_REQUIRED';
+        await this.store.savePolicy({...policy,mode:'BLOCKED',revision:policy.revision+1});
+        return;
+      }
       const infrastructureReady =
         !infrastructure ||
         ['CLEARED', 'RETRY_ADMITTED'].includes(infrastructure.status);
       const editorialTts=editorialBatch&&process.env.STUDIO_AUTOMATION_EDITORIAL_TTS_SESSION;
-      const ttsRecoveries=batches.filter(batch=>(editorialBatch?
+      const ttsRecoveries=batches.filter(batch=>!process.env.STUDIO_AUTOMATION_COLLECTION_BATCH&&(editorialBatch?
         editorialTts&&batch.id===editorialBatch:
         !savedOnly||batch.id===savedOnly&&!!continuation)&&days.some(day=>day.reservations.some(slot=>slot.batchId===batch.id&&slot.dispatch)));
       let ttsWait=ttsRecoveries.find(batch=>{const wait=activeTtsRecovery(batch);return wait&&wait.status!=='RESOLVED';});
@@ -1017,7 +1124,7 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
           }
         }
       }
-      if(!savedOnly&&!editorialBatch&&!ttsWait&&canRecover&&infrastructureReady&&!this.pipeline.hasActiveAuto()&&!this.studio.hasHeavyWorker()){
+      if(!process.env.STUDIO_AUTOMATION_COLLECTION_BATCH&&!savedOnly&&!editorialBatch&&!ttsWait&&canRecover&&infrastructureReady&&!this.pipeline.hasActiveAuto()&&!this.studio.hasHeavyWorker()){
         for(const batch of ttsRecoveries){
           if(!batch.dispatch?.recovery?.cacheOnly||batch.status!=='FAILED'||batch.ttsWait)continue;
           const adopted=await this.pipeline.adoptTtsResourceWait(batch.id);
@@ -1089,7 +1196,7 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
       const pendingEdit = day.reservations.find(
         (x) => x.kind === 'RERENDER' && active(x),
       );
-      if (pendingEdit) {
+      if (pendingEdit && !process.env.STUDIO_AUTOMATION_COLLECTION_BATCH) {
         await this.launchRevision(day.dayKey, pendingEdit.id);
         return;
       }
@@ -1144,6 +1251,11 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
         aiLimit,
         attempts,
       );
+      if(!saved && scope){
+        this.blocker=providerBlocker??(aiLimit<=0?'AI_BUDGET_EXHAUSTED':'SAVED_COLLECTIONS_SETTLED');
+        await this.store.savePolicy({...policy,mode:'DISABLED',collectionScope:undefined,revision:policy.revision+1});
+        return;
+      }
       if ((aiLimit <= 0 || attempts <= 0) && !saved) {
         this.blocker = providerBlocker ?? (attempts <= 0 ? 'CANDIDATE_BUDGET_EXHAUSTED' : 'AI_BUDGET_EXHAUSTED');
         return;

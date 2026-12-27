@@ -27,8 +27,31 @@ export interface ResourceMonitor {
   close(): Promise<boolean>;
 }
 
-export async function probeNativeBrowserMonitor() {
+// A local cleanup latch can be relaxed only for a native, browser-free probe.
+let reprobeInFlight = false;
+let probeOwner: BrowserResourceGuard | undefined;
+export async function probeNativeBrowserMonitor(verifyAbsent?: () => Promise<void>) {
+  if (active || reprobeInFlight) throw Error('CONVERSATION_BROWSER_BUSY_OR_CLEANUP_UNVERIFIED');
+  const blocked = cleanupBlocked;
+  if (blocked && !verifyAbsent) throw Error('CONVERSATION_BROWSER_CLEANUP_UNVERIFIED');
+  reprobeInFlight = true;
+  try {
+    await verifyAbsent?.();
+    if (active) throw Error('CONVERSATION_BROWSER_BUSY_OR_CLEANUP_UNVERIFIED');
+    cleanupBlocked = false;
+    const result = await sampleNativeMonitor();
+    await verifyAbsent?.();
+    if (blocked && !result.healthy) cleanupBlocked = true;
+    return result;
+  } catch (error) {
+    if (blocked) cleanupBlocked = true;
+    throw error;
+  } finally { probeOwner = undefined; reprobeInFlight = false; }
+}
+
+async function sampleNativeMonitor() {
   const guard = new BrowserResourceGuard(4500);
+  probeOwner = guard;
   try {
     await guard.start();
     const deadline = performance.now() + 2600;
@@ -280,7 +303,7 @@ type BrowserLike = { close(): Promise<void>; process(): ChildProcess | null };
 let active = false,
   cleanupBlocked = false;
 export function assertBrowserResourceHandoff() {
-  if (active || cleanupBlocked) throw Error('RESOURCE_BROWSER_CLEANUP_UNVERIFIED');
+  if (active || cleanupBlocked || reprobeInFlight) throw Error('RESOURCE_BROWSER_CLEANUP_UNVERIFIED');
 }
 
 /** One lifecycle: monitor begins BEFORE launch; close/verification completes BEFORE another launch. */
@@ -329,7 +352,7 @@ export class BrowserResourceGuard {
     this.report.monitor = monitor.diagnostics;
   }
   async start() {
-    if (active || cleanupBlocked)
+    if (active || cleanupBlocked || (reprobeInFlight && this !== probeOwner))
       throw Error('CONVERSATION_BROWSER_BUSY_OR_CLEANUP_UNVERIFIED');
     active = true;
     this.acquired = true;

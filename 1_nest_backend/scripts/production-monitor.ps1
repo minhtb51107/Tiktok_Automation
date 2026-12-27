@@ -30,6 +30,16 @@ $script:monitorBlockers = @{
     CONVERSATION_RESOURCE_GUARD_STOP_PHYSICAL = 'Lượt thu thập đã dừng khẩn cấp vì RAM khả dụng xuống dưới ngưỡng bảo vệ (256 MiB).'
     CONVERSATION_RESOURCE_GUARD_STOP_COMMIT = 'Lượt thu thập đã dừng vì bộ nhớ ảo dự phòng xuống dưới ngưỡng bảo vệ.'
     DISCOVERY_EXHAUSTED = 'Đã dùng hết số lượt tìm nguồn cho phép trong ngày.'
+    AUTOMATION_BLOCKED = 'Chính sách sản xuất đang bị chặn.'
+    SAVED_COLLECTION_REQUIRES_FRESH_EVIDENCE = 'Bản lưu quá 24 giờ, cần kiểm chứng lại đúng nguồn.'
+    SAVED_COLLECTION_SCOPE_MISMATCH = 'Phiên chạy không khớp phạm vi lô đã lưu.'
+    CONVERSATION_BROWSER_CLEANUP_UNVERIFIED = 'Chưa xác minh trình duyệt và bộ giám sát đã thoát.'
+    BROWSER_AUDIT_INCOMPLETE = 'Thiếu bằng chứng thoát worker. Giữ chặn đến khi xác minh quyền sở hữu.'
+    BROWSER_OWNERSHIP_UNVERIFIED = 'Chưa đủ bằng chứng xác định tiến trình của phiên bị gián đoạn.'
+    VERIFIED_BROWSER_HANDOFF_REQUIRED = 'Chưa có kết quả kiểm tra hạ tầng hợp lệ cho lô đã lưu.'
+    SAVED_SOURCE_RECHECK_INTERRUPTED = 'Kiểm tra lại nguồn bị gián đoạn. Cần xác minh trình duyệt đã thoát.'
+    SAVED_REPLY_NOT_RECONFIRMED = 'Chưa đối chiếu được đầy đủ bình luận đã lưu.'
+    SAVED_COLLECTIONS_SETTLED = 'Đã xử lý hết checkpoint đủ điều kiện trong lô.'
     DISCOVERY_RECOVERY_COOLDOWN = 'Đang tạm nghỉ ngắn trước khi thử tìm nguồn lại.'
     CONTENT_FIRST_AUTHORIZED_SOURCE_REQUIRED = 'Cần cấu hình nguồn công khai trong phạm vi được phép thu thập và sử dụng.'
     CONTENT_FIRST_FEED_ACCESS_RESTRICTED = 'Các nguồn đã cấu hình đang hạn chế truy cập.'
@@ -64,6 +74,9 @@ $script:monitorActions = @{
     CONVERSATION_RESOURCE_GUARD_STOP_COMMIT = 'Giải phóng bộ nhớ hệ thống trước khi chạy lại lượt thu thập.'
     DISCOVERY_FAILED = 'Kiểm tra lại kết nối mạng hoặc trạng thái truy cập nguồn, nhấn [R] để xem chẩn đoán.'
     DISCOVERY_EXHAUSTED = 'Chờ sang ngày sản xuất mới hoặc tăng số lượt tìm nguồn trong chính sách.'
+    BROWSER_WORKERS_UNVERIFIED = 'Không xác minh được PID. Chờ worker thoát rồi chạy Check -ReprobeBrowser; không tự tắt Chrome ngoài dự án.'
+    BROWSER_NATIVE_PROBE_FAILED = 'Kiểm tra RAM, commit, monitor rồi chạy lại Check -ReprobeBrowser.'
+    CONVERSATION_BROWSER_CLEANUP_UNVERIFIED = 'Khi worker đã dừng, chạy Check -BatchPilot -ReprobeBrowser với DataRoot và BatchId của sự cố.'
     DISCOVERY_RECOVERY_COOLDOWN = 'Đang chờ tự động thử lại, không cần thao tác.'
     SOURCE_COOLDOWN = 'Giữ tiến trình mở, hệ thống sẽ tự tiếp tục sau khi hết thời gian hạ nhiệt nguồn.'
     RESOURCE_BLOCKED = 'Giải phóng thêm RAM (tối thiểu >256 MiB) hoặc dung lượng ổ đĩa (tối thiểu >3 GiB).'
@@ -530,7 +543,9 @@ function Get-MonitorDayFunnel([string]$Root,$Day,$FallbackBatch,$Now) {
             $meta=Get-MonitorCollectionMeta $Root ([string]$r.collectionId) $sid
             $title=if($meta){$meta.title}else{$null}
             $isParked=($r.status -eq 'PENDING_EDITORIAL' -or ($r.status -eq 'AI_FAILED' -and (@($r.warnings) -contains 'AI_RATE_LIMITED' -or @($r.warnings) -contains 'AI_PROVIDER_COOLDOWN' -or @($r.warnings) -contains 'AI_PROVIDER_RETRY_LIMIT')))
-            if ($isParked -and $meta -and $meta.observedAt -and !$r.sessionId -and !$r.reviewDeferral) {
+            if ($isParked -and $meta -and $meta.observedAt -and !$r.sessionId -and !$r.reviewDeferral -and
+                ($r.status -ne 'PENDING_EDITORIAL' -or $r.collectionSupply.feasible -ne $false) -and
+                ($null -eq $b.browserInfrastructure -or $b.browserInfrastructure.cleanupVerified -eq $true)) {
                 $obs=Get-MonitorLocalTime $meta.observedAt
                 if ($obs -and $Now -and ($Now - $obs).TotalHours -le 24) {
                     $savedContinuations++
@@ -718,8 +733,9 @@ function Get-MonitorSnapshot([string]$Root,$Status,$State,$Started,$Now) {
     if ($online) {
         $blocker=if($Status.policy.mode -eq 'ENABLED' -and $aiAvail){$aiAvail.code}else{$Status.blocker}
         if (!$blocker -and $wait.status -eq 'WAITING') { $blocker='TTS_RESOURCE_WAIT' }
-        if (!$blocker -and $batch.status -in @('FAILED','BLOCKED') -and $batch.dispatch.dayKey -eq $dayKey) {
-            $blocker=@(@($row.warnings)+@($batch.errors) | Where-Object {$_ -match '^[A-Z][A-Z0-9_]{3,100}$'} | Select-Object -First 1)[0]
+        if ($batch.status -in @('FAILED','BLOCKED') -and $batch.dispatch.dayKey -eq $dayKey) {
+            # The status API owns the active blocker. Do not revive failures from settled jobs.
+            $historicalError=@(@($row.warnings)+@($batch.errors) | Where-Object {$_ -match '^[A-Z][A-Z0-9_]{3,100}$'} | Select-Object -First 1)[0]
         }
     } elseif ($Started) {
         $blocker='API_UNAVAILABLE'
@@ -771,7 +787,18 @@ function Get-MonitorSnapshot([string]$Root,$Status,$State,$Started,$Now) {
         $nextWindow=Get-MonitorNextDayReset $Now $policy.schedule
     }
 
+    $infra=if($online){$Status.infrastructure}else{Get-MonitorJson (Join-Path $Root 'automation/infrastructure/browser.json')}
+    $infraStopped=$infra.status -in @('BLOCKED','PROBING','COOLDOWN')
+    if ($infraStopped) { $blocker=if($infra.lastProbeFailure){$infra.lastProbeFailure}else{$infra.failureCode} }
+    elseif ($policy.mode -eq 'BLOCKED' -and !$blocker) { $blocker='AUTOMATION_BLOCKED' }
     $funnel=Get-MonitorDayFunnel $Root $day $batch $Now
+    $funnel.savedPendingVerification=0
+    if ($infraStopped -or $policy.mode -eq 'BLOCKED' -or !$online) { $funnel.savedContinuations=0; $funnel.savedContinuationExpiry=$null }
+    elseif ($online -and $null -ne $Status.savedContinuations) {
+        $funnel.savedPendingVerification=[int]$Status.savedPendingVerification
+        $funnel.savedContinuations=[int]$Status.savedContinuations
+        if (!$funnel.savedContinuations) { $funnel.savedContinuationExpiry=$null }
+    }
     $events=@(foreach($e in @($batch.stageEvents | Select-Object -Last 8)) {
         $index=Get-MonitorStageIndex $e.stage
         $label=if($index -ge 0){$script:monitorPhases[$index]}else{Get-MonitorText $e.stage}
@@ -793,6 +820,7 @@ function Get-MonitorSnapshot([string]$Root,$Status,$State,$Started,$Now) {
         dailyLimit=$dailyLimit; remainingVideos=$remaining
         ledger=$ledger; aiAvailability=$aiAvail; aiRecovery=$aiRecovery; resource=(Get-MonitorResources $Root $Now)
         blocker=$blocker; historicalError=$historicalError; offlineConstraints=$offlineConstraints
+        infrastructure=$infra; productionPower=$Status.productionPower
         retry=$retry; nextWindow=$nextWindow; lastSessionAt=$lastSessionAt
         batch=$batch; latestBatchId=$batch.id; latestBatchStatus=$batch.status; latestBatchStage=$batch.stage
         stageStart=$stageStart; batchStart=$batch.startedAt; sourceStart=$reservation.createdAt
@@ -913,14 +941,14 @@ function New-MonitorBoxWrapped([string]$Prefix,[string]$Text,[int]$Width=94,[str
 }
 
 function Get-MonitorStateBadge($View) {
-    if (!$View.online -and $View.started) {
+    if (!$View.online -and $View.started -and $View.policy.mode -ne 'BLOCKED' -and $View.infrastructure.status -ne 'BLOCKED') {
         return @{label='MẤT KẾT NỐI';pill=' ! MẤT KẾT NỐI BACKEND ';fg='White';bg='DarkRed';border='Red';tone='Red'}
+    }
+    if ($View.policy.mode -eq 'BLOCKED' -or $View.infrastructure.status -in @('BLOCKED','PROBING')) {
+        return @{label='BỊ CHẶN';pill=' ! HỆ THỐNG BỊ CHẶN ';fg='White';bg='DarkRed';border='Red';tone='Red'}
     }
     if (!$View.online) {
         return @{label='BACKEND ĐÃ TẮT';pill=' ○ BACKEND ĐÃ TẮT ';fg='Black';bg='DarkGray';border='DarkGray';tone='Yellow'}
-    }
-    if ($View.policy.mode -eq 'BLOCKED') {
-        return @{label='BỊ CHẶN';pill=' ! HỆ THỐNG BỊ CHẶN ';fg='White';bg='DarkRed';border='Red';tone='Red'}
     }
     if ($View.status.active) {
         return @{label='ĐANG SẢN XUẤT';pill=' ● ĐANG SẢN XUẤT ';fg='Black';bg='Green';border='DarkCyan';tone='Green'}
@@ -973,6 +1001,16 @@ function Get-MonitorFrame($View,[int]$FrameNumber,[int]$BoxWidth=98) {
 
     # ── PANEL 1: TRẠNG THÁI HIỆN TẠI & VIỆC CẦN LÀM ──
     & $add (New-MonitorBoxTop 'TRẠNG THÁI HIỆN TẠI' $w $badge.border 'Cyan')
+    if ($View.online -and $View.productionPower.gapAt) {
+        $renewal=if($View.productionPower.renewedAt -and ([datetimeoffset]$View.productionPower.renewedAt -ge [datetimeoffset]$View.productionPower.gapAt)){'Đã cấp lại yêu cầu.'}else{'Chưa xác minh cấp lại.'}
+        & $add (New-MonitorBoxWrapped 'Windows: ' ("Khoảng ngắt lớn nhất: {0:N1}s. {1}" -f ($View.productionPower.maximumGapMs/1000),$renewal) $w 'DarkGray' 'Yellow' $badge.border)
+    }
+    if ($View.online -and $View.productionPower.state -eq 'FAILED') {
+        & $add (New-MonitorBoxWrapped 'Windows: ' 'Yêu cầu chống ngủ chưa được xác nhận. Xem log backend.' $w 'DarkGray' 'Yellow' $badge.border)
+    }
+    if ($View.online -and $View.productionPower.state -eq 'HELD') {
+        & $add (New-MonitorBoxWrapped 'Windows: ' 'Đang giữ yêu cầu chạy nền cho worker.' $w 'DarkGray' 'Cyan' $badge.border)
+    }
     $modeLabel=switch($View.policy.mode){'ENABLED'{'Bật tự động'} 'DRAINING'{'Đang hoàn tất để dừng'} 'BLOCKED'{'Bị chặn'} default{'Đang tắt'}}
     $uptime=if($View.online){Format-MonitorElapsed $View.started $View.now}else{'—'}
     & $add (New-MonitorBoxRow @(
@@ -984,7 +1022,9 @@ function Get-MonitorFrame($View,[int]$FrameNumber,[int]$BoxWidth=98) {
 
     if (!$View.online -and !$View.started) {
         # Backend OFF — clearly separate inactivity reason from historical data!
-        $why=if($View.policy.mode -eq 'ENABLED'){
+        $why=if ($View.policy.mode -eq 'BLOCKED' -or $View.infrastructure.status -in @('BLOCKED','PROBING','COOLDOWN')) {
+            "Backend đang tắt. $(Get-MonitorBlockerText $View.blocker) [$($View.blocker)]"
+        }elseif($View.policy.mode -eq 'ENABLED'){
             'Backend đã dừng nhưng chính sách vẫn ở trạng thái bật — checkpoint phiên trước được bảo toàn an toàn.'
         }else{
             'Backend chưa khởi chạy (dịch vụ sản xuất đang tắt). Không có tiến trình thu thập, AI hay render nào đang chạy.'
@@ -1005,6 +1045,11 @@ function Get-MonitorFrame($View,[int]$FrameNumber,[int]$BoxWidth=98) {
         if ($View.offlineConstraints -contains 'VIDEO_TARGET_REACHED') {
             $condParts += "Đã đủ mục tiêu hôm nay ($($View.usage.newVideos)/$($View.policy.dailyVideoLimit) video)."
         }
+        if ($View.infrastructure.status -in @('BLOCKED','PROBING','COOLDOWN')) {
+            $condParts += "Lô $($View.infrastructure.batchId). Xác minh worker đã thoát, chạy Check -ReprobeBrowser trước khi bật lại."
+        } elseif ($View.policy.mode -eq 'BLOCKED') {
+            $condParts += 'Cần xử lý điều kiện chặn trước khi khởi động lại Daily.'
+        }
         $condText=if($condParts.Count){
             ($condParts -join ' ') + $(if($View.nextWindow){" Mốc mở lại sớm nhất: $(Format-MonitorTime $View.nextWindow)."}else{''})
         }else{
@@ -1012,13 +1057,16 @@ function Get-MonitorFrame($View,[int]$FrameNumber,[int]$BoxWidth=98) {
         }
         & $add (New-MonitorBoxWrapped 'Điều kiện tiếp: ' $condText $w 'DarkGray' 'White' $badge.border)
     } elseif ($View.status.active) {
-        $activeHint=if($View.continuing){'Đang chạy tiếp từ bộ dữ liệu đã thu thập trước đó (không thu thập lại).'
+        $activeHint=if($View.continuing -and $View.policy.collectionScope){'Đang tiếp tục checkpoint, kiểm tra permalink nếu quá hạn. Không tìm bài mới.'}elseif($View.continuing){'Đang chạy tiếp từ bộ dữ liệu đã thu thập trước đó (không thu thập lại).'
         }else{'Hệ thống đang tự động xử lý bài viết theo tuần tự (1 tiến trình nặng tại một thời điểm).'}
         & $add (New-MonitorBoxWrapped 'Hoạt động:      ' $activeHint $w 'DarkGray' 'Green' $badge.border)
     } else {
         $reasonText=if($View.blocker){Get-MonitorBlockerText $View.blocker}elseif($View.policy.mode -eq 'DISABLED'){'Tự động hóa đang tắt theo yêu cầu người dùng.'}else{'Hệ thống đang chờ lượt sản xuất kế tiếp.'}
         & $add (New-MonitorBoxWrapped 'Tình trạng:     ' $reasonText $w 'DarkGray' $badge.tone $badge.border)
         $condPieces=@()
+        if ($View.infrastructure.status -in @('BLOCKED','PROBING','COOLDOWN')) {
+            $condPieces += "Lô $($View.infrastructure.batchId). Xác minh tiến trình và bộ nhớ trước khi tiếp tục."
+        }
         if ($View.blocker -eq 'INVENTORY_FULL' -and $View.policy.maxPendingVideos -gt 0) {
             $condPieces += "Cần giải phóng ít nhất 1 chỗ trống (kho dưới $($View.policy.maxPendingVideos)/$($View.policy.maxPendingVideos)) để tự động tiếp tục"
         }
@@ -1027,6 +1075,9 @@ function Get-MonitorFrame($View,[int]$FrameNumber,[int]$BoxWidth=98) {
         if ($View.funnel.savedContinuations -gt 0) {
             $expStr=if($View.funnel.savedContinuationExpiry){" (còn hạn đến $(Format-MonitorShortTime $View.funnel.savedContinuationExpiry))"}else{''}
             $condPieces += "$($View.funnel.savedContinuations) bộ dữ liệu đã thu thập sẵn sàng chạy tiếp$expStr"
+        }
+        if ($View.funnel.savedPendingVerification -gt 0) {
+            $condPieces += "$($View.funnel.savedPendingVerification) checkpoint cần kiểm chứng lại nguồn trước khi biên tập"
         }
         if ($condPieces.Count) {
             & $add (New-MonitorBoxWrapped 'Điều kiện tiếp: ' ($condPieces -join ' · ') $w 'DarkGray' 'Cyan' $badge.border)

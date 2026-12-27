@@ -41,7 +41,7 @@ export interface QualityProvider {
   discoverFeed?(url:string,audit:(event:DiscoveryAudit)=>void,limit:number,options:DiscoveryOptions):Promise<PopularityCandidate[]>;
   enrich(url:string,audit?:(event:PublicAccessAudit)=>void,budget?:ConversationCollectionBudget):Promise<ThreadCollection>;
 }
-export interface QualityRun {schemaVersion:typeof DATA_SCHEMA;version:'content-discovery/1';discoveryProvider?:DiscoveryProviderId;diagnosis?:{stage:string;outcome:DiscoveryOutcome};accessAudits?:DiscoveryAudit[];configHash:string;captureHashes:Record<string,string>;id:string;request:QualityRequest;execution:'LIVE'|'SYNTHETIC';status:'RUNNING'|'COMPLETED'|'PARTIAL'|'BLOCKED';stage:string;startedAt:string;completedAt:string|null;elapsedMs:number;keywordCursor:number;targetCursor:number;attemptedRootIds?:string[];candidates:PopularityCandidate[];urls:string[]|null;collections:ThreadCollection[];imports:string[];errors:string[];result:ReturnType<typeof rankConversations>|null;history:Array<{at:string;stage:string}>}
+export interface QualityRun {supplyStop?:{reason:'EDITORIAL_HANDOFF';completed:number;target:number};schemaVersion:typeof DATA_SCHEMA;version:'content-discovery/1';discoveryProvider?:DiscoveryProviderId;diagnosis?:{stage:string;outcome:DiscoveryOutcome};accessAudits?:DiscoveryAudit[];configHash:string;captureHashes:Record<string,string>;id:string;request:QualityRequest;execution:'LIVE'|'SYNTHETIC';status:'RUNNING'|'COMPLETED'|'PARTIAL'|'BLOCKED';stage:string;startedAt:string;completedAt:string|null;elapsedMs:number;keywordCursor:number;targetCursor:number;attemptedRootIds?:string[];candidates:PopularityCandidate[];urls:string[]|null;collections:ThreadCollection[];imports:string[];errors:string[];result:ReturnType<typeof rankConversations>|null;history:Array<{at:string;stage:string}>}
 export interface ContentSearchRequest {requestId:string;query:string;limit:10|20|30;priority:'BALANCED'|'HOT'|'RECENT';minInteractions:number;maxRunMs:number}
 export interface ContentSearchRun {schemaVersion:typeof DATA_SCHEMA;version:'content-search/1';discoveryProvider?:DiscoveryProviderId;diagnosis?:DiscoveryOutcome;urlCandidates?:Array<{url:string;handle:string}>;id:string;request:ContentSearchRequest;execution:'LIVE'|'SYNTHETIC';status:'RUNNING'|'COMPLETED'|'PARTIAL'|'BLOCKED';stage:'SEARCHING'|'RESULTS_READY'|'COLLECTING_REPLIES'|'STOPPED';startedAt:string;completedAt:string|null;elapsedMs:number;candidates:PopularityCandidate[];ranking:ReturnType<typeof rankCandidates>|null;results:Array<{url:string;post:NonNullable<PopularityCandidate['post']>;relevanceScore:number;relevanceMatchedTerms:string[];popularityScore:number|null;supplyScore:number|null;coverage:string;rankingReasons:string[]}>;collections:ThreadCollection[];collectionHashes:Record<string,string>;conversationIds:Record<string,string>;accessAudits:DiscoveryAudit[];errors:string[]}
 export function contentSearchRequest(b:any):ContentSearchRequest {
@@ -49,7 +49,20 @@ export function contentSearchRequest(b:any):ContentSearchRequest {
   if(!/^[\w-]{1,100}$/.test(b?.requestId??'')||!query||query.length>120||![10,20,30].includes(limit)||!['BALANCED','HOT','RECENT'].includes(priority)||!Number.isSafeInteger(minInteractions)||minInteractions<0||minInteractions>1_000_000_000||!Number.isInteger(maxRunMs)||maxRunMs<1000||maxRunMs>600000)throw Error('QUALITY_INVALID_SEARCH_REQUEST');
   return {requestId:b.requestId,query,limit,priority,minInteractions,maxRunMs};
 }
+export function batchSupplyReady(supplies: ThreadCollection[], target:number, elapsedMs:number, maxRunMs:number) {
+  // A feasible duration is a lead, not a conversion. Allow a spare when acquisition is cheap.
+  const plausible=supplies.filter(c=>c.acquisition?.supply?.feasible===true);
+  const distinct=new Set(plausible.map(c=>c.root.id)).size;
+  if(!distinct || !Number.isInteger(target) || target<1) return false;
+  const remaining=maxRunMs-elapsedMs;
+  const meanCost=elapsedMs/Math.max(1,supplies.length);
+  // Spend at most one additional average collection interval on a spare.
+  if(remaining<=meanCost*1.5 || elapsedMs>=120000) return true;
+  return distinct>=target+(elapsedMs<60000?1:0);
+}
+
 interface DiscoveryCheckpoint {
+  productionTarget?: number;
   runStarted?(run: QualityRun): Promise<void>;
   collectionSaved?(run: QualityRun, collection: ThreadCollection, index: number): Promise<void>;
 }
@@ -196,6 +209,12 @@ export class ContentDiscovery {
       await checkpoint?.collectionSaved?.(r,collection,r.collections.indexOf(collection));
       if(collection.sourceCapture){const input=crawlerInput(collection.sourceCapture,r.id,this.provider.execution==='SYNTHETIC');if(input){const imported=await this.data.import([input],collection.root.provenance.observedAt);if(!r.imports.includes(imported.id))r.imports.push(imported.id);await new GoldShadowEngine(this.data).evaluateImport(imported.id);}}
       r.targetCursor++;await this.save(r);
+      if(r.request.contentFirst && r.request.collectionBudget?.adaptiveNarrationSpeed && checkpoint?.productionTarget &&
+        batchSupplyReady(r.collections,checkpoint.productionTarget,this.now()-Date.parse(r.startedAt),r.request.maxRunMs)){
+        r.supplyStop={reason:'EDITORIAL_HANDOFF',completed:r.collections.length,target:checkpoint.productionTarget};
+        await this.save(r);
+        break;
+      }
     }
     r.status=r.errors.length&&!r.collections.length?'PARTIAL':'COMPLETED';r.stage='WAITING_HUMAN_REVIEW';
   }catch(e){r.diagnosis={stage:r.stage,outcome:discoveryFailure(e)};const code=e instanceof Error?e.message:'QUALITY_FAILED';r.errors.push(/^[A-Z0-9_]+$/.test(code)?code:'QUALITY_FAILED');r.status=isBlockedDiscovery(code)?'BLOCKED':'PARTIAL';r.stage='STOPPED_NO_AUTOMATIC_RETRY';}

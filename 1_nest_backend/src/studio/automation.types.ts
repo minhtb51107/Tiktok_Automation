@@ -6,6 +6,7 @@ export const CONTENT_FIRST_LABEL = 'Khám phá Threads';
 export interface AutomationPolicy {
   schemaVersion: 'automation-policy/1';
   revision: number;
+  collectionScope?: string;
   mode: AutomationMode;
   timezone: 'Asia/Ho_Chi_Minh';
   schedule: { enabled: boolean; start: string; end: string };
@@ -55,6 +56,8 @@ export interface AutomationInfrastructureRecovery {
   schemaVersion: 'automation-infrastructure/1';
   id: 'browser';
   failureCode: string;
+  handoff?: {ownedPids:number[];maxGapMs:number;verifiedAt:string};
+  lastProbeFailure?:string;
   consecutiveFailures: number;
   lastFailureAt: string;
   nextProbeAt: string | null;

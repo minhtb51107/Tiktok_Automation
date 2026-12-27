@@ -459,6 +459,27 @@ export class ConversationEngine {
       return run;
     }
   }
+  verifySavedConversation(saved:ThreadCollection, current:ThreadCollection, now=Date.now()) {
+    const url=canonicalPost(saved.root.url)?.url;
+    if(!url || this.provider.execution!=='LIVE')throw Error('SAVED_COLLECTION_INVALID_IDENTITY');
+    this.validateCollection(saved,url,'LIVE');
+    this.validateCollection(current,url,'LIVE');
+    const same=(a:ThreadCollection['root']|ThreadCollection['replies'][number],
+                b:ThreadCollection['root']|ThreadCollection['replies'][number])=>{
+      const at=Date.parse(b?.provenance?.observedAt);
+      return Number.isFinite(at)&&at<=now&&now-at<=24*60*60_000&&
+        a.id===b.id&&canonicalPost(a.url)?.url===canonicalPost(b.url)?.url&&
+        a.author.handle===b.author.handle&&a.originalText===b.originalText;
+    };
+    if(!same(saved.root,current.root))throw Error('SAVED_ROOT_CHANGED_OR_EXPIRED');
+    const byId=new Map(current.replies.map(row=>[row.id,row]));
+    for(const reply of saved.replies){
+      const observed=byId.get(reply.id);
+      if(!observed || !same(reply,observed) || observed.parentId!==reply.parentId || observed.rootId!==reply.rootId)
+        throw Error('SAVED_REPLY_NOT_RECONFIRMED');
+    }
+  }
+
   private validateCollection(
     c: ThreadCollection,
     url: string,

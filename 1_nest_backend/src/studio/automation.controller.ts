@@ -51,6 +51,10 @@ export class AutomationController {
     this.authorize(req);
     return this.automation.configure(body, 'STOP');
   }
+  @Post('reprobe-browser') reprobeBrowser(@Req() req: Request, @Body() body: {batchId:string}) {
+    this.authorize(req);
+    return this.automation.reprobeBrowser(body?.batchId);
+  }
   @Post('prepare-shutdown') prepareShutdown(@Req() req: Request) {
     this.authorize(req);
     return this.automation.prepareRuntimeShutdown();
