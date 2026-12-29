@@ -1,0 +1,748 @@
+{
+  "protocol": {
+    "inputs": "e15563f1716c5b64e488e931215ce7868ef4a5732380de39f19f7a4986803f94",
+    "implementation": "13a8b83c663b8889ccffb068f4c3ceceb91d0b87ae516297ba409945edb52e9f",
+    "compiledReference": "f3992f2af5b618a8f7a611b16ad060c7869ba620bebfd11bcf479b5359fd6a26",
+    "devScores": "49f8b898b09a587c27ac053c4806f5a441f7b1a16b06f7643fab834938fef6ae",
+    "reference": "8f843537cd1c72780ec40c302250565bcfc5d30bd48dc980268c0dbffbd396f0",
+    "blind": "7067908b313d005646e1795c79a6ec7cf6c0510112b162c160444254c576c535",
+    "heldOut": 32,
+    "baseline": "0567049dc27768b8462b53939ac242ceb17f1bf8",
+    "protocol": "stage-a/1.0",
+    "primary": "distinct saved sessions, no pronunciation overrides, fixed speed, same source IDs for speech-only",
+    "secondary": "collection supply proxy; pre-provider eligibility; candidates are not approvals",
+    "ablations": [
+      "base",
+      "speech",
+      "rank",
+      "joint"
+    ],
+    "closeUtility": 3,
+    "reserveUtility": 5,
+    "spareInspection": 12,
+    "safety": "No semantic acceptance without independent adjudication."
+  },
+  "rawSha256": {
+    "manifest": "e15563f1716c5b64e488e931215ce7868ef4a5732380de39f19f7a4986803f94",
+    "lock": "7d35c82ff1eda2d1d1d242e8174a0a29e512b2b999c95a764c16779097b181ca",
+    "before": "8f843537cd1c72780ec40c302250565bcfc5d30bd48dc980268c0dbffbd396f0",
+    "blind-dev": "9d6500e4e36eda4282056d92f47dc8ca4451dee67f5b754a275a70d57b844762",
+    "blind-eval": "7067908b313d005646e1795c79a6ec7cf6c0510112b162c160444254c576c535",
+    "http-baseline": "3bf5aad6699c726643808191c864f5e8bfe752eb3cb4aae1efdcca79e9b2fa45",
+    "http-optimized": "5c83ff0f9a4bab3304a2aee432d12d63ba8654a7cdab31f2ecea244c3197b3c9",
+    "candidate-dev": "49f8b898b09a587c27ac053c4806f5a441f7b1a16b06f7643fab834938fef6ae",
+    "ablation-candidate-dev": "8233190d1b57e288785be6060a3637f2a595c072c256afe5ce9ed8db696dc88c",
+    "eval": "91b05862c8adb63b632f55a463999c8c049b7a4e3fe8342ef5b724108cddf36e",
+    "ablation-eval": "0b72d82720fcbb37673ef3cc5685d7ffa25286f6f7d7cabcc21acc2dd13fb44f",
+    "regression-a": "5374bacbae9dd51c4ef2d645b200edc9633c53ee2906fd48aefd0ddce3f6afa7",
+    "regression-final-stage-a": "3a0a646cd633912af4dde787e8c7d7eaa044183555a4c63d0519988f001e18d0"
+  },
+  "counts": {
+    "dev": {
+      "collections": 120,
+      "replies": 1438
+    },
+    "gap": {
+      "collections": 31,
+      "replies": 319
+    },
+    "eval": {
+      "collections": 32,
+      "replies": 415
+    },
+    "overlap": {
+      "collections": 5,
+      "replies": 96
+    },
+    "audit": {
+      "collections": 4,
+      "replies": 80
+    }
+  },
+  "snapshotFiles": 879,
+  "environment": {
+    "platform": "win32",
+    "release": "10.0.26300",
+    "node": "v20.19.1",
+    "nest": "11.1.23"
+  },
+  "gates": {
+    "tts": "NOT VERIFIED",
+    "critical": "NOT VERIFIED",
+    "sequentialHttp": "PASS",
+    "generalization": "NOT VERIFIED"
+  },
+  "http": {
+    "baseline": {
+      "n": 100,
+      "coldMs": 9012.8204,
+      "p50": 3806.5782,
+      "p95": 5609.9423,
+      "p99": 7029.7939,
+      "max": 9012.8204,
+      "over150ms": 100,
+      "fileReads": 21700,
+      "coldReads": 217,
+      "warmReads": [
+        217
+      ],
+      "observedCounters": [
+        0,
+        0
+      ]
+    },
+    "optimized": {
+      "n": 100,
+      "coldMs": 914.7851,
+      "p50": 33.6229,
+      "p95": 42.757,
+      "p99": 100.6605,
+      "max": 914.7851,
+      "over150ms": 1,
+      "fileReads": 4141,
+      "coldReads": 181,
+      "warmReads": [
+        40
+      ],
+      "observedCounters": [
+        0,
+        0
+      ]
+    }
+  },
+  "folds": {
+    "dev": {
+      "mode": "dev",
+      "draft": {
+        "base": {
+          "ready": [
+            6,
+            23,
+            26.09,
+            12.55,
+            46.47
+          ],
+          "positive": 0,
+          "negative": 0,
+          "pairedTwoSided": 1,
+          "warned": 12,
+          "material": 26,
+          "request": 11,
+          "targets": 26,
+          "bytes": 13509,
+          "feasibleFirst": [
+            12,
+            45,
+            26.67,
+            15.96,
+            41.04
+          ],
+          "scenario": {
+            "ids": 260,
+            "metered": 255,
+            "tokens": 263768,
+            "usd": 0.0712916
+          }
+        },
+        "speech": {
+          "ready": [
+            10,
+            23,
+            43.48,
+            25.63,
+            63.19
+          ],
+          "positive": 4,
+          "negative": 0,
+          "pairedTwoSided": 0.125,
+          "warned": 12,
+          "material": 6,
+          "request": 5,
+          "targets": 6,
+          "bytes": 4799,
+          "feasibleFirst": [
+            14,
+            45,
+            31.11,
+            19.53,
+            45.67
+          ],
+          "scenario": {
+            "ids": 254,
+            "metered": 249,
+            "tokens": 228120,
+            "usd": 0.0633932
+          }
+        },
+        "rank": {
+          "ready": [
+            7,
+            23,
+            30.43,
+            15.6,
+            50.87
+          ],
+          "positive": 1,
+          "negative": 0,
+          "pairedTwoSided": 1,
+          "warned": 11,
+          "material": 24,
+          "request": 10,
+          "targets": 24,
+          "bytes": 11969,
+          "feasibleFirst": [
+            14,
+            45,
+            31.11,
+            19.53,
+            45.67
+          ],
+          "scenario": {
+            "ids": 259,
+            "metered": 254,
+            "tokens": 257510,
+            "usd": 0.0699004
+          }
+        },
+        "joint": {
+          "ready": [
+            10,
+            23,
+            43.48,
+            25.63,
+            63.19
+          ],
+          "positive": 4,
+          "negative": 0,
+          "pairedTwoSided": 0.125,
+          "warned": 11,
+          "material": 6,
+          "request": 5,
+          "targets": 6,
+          "bytes": 4799,
+          "feasibleFirst": [
+            17,
+            45,
+            37.78,
+            25.11,
+            52.37
+          ],
+          "scenario": {
+            "ids": 254,
+            "metered": 249,
+            "tokens": 228120,
+            "usd": 0.0633932
+          }
+        }
+      },
+      "reference": [
+        180,
+        25,
+        264
+      ],
+      "conversion": {
+        "drafts": [
+          23,
+          120,
+          19.17,
+          13.12,
+          27.12
+        ],
+        "tts": [
+          3,
+          120,
+          2.5,
+          0.85,
+          7.09
+        ],
+        "mp4": [
+          2,
+          120,
+          1.67,
+          0.46,
+          5.87
+        ],
+        "acquired": 120,
+        "feasible": [
+          45,
+          120,
+          37.5,
+          29.35,
+          46.42
+        ],
+        "editorialAccepted": [
+          32,
+          120,
+          26.67,
+          19.57,
+          35.21
+        ]
+      },
+      "history": {
+        "ids": 270,
+        "metered": 265,
+        "tokens": 296873,
+        "usd": 0.0792462
+      },
+      "pronunciation": {
+        "ids": 21,
+        "metered": 21,
+        "tokens": 97673,
+        "usd": 0.0225274
+      },
+      "wire": {
+        "wire-shape": 11,
+        "not-strict-json": 5
+      },
+      "speech": {
+        "before": [
+          1268,
+          1558,
+          81.39,
+          79.38,
+          83.24
+        ],
+        "after": [
+          1307,
+          1558,
+          83.89,
+          81.98,
+          85.63
+        ],
+        "gain": 39,
+        "lost": 0,
+        "netMaterial": -73,
+        "materialFixed": 73,
+        "warningsRemoved": 5,
+        "warningDelta": -1,
+        "beforeTime": {
+          "ms": 2630.86,
+          "p95": 51.599
+        },
+        "afterTime": {
+          "ms": 3707.07,
+          "p95": 64.84
+        }
+      },
+      "selection": {
+        "n": 45,
+        "baseReplies": 263,
+        "selected": 234,
+        "worstMatch": -2.919068586526876,
+        "exceeded": 0,
+        "reserves": [
+          20,
+          16
+        ],
+        "backupCoverage": [
+          22,
+          22
+        ],
+        "ndcg": null,
+        "promotionLeak": null
+      },
+      "calibration": {
+        "n": 1,
+        "mae": 1.4171270662495488
+      },
+      "acquisition": {
+        "matched": 120,
+        "lowOnly": 8,
+        "truncatedRuleSkipped": 23,
+        "truncatedFeasible": 2,
+        "historicalPolicyDeferrals": 0,
+        "simulation": 2,
+        "loss": [
+          0,
+          45,
+          0,
+          0,
+          7.87
+        ],
+        "risk": [
+          0,
+          2,
+          0,
+          0,
+          65.76
+        ],
+        "richPreserved": 16,
+        "msAtRisk": 42592,
+        "totalMs": 2529688,
+        "visits": 120,
+        "fullAtRisk": 2,
+        "actuallyVerified": 1438,
+        "observed": 2660
+      },
+      "checks": {
+        "primaryPatterns": {
+          "1111": 6,
+          "0000": 13,
+          "0101": 3,
+          "0111": 1
+        },
+        "sourceCount": 23,
+        "changed": 11,
+        "reconstructable": 19,
+        "originalPlanOnly": [
+          4,
+          7,
+          5,
+          7
+        ],
+        "unseenScopeRows": [
+          109,
+          90
+        ],
+        "distinctReserveLost": 5,
+        "distinctReserveGained": 1,
+        "verifiedLoss": 0,
+        "naiveHistoricalFeasible": 2,
+        "historicalDurationFeasible": 20,
+        "requestDelta": 0,
+        "jointWithoutRequestBlocked": 8
+      }
+    },
+    "eval": {
+      "mode": "eval",
+      "draft": {
+        "base": {
+          "ready": [
+            1,
+            1,
+            100,
+            20.65,
+            100
+          ],
+          "positive": 0,
+          "negative": 0,
+          "pairedTwoSided": 1,
+          "warned": 0,
+          "material": 0,
+          "request": 0,
+          "targets": 0,
+          "bytes": 0,
+          "feasibleFirst": [
+            0,
+            7,
+            0,
+            0,
+            35.43
+          ],
+          "scenario": {
+            "ids": 35,
+            "metered": 35,
+            "tokens": 28032,
+            "usd": 0.008098
+          }
+        },
+        "speech": {
+          "ready": [
+            1,
+            1,
+            100,
+            20.65,
+            100
+          ],
+          "positive": 0,
+          "negative": 0,
+          "pairedTwoSided": 1,
+          "warned": 0,
+          "material": 0,
+          "request": 0,
+          "targets": 0,
+          "bytes": 0,
+          "feasibleFirst": [
+            0,
+            7,
+            0,
+            0,
+            35.43
+          ],
+          "scenario": {
+            "ids": 35,
+            "metered": 35,
+            "tokens": 28032,
+            "usd": 0.008098
+          }
+        },
+        "rank": {
+          "ready": [
+            0,
+            1,
+            0,
+            0,
+            79.35
+          ],
+          "positive": 0,
+          "negative": 1,
+          "pairedTwoSided": 1,
+          "warned": 1,
+          "material": 1,
+          "request": 1,
+          "targets": 1,
+          "bytes": 901,
+          "feasibleFirst": [
+            1,
+            7,
+            14.29,
+            2.57,
+            51.31
+          ],
+          "scenario": {
+            "ids": 36,
+            "metered": 36,
+            "tokens": 28614,
+            "usd": 0.0082396
+          }
+        },
+        "joint": {
+          "ready": [
+            0,
+            1,
+            0,
+            0,
+            79.35
+          ],
+          "positive": 0,
+          "negative": 1,
+          "pairedTwoSided": 1,
+          "warned": 1,
+          "material": 1,
+          "request": 1,
+          "targets": 1,
+          "bytes": 1261,
+          "feasibleFirst": [
+            1,
+            7,
+            14.29,
+            2.57,
+            51.31
+          ],
+          "scenario": {
+            "ids": 36,
+            "metered": 36,
+            "tokens": 28614,
+            "usd": 0.0082396
+          }
+        }
+      },
+      "reference": [
+        66,
+        7,
+        84
+      ],
+      "conversion": {
+        "drafts": [
+          1,
+          32,
+          3.13,
+          0.55,
+          15.74
+        ],
+        "tts": [
+          1,
+          32,
+          3.13,
+          0.55,
+          15.74
+        ],
+        "mp4": [
+          1,
+          32,
+          3.13,
+          0.55,
+          15.74
+        ],
+        "acquired": 32,
+        "feasible": [
+          7,
+          32,
+          21.88,
+          11.02,
+          38.76
+        ],
+        "editorialAccepted": [
+          5,
+          32,
+          15.63,
+          6.86,
+          31.75
+        ]
+      },
+      "history": {
+        "ids": 36,
+        "metered": 36,
+        "tokens": 28614,
+        "usd": 0.0082396
+      },
+      "pronunciation": {
+        "ids": 1,
+        "metered": 1,
+        "tokens": 582,
+        "usd": 0.0001416
+      },
+      "wire": {},
+      "speech": {
+        "before": [
+          391,
+          447,
+          87.47,
+          84.08,
+          90.23
+        ],
+        "after": [
+          396,
+          447,
+          88.59,
+          85.31,
+          91.21
+        ],
+        "gain": 5,
+        "lost": 0,
+        "netMaterial": -6,
+        "materialFixed": 6,
+        "warningsRemoved": 0,
+        "warningDelta": 0,
+        "beforeTime": {
+          "ms": 402.96,
+          "p95": 37.389
+        },
+        "afterTime": {
+          "ms": 1045.91,
+          "p95": 72.479
+        }
+      },
+      "selection": {
+        "n": 7,
+        "baseReplies": 49,
+        "selected": 47,
+        "worstMatch": -2.225371120107951,
+        "exceeded": 0,
+        "reserves": [
+          2,
+          2
+        ],
+        "backupCoverage": [
+          2,
+          2
+        ],
+        "ndcg": null,
+        "promotionLeak": null
+      },
+      "calibration": {
+        "n": 0,
+        "mae": null
+      },
+      "acquisition": {
+        "matched": 32,
+        "lowOnly": 0,
+        "truncatedRuleSkipped": 7,
+        "truncatedFeasible": 0,
+        "historicalPolicyDeferrals": 0,
+        "simulation": 0,
+        "loss": [
+          0,
+          7,
+          0,
+          0,
+          35.43
+        ],
+        "risk": null,
+        "richPreserved": 5,
+        "msAtRisk": 0,
+        "totalMs": 812864,
+        "visits": 32,
+        "fullAtRisk": 0,
+        "actuallyVerified": 415,
+        "observed": 864
+      },
+      "paired": {
+        "verifiedOnly": [
+          [
+            1,
+            1,
+            100,
+            20.65,
+            100
+          ],
+          [
+            1,
+            1,
+            100,
+            20.65,
+            100
+          ],
+          [
+            0,
+            1,
+            0,
+            0,
+            79.35
+          ],
+          [
+            0,
+            1,
+            0,
+            0,
+            79.35
+          ]
+        ],
+        "changed": 1,
+        "individualPlan": [
+          1,
+          1,
+          100,
+          20.65,
+          100
+        ],
+        "additionalRequests": 1,
+        "blockedNoTarget": 0,
+        "retainedPhoneticHistory": {
+          "ids": 1,
+          "metered": 1,
+          "tokens": 582,
+          "usd": 0.0001416
+        }
+      },
+      "checks": {
+        "primaryPatterns": {
+          "1100": 1
+        },
+        "sourceCount": 1,
+        "changed": 1,
+        "reconstructable": 1,
+        "originalPlanOnly": [
+          1,
+          1,
+          0,
+          0
+        ],
+        "unseenScopeRows": [
+          14,
+          12
+        ],
+        "distinctReserveLost": 0,
+        "distinctReserveGained": 0,
+        "verifiedLoss": 0,
+        "naiveHistoricalFeasible": 0,
+        "historicalDurationFeasible": 5,
+        "requestDelta": 1,
+        "jointWithoutRequestBlocked": 0
+      }
+    }
+  },
+  "validation": {
+    "first": [
+      15,
+      361,
+      1
+    ],
+    "affectedSuite": [
+      1,
+      21,
+      0
+    ],
+    "combinedPassed": 362
+  }
+}

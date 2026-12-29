@@ -6,7 +6,7 @@
  * safe dictionary. Context rules never fire without evidence; otherwise the token is
  * kept verbatim and recorded as an ambiguous term.
  */
-export const SPEECH_DICTIONARY_VERSION = 'vi-social-speech/3.2';
+export const SPEECH_DICTIONARY_VERSION = 'vi-social-speech/3.3';
 export const SPEECH_POLICY_VERSION = 'vi-speech-policy/3.1';
 export const SPEECH_NORMALIZER_VERSION = 'vi-speech-norm/3';
 
@@ -349,6 +349,59 @@ const WORK_CTX = set(
 
 /** Single-token rules, evaluated in this order for each term (first match wins). */
 export const SPEECH_RULES: SpeechRule[] = [
+  // The surrounding grammatical slots, not the initials, license these readings.
+  // Exclude technical letter names and compounds, e.g. R&D, kh/h, R Studio.
+  ...([
+    ['NEGATION', ['kh'], 'không', (c: RuleContext) =>
+      !has(set('mã','tên','số','nhóm','mục','loại','ds','sđt','từng','khách'),p(c)) &&
+      (has(set('có','cần','thể','được','đc','phải','đủ','làm','biết','hiểu','nên','đi','tệ','muốn','thích','chịu','dám','yêu','ra','mất','ai','lương','nghĩ','bao','nỡ','ngờ'),n(c)) ||
+      (!c.nextSameClause && !!p(c) && (c.endsWithQuestion || has(set('được','có','đc','phải'),p(c)))))],
+    ['PERSON', ['ng'], 'người', (c: RuleContext) =>
+      has(set('cho','nhận','gặp','dành','nhiều','mấy','vài','những','mọi','từng','một','hai','mỗi','thuê','cần','tìm','tuyển','kiểu','gọi'),p(c)) ||
+      has(set('ta','khác','ấy','này','đó','lớn','thân','yêu','quen','tuyển','dùng','mới','cũ','làm','việt','hàn'),n(c))],
+    ['SEQUENCE', ['r'], 'rồi', (c: RuleContext) =>
+      !!p(c) && !isNumeric(p(c)) && !LETTER_BLOCK_PREV.has(p(c)) &&
+      !has(set('chữ','điểm','hàm','biến','ngôn','hạng','đường','lệnh','nhãn','trục','phím'),p(c)) &&
+      has(set('mới','lại','hẵng','thì','sau','làm','đi','viết','nghỉ','còn','mà','vẫn','cũng','các'),n(c))],
+    ['RELATION', ['vs'], 'với', (c: RuleContext) =>
+      !!p(c) && !isNumeric(p(c)) && !isNumeric(n(c)) &&
+      (has(set('cùng','chung','nói','kèm','hợp','kể','sánh','chiếu','ứng','so','đổi','nhau','hỏi','chuyện','chia','sẻ','còn'),p(c)) && !!n(c) ||
+       has(set('lý','mình','tôi','bạn','tớ','em','anh','chị','họ','nhau'),n(c)) &&
+         !has(set('đấu','trận','đội','game','clb','tuyển'),p(c)) &&
+         !/(?:^|\s)(?:trận|giao hữu|giao tranh|giải đấu|tranh tài|tỉ số|tỷ số)(?!\p{L})/iu.test(c.text) ||
+       !n(c) && has(set('ạ','nha','nhé'),c.next?.lower??'') && c.clauseWordsBefore.has('xin') ||
+       has(set('ạ','nha','nhé'),n(c)) && c.clauseWordsBefore.has('xin'))],
+    ['QUESTION', ['v'], 'vậy', (c: RuleContext) => !LETTER_BLOCK_PREV.has(p(c)) &&
+      (!n(c) && has(set('gì','nào','đâu','sao','thế','ai','chưa','không','hả'),p(c)) ||
+       c.endsWithQuestion && !n(c) && has(set('cao','được','hay','tệ','khó','dễ','vui','buồn','lâu','nhanh','chậm','nhiều'),p(c)) ||
+       p(c)==='kiểu' && /^đó+$/u.test(n(c)))],
+    ['EXPERIENCE', ['kn'], 'kinh nghiệm', (c: RuleContext) =>
+      has(set('năm','tháng'),p(c)) && !has(set('mềm','cứng','sống'),n(c))],
+    ['HIRING', ['pv'], 'phỏng vấn', (c: RuleContext) =>
+      has(set('đi','vòng','lịch','buổi','hẹn','từng','đến','vào','gọi'),p(c)) &&
+      /(?:tuyển|xin việc|ứng viên|công ty|cty|vị trí|nhà tuyển dụng|intern|nhân sự)/iu.test(c.text)],
+    ['EMPLOYEE', ['nv'], 'nhân viên', (c: RuleContext) =>
+      has(set('mới','cũ','bán','văn','kinh','chính'),n(c)) &&
+      /(?:công ty|cty|quy trình|tuyển|việc|lương|sếp)/iu.test(c.text)],
+    ['COMPLETED', ['r'], 'rồi', (c:RuleContext) =>
+      has(set('xong','xg','hiểu','thấy','học','biết','gặp','nghe','được','đc','nói','lâu','ăn','nghỉ'),p(c)) &&
+      has(set('tôi','mình','tui','bạn','em','anh','chị','họ','người','ng','muốn'),n(c))],
+    ['SCHOOL', ['trg'], 'trường', (c: RuleContext) =>
+      has(set('mình','tôi','tui','em','bạn'),n(c)) && /(?:học bổng|sinh viên|học phí|giáo viên|năm học)/iu.test(c.text)],
+    ['PUPIL', ['hs'], 'học sinh', (c: RuleContext) => has(set('cho','các','dạy','mấy','em'),p(c)) &&
+      /(?:giáo viên|thầy|cô giáo|câu hỏi|lớp học|học bài|học sinh)/iu.test(c.text)],
+    ['JOB', ['cv'], 'công việc', (c:RuleContext) =>
+      /^(?:\s+(?:khác|mới|hiện tại|văn phòng|chuyên môn|bàn giấy|tay chân|kinh doanh))(?!\p{L})/iu.test(c.text.slice(c.token.end)) &&
+      /(?:^|\s)(?:các|làm|đổi|tìm|sang|chuyển|nhận|về|đảm nhận|muốn|với)\s+$/iu.test(c.text.slice(0,c.token.start))],
+    ['NOW', ['bh'], 'bây giờ', (c: RuleContext) =>
+      (has(set('sao','nào','ntn','gì'),p(c)) && (!n(c)||n(c)==='huhu') ||
+       c.clauseStart && has(set('mình','tôi','em','tui','phải'),n(c))) &&
+       !/(?:bảo hiểm|bảo hành|đóng phí)/iu.test(c.text)],
+  ] as const).map(([id,terms,spoken,applies])=>({
+    id:'SOCIAL-'+id,terms:[...terms],spoken,category:'TEENCODE',caseMode:'lower' as const,ttsOnly:true,
+    when:(c:RuleContext)=>!gluedPunct(c) && !/[&@#]/u.test(c.text[c.token.end]||'') &&
+      !/[&@#]/u.test(c.text[c.token.start-1]||'') && applies(c),
+  })),
   {
     id: 'CTX-C-CHI-SELF-ADDRESS',
     terms: ['c'],
@@ -1239,7 +1292,7 @@ export const SPEECH_RULES: SpeechRule[] = [
     caseMode: 'any',
     when: (c) =>
       has(
-        set('nộp', 'gửi', 'viết', 'sửa', 'chỉnh', 'nhật', 'update', 'apply', 'review', 'lọc', 'duyệt'),
+        set('nộp', 'gửi', 'viết', 'sửa', 'chỉnh', 'nhật', 'update', 'apply', 'review', 'lọc', 'duyệt','rải'),
         p(c),
       ),
   },
@@ -1250,7 +1303,9 @@ export const SPEECH_RULES: SpeechRule[] = [
     category: 'ABBREVIATION',
     caseMode: 'lower',
     when: (c) =>
-      has(set('đi', 'vòng', 'buổi', 'lịch', 'hẹn', 'qua', 'trượt', 'đậu', 'mời', 'cuộc'), p(c)),
+      has(set('đi', 'vòng', 'buổi', 'lịch', 'hẹn', 'qua', 'trượt', 'đậu', 'mời', 'cuộc','lúc','gọi','đến','tới'), p(c)) &&
+      (!has(set('lúc','gọi','đến','tới'),p(c)) ||
+        /(?:tuyển|công ty|cty|lương|intern|xin việc|ứng viên|vị trí)/iu.test(c.text)),
   },
   {
     id: 'CTX-DT-PHONE',

@@ -15,6 +15,19 @@ export function lowSupplySearchCard(candidate: PopularityCandidate) {
     field.value === 0 && field.approximate === false;
 }
 
+/** Defer, never reject, a short root when two exact observations agree.
+ * Unknown, approximate, truncated and actively discussed roots stay in front. */
+export function lowDiscussionRoot(body:string,exactReplies:number|null) {
+  return Number.isSafeInteger(exactReplies) && exactReplies>=0 && exactReplies<=2 &&
+    !!body.trim() && tokens(body).length<=20 &&
+    !/(?:…|\.{3}|xem thêm|see more|show more)\s*$/iu.test(body);
+}
+export function lowDiscussionCard(candidate:PopularityCandidate) {
+  const post=candidate.post,field=post?.engagementFields?.replyCount;
+  return field?.status==='AVAILABLE' && field.approximate===false &&
+    field.value===post.engagement.replies && lowDiscussionRoot(post.originalText,field.value);
+}
+
 export function conversationSupply(collection: ThreadCollection, speed: number) {
   const cascade = cascadeConversation(collection, collection.completedAt, [], {
     allowSynthetic: collection.root.provenance.synthetic,

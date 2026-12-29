@@ -48,6 +48,9 @@ export async function claimAutomationEndpoint(key: string, conflict: string) {
 
 @Injectable()
 export class AutomationStore {
+  // Single writer. Day reservations, including historical continuations, affect admission.
+  private ledgerVersion = 0;
+  get dayRevision() { return this.ledgerVersion; }
   readonly root = path.join(
     process.env.STUDIO_DATA_ROOT || path.resolve('.studio-data'),
     'automation',
@@ -201,7 +204,9 @@ export class AutomationStore {
   ) {
     if (value.schemaVersion !== schemas[bucket])
       throw Error('AUTOMATION_CORRUPT_STATE');
-    return this.write(this.file(bucket, key), value);
+    return this.write(this.file(bucket, key), value).then(() => {
+      if (bucket === 'days') this.ledgerVersion++;
+    });
   }
   async list<T>(bucket: Bucket) {
     const names = await fs

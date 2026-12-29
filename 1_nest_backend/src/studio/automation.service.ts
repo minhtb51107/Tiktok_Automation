@@ -398,6 +398,42 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
       return next;
     });
   }
+  // Diagnostics only. The scheduler always re-plans against the durable checkpoints.
+  // Never retain source bodies or reuse a plan across a write, day or 24h boundary.
+  private continuationView?: {
+    key:string;
+    epoch:ProductPipelineService['checkpointEpoch'];
+    from:number;
+    until:number;
+    counts:Promise<{ready:number;pending:number}>;
+  };
+
+  private async continuationCounts(day:ProductionDay,aiLimit:number,attempts:number) {
+    const key = automationKey('continuations',day.dayKey,aiLimit,Number.isFinite(attempts)?attempts:null,
+      this.store.dayRevision,process.env.STUDIO_AUTOMATION_COLLECTION_BATCH??'',
+      this.authorizedContentSearch(),this.authorizedContentFeeds());
+    const epoch=this.pipeline.checkpointEpoch;
+    const time=Date.now();
+    const prior=this.continuationView;
+    if (prior?.key===key && prior.epoch===epoch && time>=prior.from && time<prior.until)
+      return prior.counts;
+
+    const calculate=async()=>{
+      const ready:string[]=[],pending:string[]=[];
+      const records=await this.store.list<ProductionDay>('days');
+      if(records.some(d=>d.reservations.some(slot=>slot.status==='RESERVED'&&!slot.dispatch)))
+        await this.nextSavedAssessment(day,records,await this.pipeline.listAuto(false),new Date(),
+          aiLimit,attempts,ready,pending,deadline=>{view.until=Math.min(view.until,deadline+1);});
+      return {ready:ready.length,pending:pending.length};
+    };
+    const view=this.continuationView={key,epoch,from:time,until:time+60000,counts:calculate()};
+    try { return await view.counts; }
+    catch(error) {
+      if(this.continuationView===view)this.continuationView=undefined;
+      throw error;
+    }
+  }
+
   async status() {
     const policy = await this.policy(),
       window = productionWindow(new Date(), policy.schedule);
@@ -409,22 +445,19 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
     const capacity = await this.capacity(policy, newVideos);
     const infrastructure=await this.store.get<AutomationInfrastructureRecovery>('infrastructure','browser');
     const blocked=!!infrastructure&&['BLOCKED','PROBING','COOLDOWN'].includes(infrastructure.status);
-    const ready:string[]=[],pendingVerification:string[]=[];
-    if(!blocked && capacity.videoSlots>0 && capacity.remainingDailyVideos!==0 && this.pipeline.listAuto && this.pipeline.savedAssessmentCandidate && this.store.list){
-      const records=await this.store.list<ProductionDay>('days');
-      if(records.some(d=>d.reservations.some(slot=>slot.status==='RESERVED'&&!slot.dispatch)))
-        await this.nextSavedAssessment(day,records,await this.pipeline.listAuto(),new Date(),
-          this.pipeline.aiBudgetBlocker?.(window.dayKey)||this.pipeline.aiAvailability?.()?0:policy.dailyAiRequestLimit-aiRequests,
-          (policy.dailyAttemptLimit??Infinity)-attempts,ready,pendingVerification);
-    }
+    const continuations=!blocked && capacity.videoSlots>0 && capacity.remainingDailyVideos!==0 &&
+      this.pipeline.listAuto && this.pipeline.savedAssessmentCandidate && this.store.list ?
+      await this.continuationCounts(day,
+        this.pipeline.aiBudgetBlocker?.(window.dayKey)||this.pipeline.aiAvailability?.()?0:policy.dailyAiRequestLimit-aiRequests,
+        (policy.dailyAttemptLimit??Infinity)-attempts) : {ready:0,pending:0};
     return {
       policy,
       window,
       owned: this.owned,
       infrastructure,
       productionPower: productionPowerStatus(),
-      savedContinuations: ready.length,
-      savedPendingVerification: pendingVerification.length,
+      savedContinuations: continuations.ready,
+      savedPendingVerification: continuations.pending,
       browserRecoveryAction: blocked?'VERIFY_OWNED_TREE_AND_NATIVE_MONITOR':null,
       active: this.pipeline.hasActiveAuto(),
       heavyWorkerActive: this.studio.hasHeavyWorker(),
@@ -1009,6 +1042,7 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
     attempts: number,
     ready?:string[],
     pendingVerification?:string[],
+    expires?:(timestamp:number)=>void,
   ) {
     const considered = new Set(batches.flatMap(batch => batch.results
       .filter(row => row.sessionId || row.renderJobId)
@@ -1057,7 +1091,10 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
         if (recovery && (recovery.cacheOnly || aiLimit > 0 && (recovery.continuation || attempts > 0))) {
           if (ready) {
             if (recovery.requiresFreshEvidence) pendingVerification?.push(row.collectionId);
-            else ready.push(row.collectionId);
+            else {
+              ready.push(row.collectionId);
+              if(recovery.expiresAt)expires?.(recovery.expiresAt);
+            }
             continue;
           }
           return { recovery, topic: batch.request.topic, keyword: batch.dispatch?.discoveryKeyword, feedUrl: batch.dispatch?.feedUrl, contentFirst: batch.dispatch?.contentFirst };

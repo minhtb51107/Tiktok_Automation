@@ -194,6 +194,8 @@ export interface ConversationAcquisitionTrace {
 export const MAX_VERIFIED_CONVERSATION_REPLIES = 28;
 
 export interface ConversationCollectionBudget {
+  // Internal adaptive dispatch only, recalculated at the current cursor.
+  deferLowSupply?: boolean;
   expandReplySupply?: boolean;
   adaptiveNarrationSpeed?: number;
   maxDurationMs: number;

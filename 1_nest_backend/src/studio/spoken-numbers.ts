@@ -7,7 +7,7 @@
  * same characters, and protected/claimed spans are excluded from both rewriting and
  * uncertain-number warnings.
  */
-export const NUMBER_READING_VERSION = 'vi-numbers-4';
+export const NUMBER_READING_VERSION = 'vi-numbers-5';
 export interface TextEdit {
   start: number;
   end: number;
@@ -398,6 +398,13 @@ export function numberEdits(
       return n ? n + ' phần trăm' : null;
     },
   );
+  // A range with two complete clock readings. Bare "8g" may be mass.
+  scan(/(?<![\p{L}\p{N}./-])([01]?\d|2[0-3])[hg]([0-5]\d)\s*[-–]\s*([01]?\d|2[0-3])[hg]([0-5]\d)(?![\p{L}\p{N}/-])/giu,
+    'CLOCK_INTERVAL', (m) => {
+      const time=(h:string,min:string)=>readInteger(stripZeros(h))+' giờ'+
+        (min==='00'?'':' '+readInteger(stripZeros(min))+' phút');
+      return time(m[1],m[2])+' đến '+time(m[3],m[4]);
+    });
   // 12. Clock times: 8h-17h, 7h30, 14:30
   const hhmm = (h: string, mi?: string) => {
     const hour = Number(h),
@@ -547,6 +554,30 @@ export function numberEdits(
     'THOUSANDS',
     (m) => readNumberToken(m[0]),
   );
+  scan(/(?<![\p{L}\p{N}./-])[Tt]([2-7])\s*[-–]\s*(?:(sáng|chiều|tối)\s+)?[Tt]([2-7])(?![\p{L}\p{N}/-])/giu,
+    'WORK_WEEK', (m,s) => {
+      if(!/(?:lịch|làm|ca|nghỉ|học|tuần|fulltime|thời gian|hàng ngày|mở cửa)(?!\p{L})/iu.test(text.slice(Math.max(0,s-55),s)))return null;
+      return 'thứ '+digits[+m[1]]+' đến '+(m[2]?m[2]+' ':'')+'thứ '+digits[+m[3]];
+    });
+  // A level and a course code may share the same spelling. Preserve both
+  // glyphs unless a local head noun licenses a specific reading.
+  scan(/(?<![\p{L}\p{N}./-])([abc])([12])(?![\p{L}\p{N}/-])/giu,'LANGUAGE_LEVEL',(m,s)=>
+    /(?:chứng chỉ|ngoại ngữ|trình độ|tiếng (?:anh|đức|pháp)|đạt chuẩn|khung châu âu)\s+$/iu.test(text.slice(Math.max(0,s-28),s))
+      ? ({a:'a',b:'bê',c:'xê'}[m[1].toLowerCase()]+' '+digits[+m[2]]) : null);
+  scan(/(?<![\p{L}\p{N}./-])c([123])(?![\p{L}\p{N}/-])/giu,'EDUCATION_STAGE',(m,s)=>
+    m[0][0]==='c'&&/(?:học|dạy|thầy|cô giáo|học sinh|hồi|trường|giáo viên)\s+$/iu.test(text.slice(Math.max(0,s-30),s)) &&
+    !/(?:ngoại ngữ|chứng chỉ|tiếng anh|trình độ|bằng|vitamin)/iu.test(text.slice(Math.max(0,s-44),s))
+      ? 'cấp '+digits[+m[1]] : null);
+  scan(/(?<![\p{L}\p{N}.,/-])lv([1-9])(?![\p{L}\p{N}/-])/giu,'QUALIFICATION_LEVEL',(m,s)=>
+    /(?:cfa|chứng chỉ)\s*(?:\+\s*)?$/iu.test(text.slice(Math.max(0,s-18),s))
+      ? 'cấp độ '+digits[+m[1]] : null);
+  scan(/(?<![\p{L}\p{N}.,/-])(\d{1,2})[.,](\d{1,2})(?![\p{L}\p{N}]|[.,/-]\d)/gu,'ACADEMIC_AVERAGE',(m,s)=>{
+    const left=text.slice(Math.max(0,s-80),s).split(/[!?;\n]/u).pop()!;
+    if(+m[1]>10 || +m[1]===10 && +m[2]>0 ||
+      !/(?:điểm trung bình|điểm tb|gpa|điểm tích lũy)\s*(?:[:=]|là|được|đạt|còn|của (?:em|mình))?\s*$/iu.test(left) ||
+      /^\s*(?:triệu|tháng|năm|kg|đồng|tr|[tkđ])(?:\s|$)/iu.test(text.slice(s+m[0].length)))return null;
+    return readInteger(stripZeros(m[1]))+' phẩy '+readDigits(m[2]);
+  });
   // 20. A plus sign directly before a number
   scan(/(?<![\p{L}\p{N}])\+(?=\d)/gu, 'PLUS', () => 'cộng ');
   // Identifier spelling follows the glyphs. Financial and unit rules above
