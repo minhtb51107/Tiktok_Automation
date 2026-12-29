@@ -408,7 +408,7 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
     counts:Promise<{ready:number;pending:number}>;
   };
 
-  private async continuationCounts(day:ProductionDay,aiLimit:number,attempts:number) {
+  private async continuationCounts(day:ProductionDay,aiLimit:number,attempts:number):Promise<{ready:number;pending:number}> {
     const key = automationKey('continuations',day.dayKey,aiLimit,Number.isFinite(attempts)?attempts:null,
       this.store.dayRevision,process.env.STUDIO_AUTOMATION_COLLECTION_BATCH??'',
       this.authorizedContentSearch(),this.authorizedContentFeeds());
@@ -426,7 +426,14 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
           aiLimit,attempts,ready,pending,deadline=>{view.until=Math.min(view.until,deadline+1);});
       return {ready:ready.length,pending:pending.length};
     };
-    const view=this.continuationView={key,epoch,from:time,until:time+60000,counts:calculate()};
+    // If an atomic commit overlaps the scan, discard the mixed snapshot for all waiters.
+    const revision=this.store.dayRevision;
+    const view=this.continuationView={key,epoch,from:time,until:time+60000,
+      counts:calculate().then(result=>{
+        if(epoch!==this.pipeline.checkpointEpoch || revision!==this.store.dayRevision)
+          return this.continuationCounts(day,aiLimit,attempts);
+        return result;
+      })};
     try { return await view.counts; }
     catch(error) {
       if(this.continuationView===view)this.continuationView=undefined;

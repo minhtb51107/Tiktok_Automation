@@ -50,7 +50,7 @@ import {
 import { MAX_VERIFIED_CONVERSATION_REPLIES } from './conversation-contracts';
 import { normalize, tokens } from './rules';
 import { MAX_DURATION_SELECTED_REPLIES, PRE_SYNTHESIS_TOKENS_PER_MINUTE } from './evaluation-router';
-import { conversationSupply, extendSupplyWindow, supplyCoverage, lowDiscussionRoot } from './conversation-supply';
+import { conversationSupply, extendSupplyWindow, supplyCoverage } from './conversation-supply';
 
 export const DEFAULT_CONVERSATION_BUDGET: ConversationCollectionBudget = {
   maxDurationMs: 180000,
@@ -1201,10 +1201,6 @@ export async function enrichConversation(
     engagementFields:fields as PublicPost['engagementFields'],
     provenance:{documentUrl:target.url,observedAt:attempt.retrievedAt,synthetic:false,method:'EXISTING_EXACT_TARGET_EXTRACTOR'},
   };
-  if(collectionBudget.adaptiveNarrationSpeed && collectionBudget.deferLowSupply===true &&
-      fields?.replyCount?.approximate===false &&
-      lowDiscussionRoot(sourceRoot.originalText,sourceRoot.engagement.replies))
-    throw Error('CONVERSATION_DEFER_THIN_DISCUSSION');
   return visit(
     target.url,
     0,

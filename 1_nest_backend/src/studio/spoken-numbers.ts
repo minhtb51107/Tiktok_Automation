@@ -7,7 +7,7 @@
  * same characters, and protected/claimed spans are excluded from both rewriting and
  * uncertain-number warnings.
  */
-export const NUMBER_READING_VERSION = 'vi-numbers-5';
+export const NUMBER_READING_VERSION = 'vi-numbers-6';
 export interface TextEdit {
   start: number;
   end: number;
@@ -608,7 +608,7 @@ export function numberEdits(
       })),
   ]);
   const uncertain = [
-    ...maskedForCheck.matchAll(/\d+[,.\/-]\d+|[A-Za-z]\d+|\d+[A-Za-z]/g),
+    ...maskedForCheck.matchAll(/(?<![\p{L}\p{M}\p{N}_])(?:\d+(?:[,.\/-]\d+)+|(?=[\p{L}\p{M}\p{N}_]*\p{L})(?=[\p{L}\p{M}\p{N}_]*\d)[\p{L}\p{M}\p{N}_]+)(?![\p{L}\p{M}\p{N}_])/gu),
   ].map((m) => m[0]);
   if (uncertain.length)
     warnings.push('REVIEW_NUMBER_CONTEXT: ' + uncertain.join(', '));

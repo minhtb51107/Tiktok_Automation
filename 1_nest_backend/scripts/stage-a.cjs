@@ -107,10 +107,10 @@ async function main(){
       compiledReference:baseDigest(),devScores:hash(fs.readFileSync(path.join(dir,'candidate-dev.json'))),
       reference:hash(fs.readFileSync(path.join(dir,'before.json'))),
       blind:hash(fs.readFileSync(path.join(dir,'blind-eval.json'))),
-      heldOut:m.groups.eval.length,baseline:base,protocol:'stage-a/1.0',
+      regression:m.groups.eval.length,baseline:base,protocol:'stage-a/2.0',
       primary:'distinct saved sessions, no pronunciation overrides, fixed speed, same source IDs for speech-only',
       secondary:'collection supply proxy; pre-provider eligibility; candidates are not approvals',
-      ablations:['base','speech','rank','joint'],closeUtility:3,reserveUtility:5,spareInspection:12,
+      ablations:['base','speech'],closeUtility:3,reserveUtility:5,spareInspection:12,
       safety:'No semantic acceptance without independent adjudication.'};
     save('lock.json',current);
     console.log('Independent evaluation lock',hash(fs.readFileSync(path.join(dir,'lock.json'))));
@@ -163,12 +163,23 @@ function interval(k,n){
   const z=1.96,r=k/n,d=1+z*z/n,mid=(r+z*z/(2*n))/d,half=z*Math.sqrt(r*(1-r)/n+z*z/(4*n*n))/d;
   return [k,n,...[r,mid-half,mid+half].map(x=>+(100*x).toFixed(2))];
 }
+// Fixed post-fallback estimand. Do not replace one arm by its unverified first plan.
+// Only the checkpoint includes the result of review, provider and duration fallbacks.
+function savedSelection(row){
+  const selected=row.durationPool.filter(x=>row.selectedSourceIds.includes(x.id));
+  assert.equal(new Set(selected.map(x=>x.id)).size,row.selectedSourceIds.length);
+  assert.equal(selected[0]?.id,row.durationPool[0].id);
+  return selected;
+}
+function sameSelection(row,p){
+  return p.ids.length===row.selectedSourceIds.length-1 && p.ids.every(id=>row.selectedSourceIds.includes(id));
+}
 function replay(m){
   const speech=require('../dist/studio/draft-pronunciation');
   const {offlineNormalize}=require('../dist/studio/offline-normalization');
   const {cascadeConversation}=require('../dist/data-engine/content-selection');
   const {durationPlans,assessedReplyDecision}=require('../dist/data-engine/evaluation-router');
-  const optimized=require('../dist/studio/product-pipeline').rankNarratablePlans;
+  const optimized=command==='predict';
   if(!optimized)assert.equal(require('node:child_process').execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim(),base);
   if(mode==='eval'){
     assert.ok(optimized);
@@ -227,15 +238,12 @@ function replay(m){
         verified:c.replies.length,observed:c.observedReplyCount,
         editorial:ok?.candidates.some(x=>assessedReplyDecision(x)==='ACCEPT')??false,assessed:!!ok,
         invoked:[...new Set(rows.flatMap(z=>z.aiLedgerIds||[]))].length});
-      const decide=(tree,pool,v,full)=>{
-        const plans=durationPlans(tree,pool,v,true);
-        return optimized&&full?optimized(plans,tree,pool):plans;
-      };
+      const decide=(tree,pool,v)=>durationPlans(tree,pool,v,true);
       const clean=plan=>plan&&[cascade.root,...cascade.pool.filter(x=>plan.ids.includes(x.id))].every(y=>draftFor(y.text).eligible);
       if(feasible){
         const plans=decide(cascade.root,cascade.pool,speed,true);
-        const scope=optimized?require('../dist/studio/product-pipeline').assessmentScope(plans,new Set(),durationPlans(cascade.root,cascade.pool,speed,true)):new Set();
-        if(!optimized)for(const z of plans.slice(0,3)){
+        const scope=new Set();
+        for(const z of plans.slice(0,3)){
           const ids=new Set([...scope,...z.ids]);
           if(ids.size<=8)for(const id of ids)scope.add(id);
         }
@@ -254,10 +262,9 @@ function replay(m){
         keep.add(record.sessionId);
         const projection=record.durationPool,rootRow=projection[0],pool=projection.slice(1);
         const plan=decide(rootRow,pool,record.speed,!record.reviewedChoice)
-          .find(x=>x.ids.length===record.selectedSourceIds.length-1&&x.ids.every(id=>record.selectedSourceIds.includes(id)));
-        const proposed=optimized&&!record.reviewedChoice?decide(rootRow,pool,record.speed,true)[0]:plan;
-        const selected=proposed?[rootRow,...proposed.ids.map(id=>pool.find(x=>x.id===id))]:
-          projection.filter(x=>record.selectedSourceIds.includes(x.id));
+          .find(x=>sameSelection(record,x));
+        const proposed=plan;
+        const selected=savedSelection(record);
         const input=selected.map(s=>({id:s.id,spokenText:draftFor(s.text).input.inputText,originalText:s.text}));
         const unresolved=selected.filter(o=>!draftFor(o.text).eligible);
         const group=speech.groupedPronunciationRequest(input);
@@ -316,10 +323,8 @@ function replay(m){
 // judgments for deferred candidates. A request is demand, not a paid invoice.
 function ablate(m) {
   const pct=(a,p)=>[...a].sort((x,y)=>x-y)[Math.max(0,Math.ceil(a.length*p)-1)]??0;
-  const {rankNarratablePlans,assessmentScope}=require('../dist/studio/product-pipeline');
   const {durationPlans}=require('../dist/data-engine/evaluation-router');
   const {cascadeConversation}=require('../dist/data-engine/content-selection');
-  const {lowDiscussionCard,lowDiscussionRoot}=require('../dist/data-engine/conversation-supply');
   const reports=list('data-engine/content-quality-runs');
   const rows=list(jobs).flatMap(job=>job.results.map(r=>({...r,speed:job.request.speed})));
   const baseline=JSON.parse(fs.readFileSync(path.join(dir,'before.json')));
@@ -360,17 +365,16 @@ function ablate(m) {
   for(const ref of baseline.drafts.filter(s=>s.split===mode)){
     const row=indexed.get(ref.id),projection=row.durationPool,tree=projection[0],pool=projection.slice(1);
     const current=optimized.drafts.find(z=>z.id===ref.id);
-    const actualSelection=projection.filter(x=>row.selectedSourceIds.includes(x.id));
+    const actualSelection=savedSelection(row);
     const options=durationPlans(tree,pool,row.speed,true);
-    const proposed=row.reviewedChoice?null:rankNarratablePlans(options,tree,pool)[0];
-    const selected=proposed?[tree,...proposed.ids.map(id=>pool.find(y=>y.id===id))]:actualSelection;
+    const proposed=options.find(plan=>sameSelection(row,plan));
+    const selected=actualSelection;
     const cell=(arm,set,ver)=>({arm,...normalizers[ver](set)});
-    const arms=[cell('base',actualSelection,0),cell('speech',actualSelection,1),
-      cell('rank',selected,0),cell('joint',selected,1)];
+    const arms=[cell('base',actualSelection,0),cell('speech',selected,1)];
     assert.equal(arms[0].ok,ref.eligible);
-    assert.equal(arms[3].ok,current.eligible);
+    assert.equal(arms[1].ok,current.eligible);
     assert.equal(arms[0].targets,ref.targets);
-    assert.equal(arms[3].targets,current.targets);
+    assert.equal(arms[1].targets,current.targets);
     const attempts=row.pronunciation?.protocolAttempts??[];
     const pronunciation=attempts.map(e=>e.ledgerId).filter(Boolean);
     const models=ledger.filter(z=>pronunciation.includes(z.ledgerId)&&z.sanitizedModelOutput).map(entry=>{
@@ -392,14 +396,8 @@ function ablate(m) {
   for(const row of baseline.sets.filter(x=>x.split===mode)) {
     const key=row.key,c=read(sources+'/'+key+'.json').collection;
     const a=reports.find(run=>run.collections.some(y=>y.root.url===c.root.url&&y.startedAt===c.startedAt));
-    const position=a?.urls.indexOf(c.root.url)??-1;
-    const pick=url=>a?.candidates.find(r=>r.url===url);
-    const card=pick(c.root.url);
-    const later=position>=0&&a.urls.slice(position+1).some(url=>pick(url)?.post?.engagement?.replies>=24);
-    const confirmed=c.root.engagementFields?.replyCount?.approximate===false &&
-      c.root.engagementFields.replyCount.status==='AVAILABLE';
-    const actualGate=a?.request.contentFirst&&a?.request.collectionBudget?.adaptiveNarrationSpeed;
-    const defer=!!(later&&card&&lowDiscussionCard(card)&&confirmed&&lowDiscussionRoot(c.root.originalText,row.replies));
+    // A.2 has no prefilter. Keep the counter-only control for the archive.
+    const actualGate=false,defer=false;
     const rowsHere=rows.filter(x=>x.collectionId===key);
     const pass=rowsHere.some(x=>x.durationFeasible===true);
     const audits=(a?.accessAudits??[]).filter(x=>x.url===c.root.url);
@@ -413,8 +411,7 @@ function ablate(m) {
       for(const plan of plans.slice(0,3)){
         if(new Set([...baselineScope,...plan.ids]).size<=8)plan.ids.forEach(id=>baselineScope.add(id));
       }
-      const order=rankNarratablePlans(plans,tree.root,tree.pool);
-      const scope=assessmentScope(order,new Set(),plans);
+      const order=plans,scope=baselineScope;
       assert.ok(scope.size<=baselineScope.size);
       const admitted=order.filter(p=>p.ids.every(id=>scope.has(id)));
       const loss=plans[0].utility-admitted[0].utility;
@@ -432,7 +429,7 @@ function ablate(m) {
       historicalDraft:draftIds.has(key),mp4:rowsHere.some(x=>x.artifact?.validation==='MACHINE_VALIDATED'),
       historicTts:rowsHere.some(x=>x.audioExecution?.length),seconds,visits:full.length,
       naive:row.n<=12 && (row.replies==null||row.replies<25),defer,observedGate:!!actualGate&&defer,
-      candidate:confirmed&&lowDiscussionRoot(c.root.originalText,row.replies),shortRich:row.n<=12&&row.replies>=24,
+      shortRich:row.n<=12&&row.replies>=24,
       // Never use observed replies, supply after enrichment or historical outcomes as admission features.
       verifiedLoss:defer&&(row.feasible||pass||row.supply===true||draftIds.has(key))});
     for(const id of new Set(rowsHere.flatMap(row=>row.aiLedgerIds??[])))editorialIds.add(id);
@@ -442,7 +439,7 @@ function ablate(m) {
   const ratio=(rows,fn)=>interval(sum(rows,fn),rows.length);
   const rounded=x=>+x.toFixed(3);
   const metrics={};
-  for(const [i,arm] of ['base','speech','rank','joint'].entries()){
+  for(const [i,arm] of ['base','speech'].entries()){
     const positive=result.filter(o=>projected(o,i)&&!projected(o,0)).length;
     const negative=result.filter(o=>!projected(o,i)&&projected(o,0)).length;
     const n=positive+negative;
@@ -488,11 +485,11 @@ function ablate(m) {
       fullAtRisk:sum(thin,x=>x.visits),actuallyVerified:sum(complete,x=>x.verified),observed:sum(complete,x=>x.observed||0)}};
   const verified=result.filter(row=>row.verifiedPlan);
   summary.paired={
-    verifiedOnly:[0,1,2,3].map(i=>ratio(verified,row=>row.arms[i].ok)),
+    verifiedOnly:[0,1].map(i=>ratio(verified,row=>row.arms[i].ok)),
     changed:part(result,row=>row.changed),individualPlan:ratio(result,row=>row.verifiedPlan),
-    additionalRequests:part(result,row=>row.arms[3].request&&!row.arms[0].request),
-    blockedNoTarget:part(result,row=>!row.arms[3].request&&!row.arms[3].ok),
-    retainedPhoneticHistory:actual(result.filter(row=>row.arms[3].request).flatMap(row=>row.requestIds)),
+    additionalRequests:part(result,row=>row.arms[1].request&&!row.arms[0].request),
+    blockedNoTarget:part(result,row=>!row.arms[1].request&&!row.arms[1].ok),
+    retainedPhoneticHistory:actual(result.filter(row=>row.arms[1].request).flatMap(row=>row.requestIds)),
   };
   save('ablation-'+(mode==='dev'?'candidate-dev':mode)+'.json',{summary,result,scopeLog,sourcesLog});
   console.log(JSON.stringify(summary));

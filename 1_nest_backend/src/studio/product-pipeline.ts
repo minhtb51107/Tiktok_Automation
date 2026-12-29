@@ -583,62 +583,6 @@ export function activeTtsRecovery(batch: AutonomousProductBatch) {
   return batch.ttsAdmissionContinuation??batch.ttsTimeoutRecovery??batch.ttsWait;
 }
 
-// Limit the tradeoff to near ties within the SAME moderation tier. Utility
-// includes usefulness, overlap, diversity and distance from the duration target.
-export function rankNarratablePlans(
-  plans: ReturnType<typeof durationPlans>, root:DurationSource, replies:DurationSource[],
-) {
-  if(plans.length<2)return plans;
-  const risk=new Map<string,number>();
-  for(const row of [root,...replies]){
-    const spoken=offlineNormalize({id:row.id,revision:0,originalText:row.text,spokenText:row.text}).proposedSpokenText;
-    const gate=draftSpeechEligibility(spoken);
-    if(row===root&&!gate.eligible)return plans;
-    risk.set(row.id,gate.input.warnings.length?2:gate.eligible?0:1);
-  }
-  const top=plans[0];
-  const close=plans.filter(plan=>plan.mixedCount===top.mixedCount && plan.utility>=top.utility-3 &&
-    plan.expectedSeconds>=60 && plan.expectedSeconds<=90);
-  if(!close.includes(top))return plans;
-  const penalty=(ids:string[])=>ids.reduce((sum,id)=>sum+(risk.get(id)??2),0);
-  const weight=new Map(close.map(plan=>[plan,penalty(plan.ids)]));
-  const ordered=close.sort((a,b)=>weight.get(a)-weight.get(b) || b.utility-a.utility);
-  return [...ordered,...plans.filter(plan=>!weight.has(plan))];
-}
-
-export function assessmentScope(plans:ReturnType<typeof durationPlans>, cached:ReadonlySet<string>,
-  fallback:ReturnType<typeof durationPlans>=plans) {
-  // Bound the uncached union by what the previous three-plan strategy would cost.
-  // A reserve is useful only if a complete feasible plan can survive the loss of
-  // one of the primary replies. Never infer approval from coverage.
-  const primary=plans[0];
-  if (!primary) return new Set<string>();
-  const expand=(ids:Set<string>,plan:typeof primary)=>
-    new Set([...ids,...plan.ids.filter(id=>!cached.has(id))]);
-  let previous=new Set<string>();
-  for(const plan of fallback.slice(0,3)){
-    const union=expand(previous,plan);
-    if(union.size<=MAX_DURATION_SELECTED_REPLIES)previous=union;
-  }
-  let shortlist=expand(new Set(),primary);
-  if(shortlist.size>previous.size)return previous;
-  const fragile=new Set(primary.ids);
-  const backups=plans.slice(1,13).filter(plan=>plan.mixedCount===primary.mixedCount &&
-    plan.utility>=primary.utility-5);
-  for(let step=0;step<2 && fragile.size;step++){
-    let best=0,selected:typeof primary|undefined;
-    for(const plan of backups){
-      if(expand(shortlist,plan).size>previous.size)continue;
-      const gain=primary.ids.filter(id=>fragile.has(id)&&!plan.ids.includes(id)).length;
-      if(gain>best){selected=plan;best=gain;}
-    }
-    if(!selected)break;
-    shortlist=expand(shortlist,selected);
-    for(const id of fragile)if(!selected.ids.includes(id))fragile.delete(id);
-  }
-  return shortlist;
-}
-
 export function pronunciationAlternative(session: StudioSession, root: DurationSource, replies: DurationSource[], speed: number) {
   const items=new Map(session.items.map(item=>[canonicalPost(item.sourceUrl)?.id,item]));
   const clean=(source:DurationSource)=>{
@@ -674,6 +618,7 @@ export class ProductPipelineService {
   );
   private autoRunning = new Set<string>();
   private autoAdmission: Promise<unknown> = Promise.resolve();
+  private durableEpoch = 0;
   private autoWrites: Promise<unknown> = Promise.resolve();
   private serializeAuto<T>(work: () => Promise<T>) {
     const result = this.autoAdmission.then(work);
@@ -759,14 +704,15 @@ export class ProductPipelineService {
         job.stageEvents=[...(old?.stageEvents??[]),{at:job.updatedAt,stage:job.stage,status:job.status}];
       await fs.writeFile(tmp, JSON.stringify(job, null, 2));
       await replaceFile(tmp, file);
+      this.durableEpoch++;
       return job;
     });
     this.autoWrites = write.catch(() => undefined);
     return write;
   }
 
-  // Replaced on every serialized checkpoint write, including cancellation.
-  get checkpointEpoch() { return this.autoWrites; }
+  // Publish only durable checkpoints. Queue admission precedes the atomic rename.
+  get checkpointEpoch() { return this.durableEpoch; }
   async getAuto(id: string, diagnostics = true) {
     const job = JSON.parse(
       await fs.readFile(this.autoFile(id), 'utf8').catch(() => {
@@ -845,6 +791,7 @@ export class ProductPipelineService {
           const file = this.autoFile(id);
           await fs.writeFile(file + '.tmp', JSON.stringify(current, null, 2));
           await replaceFile(file + '.tmp', file);
+          this.durableEpoch++;
           return current;
         });
         this.autoWrites = write.catch(() => undefined);
@@ -1740,8 +1687,7 @@ export class ProductPipelineService {
     };
     result.editorial={version:EVALUATION_VERSION,routes:[],deferredSourceIds:[],collectedReplies:collection.replies.length};
     for(const item of evidence.values())if(item.hardBlockers.length)remember(routeEvaluation(item));
-    const candidates=durationPlans(cascade.root,cascade.pool,batch.request.speed,true);
-    const plans=result.reviewedChoice?candidates:rankNarratablePlans(candidates,cascade.root,cascade.pool);
+    const plans=durationPlans(cascade.root,cascade.pool,batch.request.speed,true);
     result.durationFeasible=plans.length>0;
     result.collectionSupply=collection.acquisition?.supply;
     if(rootEvidence.hardBlockers.length||!plans.length){
@@ -1820,10 +1766,12 @@ export class ProductPipelineService {
       const viablePlans=plausiblePlans.filter(plan=>plan.ids.every(id=>byId.has(id)||!blocked.has(id)));
       if(plausiblePlans.length&&!viablePlans.length)throw Error('AI_INVOCATION_ALREADY_SUBMITTED');
       const cachedHasPlan=viablePlans.some(plan=>plan.ids.every(id=>byId.has(id)));
-      // Limit exposure even when the speech-aware primary would need more paid rows.
-      const viableSet=new Set(viablePlans);
-      const shortlist=assessmentScope(cachedHasPlan?[]:viablePlans,new Set(byId.keys()),
-        candidates.filter(plan=>viableSet.has(plan)));
+      const shortlist=new Set<string>();
+      for(const plan of cachedHasPlan?[]:viablePlans.slice(0,3)){
+        const union=new Set([...shortlist,...plan.ids.filter(id=>!byId.has(id))]);
+        if(union.size>MAX_DURATION_SELECTED_REPLIES)continue;
+        for(const id of union)shortlist.add(id);
+      }
       // Complete coverage applies to this explicit scope only. Deferred rows
       // are never passed to the optimizer as accepted or labeled as rejected.
       const scope=new Set(cascade.pool.map(row=>row.id).filter(id=>byId.has(id)||shortlist.has(id)));
@@ -1872,8 +1820,7 @@ export class ProductPipelineService {
     result.assessmentId=assessment.id;result.checkpoint='ASSESSED';persistRoutes();
     const chosenIds=result.reviewedChoice?.type==='SELECT_REPLIES'?result.reviewedChoice.selectedSourceIds:null;
     if(chosenIds?.some(id=>!diagnosticPool.some(row=>row.id===id)))throw Error('REVIEW_CANNOT_BYPASS_BLOCKER');
-    const verified=durationPlans(cascade.root,diagnosticPool,batch.request.speed,true);
-    const chosen=(chosenIds?verified:rankNarratablePlans(verified,cascade.root,diagnosticPool))
+    const chosen=durationPlans(cascade.root,diagnosticPool,batch.request.speed,true)
       .find(plan=>!chosenIds||plan.ids.length===chosenIds.length&&plan.ids.every(id=>chosenIds.includes(id)));
     if(!chosen){
       result.status='NOT_ENOUGH_CONTENT';result.failureCode='CONTENT_NOT_ENOUGH';

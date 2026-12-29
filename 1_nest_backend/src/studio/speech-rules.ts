@@ -6,7 +6,7 @@
  * safe dictionary. Context rules never fire without evidence; otherwise the token is
  * kept verbatim and recorded as an ambiguous term.
  */
-export const SPEECH_DICTIONARY_VERSION = 'vi-social-speech/3.3';
+export const SPEECH_DICTIONARY_VERSION = 'vi-social-speech/3.4';
 export const SPEECH_POLICY_VERSION = 'vi-speech-policy/3.1';
 export const SPEECH_NORMALIZER_VERSION = 'vi-speech-norm/3';
 
@@ -62,6 +62,8 @@ const n = (c: RuleContext) => c.nextSameClause?.lower ?? '';
 const has = (xs: ReadonlySet<string>, ...candidates: string[]) =>
   candidates.some((x) => xs.has(x));
 export const NEGATORS = set(
+  'kh',
+  'kp',
   'k',
   'ko',
   'khum',
@@ -1243,7 +1245,7 @@ export const SPEECH_RULES: SpeechRule[] = [
     when: (c) =>
       !has(set('giao', 'mềm', 'đàm', 'thuyết', 'lãnh'), n(c)) &&
       (isNumeric(n(c)) ||
-        has(c.clauseWordsBefore, 'chưa', 'không', 'ko', 'k', 'ít', 'nhiều', 'thiếu') ||
+        has(c.clauseWordsBefore, ...NEGATORS, 'ít', 'nhiều', 'thiếu') ||
         (p(c) === 'có' && has(c.sentenceWords, ...WORK_CTX))),
   },
   {

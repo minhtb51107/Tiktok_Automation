@@ -11,7 +11,7 @@ import { GoldShadowEngine } from './gold-shadow';
 import { DISCOVERY_TOPICS } from './gold-v2';
 import { discoveryFailure, type DiscoveryOutcome } from './discovery-diagnostics';
 import { canonicalPublicFeed, type PublicAccessAudit } from './conversation-public';
-import { lowSupplySearchCard, lowDiscussionCard } from './conversation-supply';
+import { lowSupplySearchCard } from './conversation-supply';
 const isBlockedDiscovery=(code:string)=>/ACCESS|HTTP_(401|403|429)|RESOURCE|BROWSER_MISSING|TINYSEARCH_QUOTA_EXHAUSTED|QUALITY_TINYSEARCH_COLLECTION_AUTHORIZATION_REQUIRED/.test(code);
 export interface QualityRequest {requestId:string;style:ContentStyle;topic:string;keywords:string[];maxPosts:number;maxEnrich:number;priority:'BALANCED'|'HOT'|'RECENT';minInteractions:number;maxRunMs:number;collectionBudget?:ConversationCollectionBudget;excludeRootIds?:string[];feedUrl?:string;contentFirst?:boolean}
 export function qualityRequest(b:any):QualityRequest {
@@ -180,12 +180,7 @@ export class ContentDiscovery {
         {priority,minInteractions,queryTerms:contentFirst?[]:topicTerms,contentFirst}).selected;
       const low=adaptive?eligible.filter(lowSupplySearchCard):[];
       const deferred=new Set(low.map(candidate=>candidate.url));
-      // Rank once. Keep every admitted URL as a fallback if the richer supply fails.
       r.urls=rank(eligible.filter(candidate=>!deferred.has(candidate.url)),maxEnrich);
-      if(adaptive){
-        const thin=new Set(eligible.filter(lowDiscussionCard).map(c=>c.url));
-        r.urls.sort((a,b)=>Number(thin.has(a))-Number(thin.has(b)));
-      }
       if(low.length&&r.urls.length<maxEnrich)r.urls.push(...rank(low,maxEnrich-r.urls.length));
       await this.save(r);
     }
@@ -199,17 +194,13 @@ export class ContentDiscovery {
           const baseBudget=r.request.collectionBudget;
           const budget=contentFirst&&baseBudget&&baseBudget.adaptiveNarrationSpeed===undefined&&typeof reported==='number'&&reported>=24
             ?{...baseBudget,expandReplySupply:true}:baseBudget;
-          const laterRich=contentFirst && !!budget?.adaptiveNarrationSpeed &&
-            r.urls.slice(r.targetCursor+1).some(next=>r.candidates.some(other=>
-              other.url===next && other.post?.engagement?.replies>=24));
-          const thin=laterRich && r.candidates.some(row=>row.url===url && lowDiscussionCard(row));
-          collection=await this.provider.enrich(url,audit,thin?{...budget,deferLowSupply:true}:budget);
+          collection=await this.provider.enrich(url,audit,budget);
           if(canonicalPost(collection.root.url)?.url!==url)throw Error('QUALITY_WRONG_TARGET');
           if(collection.root.provenance.synthetic!==(this.provider.execution==='SYNTHETIC'))throw Error('QUALITY_PROVENANCE_MISMATCH');
           r.collections.push(collection);r.captureHashes[url]=hash(collection);await this.save(r);
         }catch(rootError){
           const code=rootError instanceof Error?rootError.message:'QUALITY_FAILED';
-          const perRootRecoverable=/^CONVERSATION_(?:EXACT_ROOT_BODY_UNVERIFIED|DEFER_THIN_DISCUSSION|ROOT_IDENTITY_MISMATCH|NAVIGATION_TIMEOUT|HTTP_404|HTTP_410)$|^QUALITY_WRONG_TARGET$/.test(code);
+          const perRootRecoverable=/^CONVERSATION_(?:EXACT_ROOT_BODY_UNVERIFIED|ROOT_IDENTITY_MISMATCH|NAVIGATION_TIMEOUT|HTTP_404|HTTP_410)$|^QUALITY_WRONG_TARGET$/.test(code);
           if(!perRootRecoverable)throw rootError;
           r.errors.push(`ROOT_SKIPPED_${code}`);
           r.targetCursor++;await this.save(r);continue;

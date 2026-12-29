@@ -1,9 +1,13 @@
 import {expect, it, jest} from '@jest/globals';
 import {AutomationService} from './automation.service';
-import {assessmentScope,rankNarratablePlans} from './product-pipeline';
-import {draftSpeechEligibility,groupedPronunciationRequest,validateGroupedPronunciation,DRAFT_PRONUNCIATION_VERSION} from './draft-pronunciation';
+import {promises as fs} from 'node:fs';
+import {randomUUID} from 'node:crypto';
+import {tmpdir} from 'node:os';
+import * as path from 'node:path';
+import * as atomic from './atomic-file';
+import {ProductPipelineService} from './product-pipeline';
+import {groupedPronunciationTargets,draftSpeechEligibility,groupedPronunciationRequest,validateGroupedPronunciation,DRAFT_PRONUNCIATION_VERSION} from './draft-pronunciation';
 import {offlineNormalize} from './offline-normalization';
-import {lowDiscussionCard,lowDiscussionRoot} from '../data-engine/conversation-supply';
 
 const speech=(text:string)=>{
   const item={id:'x',originalText:text,spokenText:text,revision:0};
@@ -58,29 +62,6 @@ it('permits a contextual single-letter reading but requires a real local span, d
   expect(r).toBeTruthy();
   expect(validateGroupedPronunciation(wrap({ref:r.ref,evidenceIds:[r.segments[0].id]}),[r]).accepted).toHaveLength(0);
 });
-it('chooses a verified near tie over speech risk, respecting quality and mixed-content tiers',()=>{
-  const a={id:'root',text:'Em xin lời khuyên.',score:95};
-  const rows=['Phải đi d9.','Em đã thử phương án thứ hai.','Mình có một kinh nghiệm khác.'].map((text,i)=>({id:String(i),text,score:85}));
-  const plan=(ids:string[],utility:number,mixedCount=0)=>({ids,utility,mixedCount,minimumSeconds:60,expectedSeconds:75,maximumSeconds:90});
-  const original=[plan(['0'],95),plan(['1'],93),plan(['2'],90),plan(['1','2'],100,1)];
-  expect(rankNarratablePlans(original,a,rows)[0].ids).toEqual(['1']);
-  expect(original[0].ids).toEqual(['0']);
-  expect(rankNarratablePlans([original[0],...original.slice(2)],a,rows)[0]).toBe(original[0]);
-  expect(rankNarratablePlans(original,{...a,text:'Chọn d2.'},rows)).toBe(original);
-  expect([...assessmentScope(original,new Set(['1']))]).toEqual(['0']);
-  const backup=[plan(['a','b'],80),plan(['a','c'],79),plan(['a','c','d'],78),plan(['b','c'],77)];
-  expect(assessmentScope(backup,new Set())).toEqual(new Set(['a','b','c']));
-});
-it('requires both a short body and exact low discussion evidence',()=>{
-  const card=(v:number|null,approximate=false)=>({post:{originalText:'Một thắc mắc',engagement:{replies:v},
-    engagementFields:{replyCount:{status:'AVAILABLE',value:v,approximate}}}} as any);
-  expect(lowDiscussionCard(card(2))).toBe(true);
-  expect(lowDiscussionCard(card(null))).toBe(false);
-  expect(lowDiscussionCard(card(2,true))).toBe(false);
-  expect(lowDiscussionRoot('Câu hỏi...',1)).toBe(false);
-  expect(lowDiscussionRoot('Câu hỏi',50)).toBe(false);
-  expect(lowDiscussionRoot('Thảo luận '.repeat(80),1)).toBe(false);
-});
 it('shares a window for reads, invalidates on logical writes, new day and age boundary, retries after read failure',async()=>{
   let reads=0;
   const store:any={dayRevision:0,list:async()=>[{reservations:[{status:'RESERVED'}]}]};
@@ -105,4 +86,85 @@ it('shares a window for reads, invalidates on logical writes, new day and age bo
     await expect(query()).resolves.toEqual({ready:0,pending:0});
     expect(reads).toBe(7);
   }finally{jest.useRealTimers()}
+});
+
+it.each([
+  ['tui có job kh cần kn nè, ib tui nhận JD tham khảo nha','kinh nghiệm'],
+  ['Thời gian: 08:30–17:30 | T2–T6 & CN (Nghỉ T7)','thứ hai'],
+  ['bọn cty bảo t kp nv chính thức nên k cho xem bctc cty','nhân viên'],
+  ['Lịch làm T3–T5 & HR','thứ ba'],
+  ['kh cần kn khi đi làm','kinh nghiệm'],
+])('reaches a fixed point with interacting cues: %s',(source,expected)=>{
+  const first=speech(source).input;
+  expect(first.valid).toBe(true);
+  expect(first.spokenText).toContain(expected);
+  expect(speech(first.spokenText).input.spokenText).toBe(first.spokenText);
+});
+it('resolves elapsed time before requesting a model',()=>{
+  expect(speech('Đợi 1 tuần r.').input.spokenText).toContain('tuần rồi');
+});
+it('reports complete mixed tokens with Unicode boundaries',()=>{
+  for(const term of ['sv1','op3','1cty','to6','đ9x']){
+    expect(speech('Phải xem '+term+'.').input.warnings.join()).toContain('REVIEW_NUMBER_CONTEXT: '+term);
+  }
+});
+it.each([
+  ['Anh nhớ mang hs bản cứng đi nộp.', 'hs','hồ sơ'],
+  ['Hồi còn là hs cấp ba em thường đi bộ.', 'hs','học sinh'],
+  ['Máy mới mua vẫn còn bh chính hãng.', 'bh','bảo hành'],
+  ['Trường em có bh cho trẻ.', 'bh','bảo hiểm'],
+  ['Làm sao bh đây?', 'bh','bây giờ'],
+  ['Tôi đi trg sân.', 'trg','trong'],
+  ['Học ở trg em có tổ chức lễ tốt nghiệp.', 'trg','trường'],
+  ['Sao v được?', 'v','vậy'],
+])('adds supported readings without vetoing ordinary initials: %s',(text,term,reading)=>{
+  const [t]=groupedPronunciationTargets([{id:'s',sourceReference:{entityType:'COMMENT',entityId:'s'},originalText:text,spokenText:text}]).filter(x=>x.term===term);
+  expect(t).toBeDefined();
+  const score=(value:string)=>validateGroupedPronunciation(JSON.stringify({schemaVersion:DRAFT_PRONUNCIATION_VERSION,
+    resolutions:[{ref:t.ref,term,decision:'EXPAND',reading:value,evidenceIds:t.segments.map(s=>s.id)}]}),[t]);
+  expect(score(reading).accepted).toHaveLength(1);
+  expect(score('bịa đặt').accepted).toHaveLength(0);
+});
+
+it('publishes the epoch only after atomic commit, including a concurrent cold scan and restart',async()=>{
+  const dir=await fs.mkdtemp(path.join(tmpdir(),'stage-a2-'));
+  const open=()=>Object.assign(new ProductPipelineService(null,null,null,null,null,null),{root:dir}) as any;
+  const writer=open();
+  const row={id:randomUUID(),status:'RUNNING',stage:'COLLECTED',errors:[],createdAt:new Date().toISOString()};
+  const ready=(pipe:any)=>{
+    const svc:any=new AutomationService({dayRevision:0,list:async()=>[{reservations:[{status:'RESERVED'}]}]} as any,null,pipe,null);
+    svc.nextSavedAssessment=async(...args:any[])=>args[6].push(...args[2]);
+    return ()=>svc.continuationCounts({dayKey:'2026-12-29'},5,6).then((x:any)=>x.ready);
+  };
+  const real=atomic.replaceFile;
+  let unblock!:()=>void,entered!:()=>void;
+  const pause=new Promise<void>(r=>unblock=r),writing=new Promise<void>(r=>entered=r);
+  const mock=jest.spyOn(atomic,'replaceFile').mockImplementationOnce(async(a,b)=>{entered();await pause;await real(a,b)});
+  try {
+    const query=ready(writer),epoch=writer.checkpointEpoch;
+    expect(await query()).toBe(0);
+    const saving=writer.saveAuto(row);
+    await writing;
+    expect(writer.checkpointEpoch).toBe(epoch);
+    expect(await Promise.all([query(),ready(writer)()])).toEqual([0,0]);
+    unblock();await saving;
+    expect(await Promise.all([query(),query(),ready(open())()])).toEqual([1,1,1]);
+    const durable=writer.checkpointEpoch;
+    mock.mockRejectedValueOnce(new Error('RENAME_FAILED'));
+    await expect(writer.saveAuto({...row,id:randomUUID()})).rejects.toThrow('RENAME_FAILED');
+    expect(writer.checkpointEpoch).toBe(durable);
+    expect(await ready(open())()).toBe(1);
+  }finally{
+    unblock();mock.mockRestore();
+    await fs.rm(dir,{recursive:true});
+  }
+});
+it('discards a scan crossing an epoch even for callers already waiting', async()=>{
+  let scans=0;
+  const pipe:any={checkpointEpoch:0,listAuto:async()=>{scans++;return Array(pipe.checkpointEpoch).fill({})}};
+  const service:any=new AutomationService({dayRevision:0,list:async()=>[{reservations:[{status:'RESERVED'}]}]} as any,null,pipe,null);
+  service.nextSavedAssessment=async(...args:any[])=>{args[6].push(...args[2]);if(!pipe.checkpointEpoch)pipe.checkpointEpoch++};
+  const read=()=>service.continuationCounts({dayKey:'2026-01-02'},1,2);
+  expect(await Promise.all([read(),read()])).toEqual([{ready:1,pending:0},{ready:1,pending:0}]);
+  expect(scans).toBe(2);
 });

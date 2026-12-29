@@ -568,7 +568,16 @@ function core(
       !(token.text==='VS'&&ctx.nextSameClause?.lower==='code');
     const unfamiliar = /^[b-df-hj-np-tv-xzđ]{2,5}$/u.test(token.text) &&
       !AMBIGUOUS_REASONS[token.lower] && !PRESERVED_STYLE_TERMS.has(token.lower);
-    const vietnameseContext = [ctx.prevSameClause?.text, ctx.nextSameClause?.text]
+    // A neighbouring number or social cue may already have a licensed reading.
+    // Observe its adjacent spoken word now, without applying edits twice or shifting offsets.
+    const neighbor = (word:typeof ctx.prevSameClause,left:boolean) => {
+      if(!word)return undefined;
+      const edit=accepted.find(e=>left?e.end===word.end:e.start===word.start);
+      if(!edit)return word.text;
+      const words=edit.after.trim().split(/\s+/u);
+      return words[left?words.length-1:0];
+    };
+    const vietnameseContext = [neighbor(ctx.prevSameClause,true),neighbor(ctx.nextSameClause,false)]
       .some(word=>word&&/[à-ỹ]/iu.test(word));
     if ((!uppercase&&!unfamiliar)||!vietnameseContext||
       contextual.conflicts.has(token.text) ||
