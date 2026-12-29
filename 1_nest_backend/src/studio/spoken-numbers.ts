@@ -7,7 +7,7 @@
  * same characters, and protected/claimed spans are excluded from both rewriting and
  * uncertain-number warnings.
  */
-export const NUMBER_READING_VERSION = 'vi-numbers-6';
+export const NUMBER_READING_VERSION = 'vi-numbers-7';
 export interface TextEdit {
   start: number;
   end: number;
@@ -460,6 +460,16 @@ export function numberEdits(
       return readInteger(m[1]) + ' phút';
     },
   );
+  // Preserve the unit and the precision written by the author. Do this before
+  // isolated numerals can be consumed by other rules (including ranges).
+  scan(/(?<![\p{L}\p{N}_./,-])(\d{1,3})(tháng|tuần|ngày|giờ|phút|năm|tuổi)(?![\p{L}\p{N}_])/gu,
+    'JOINED_PERIOD', m => readInteger(m[1]) + ' ' + m[2]);
+  scan(/(?<![\p{L}\p{N}_./,-])(\d{1,3})\s*[-–]\s*(\d{1,3})\s*hrs?(?![\p{L}\p{N}_])/giu,
+    'HOUR_RANGE', m => +m[1] < +m[2] ? readInteger(m[1])+' đến '+readInteger(m[2])+' giờ' : null);
+  scan(/(?<![\p{L}\p{N}_./,-])(\d{1,2})yoe(?![\p{L}\p{N}_])/giu,
+    'EXPERIENCE_YEARS', (m,s) =>
+      /(?:\bcv\b|ứng tuyển|việc|tuyển dụng|kinh nghiệm|ứng viên)/iu.test(text.slice(Math.max(0,s-80),s+80))
+        ? readInteger(m[1])+' năm kinh nghiệm' : null);
   // 14. Units attached to numbers
   for (const [unit, spoken, spaceOk, caseSensitive] of UNITS) {
     const esc = unit.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&');
@@ -469,7 +479,9 @@ export function numberEdits(
         caseSensitive ? 'gu' : 'giu',
       ),
       'UNIT_' + unit.toUpperCase().replace(/[^A-Z0-9²]/g, ''),
-      (m) => {
+      (m, s) => {
+        if (unit === 'l' && m[0].endsWith('l') &&
+            !/(?:nước|xăng|dầu|sữa|lít|dung tích|bình|chai|uống|rượu|bia|nồi)/iu.test(text.slice(Math.max(0,s-36),s+38))) return null;
         const n = readNumberToken(m[1]);
         return n ? `${n} ${spoken}` : null;
       },
@@ -486,7 +498,9 @@ export function numberEdits(
       const around = text.slice(Math.max(0, s - 60), s + 60);
       const precedingClause = text.slice(Math.max(0, s - 40), s).split(/[.!?;\n]/u).pop();
       const money = /(?:^|[^\p{L}])(?:giá|tiền|lương|mua|bán)(?![\p{L}])/iu.test(precedingClause);
-      if (money || AGE_BLOCK.test(around) || (!child && !AGE_PREV.has(previous))) return null;
+      const milestone = /^\s+(?:mới\s+)?(?:đi học|lấy chồng|kết hôn|lập gia đình|khởi nghiệp|ra trường|sinh con|nghỉ hưu)(?!\p{L})/iu
+        .test(text.slice(s+m[0].length));
+      if (money || /(?:vốn|kinh phí|vay|nợ|chi phí|đầu tư)(?!\p{L})/iu.test(precedingClause) || AGE_BLOCK.test(around) || (!child && !AGE_PREV.has(previous) && !milestone)) return null;
       return readInteger(m[1]) + ' tuổi';
     },
   );
@@ -500,6 +514,17 @@ export function numberEdits(
     (m) =>
       `${readInteger(m[1])} ${m[2].toLowerCase()} một ${m[3].toLowerCase()}`,
   );
+  // A series of school levels and one-to-one tutoring have to be
+  // recognized as a whole. No general interpretation of scores or dates.
+  scan(/(?<![\p{L}\p{N}./-])c1[-–]2[-–]3(?![\p{L}\p{N}/-])/gu,'SCHOOL_LEVELS',(m,s)=>
+    /(?:dạy|học|lớp|gia sư|trường)\s+(?:cả\s+)?$/iu.test(text.slice(Math.max(0,s-25),s))
+      ? 'cấp một, hai, ba' : null);
+  scan(/(?<![\p{L}\p{N}./-])1-1(?![\p{L}\p{N}/-])/gu,'TUITION_RATIO',(m,s)=>{
+    const context=text.slice(Math.max(0,s-130),s+80);
+    return (/(?:gia sư|dạy kèm|đứng lớp|học kèm)/iu.test(context)||
+      /(?:^|\s)(?:dạy|kèm|học)\s+$/iu.test(text.slice(Math.max(0,s-15),s)))&&
+      !/(?:tỉ số|tỷ số|ngày|trận|đấu|hòa|hoà|lịch)/iu.test(context) ? 'một kèm một':null;
+  });
   // 17. Japanese level N1-N5
   scan(
     /(?<![\p{L}\p{N}])N([1-5])(?![\p{L}\p{N}])/gu,
@@ -578,12 +603,33 @@ export function numberEdits(
       /^\s*(?:triệu|tháng|năm|kg|đồng|tr|[tkđ])(?:\s|$)/iu.test(text.slice(s+m[0].length)))return null;
     return readInteger(stripZeros(m[1]))+' phẩy '+readDigits(m[2]);
   });
+  // A transcript can list several values after a single scale declaration.
+  scan(/(?<![\p{L}\p{N}_.,/-])([0-9])\.(\d{2})(?![\p{L}\p{N}_]|[.,/-]\d)/gu,'TRANSCRIPT_SCORE',(m,s)=>{
+    const clause=text.slice(Math.max(0,s-240),s).split(/[!?;\n]/u).pop()!;
+    return /(?:\bgpa\b|điểm trung bình|thang điểm)/iu.test(clause)&&
+      /(?:học k[ìỳ]|thang\s*(?:4|10)|tích lũy)/iu.test(clause)&&
+      !/(?:tháng|lương|giá|triệu|đồng|phiên bản|hạn)/iu.test(clause + text.slice(s+m[0].length,s+m[0].length+10))
+      ? digits[+m[1]]+' phẩy '+readDigits(m[2]):null;
+  });
   // 20. A plus sign directly before a number
   scan(/(?<![\p{L}\p{N}])\+(?=\d)/gu, 'PLUS', () => 'cộng ');
   // Identifier spelling follows the glyphs. Financial and unit rules above
   // take precedence; mixed quantities and punctuation remain reviewable.
   const letters = Object.fromEntries(Array.from('ABCDEFGHIJKLMNOPQRSTUVWXYZ')
     .map((letter, index) => [letter, ['a','bê','xê','đê','e','ép','giê','hát','i','giây','ca','eo','em','en','ô','pê','quy','e rờ','ét','tê','u','vê','vê kép','ích','i dài','dét'][index]]));
+  // Spell a level code, never infer a district, event, or qualification
+  // from the letters. Unlabelled codes outside these contexts stay blocked.
+  scan(/(?<![\p{L}\p{N}_./-])([a-c])([12])(?![\p{L}\p{N}_/-])/giu,'LEVEL_CODE',(m,s)=>{
+    const left=text.slice(Math.max(0,s-50),s);
+    return /(?:\b(?:lấy|bằng)|chứng chỉ|trình độ|tiếng|đạt|thi|học lên|lên|chỉ có)\s*$/iu.test(left)||
+      /(?:^|\s)[abc][12]\s+(?:hoặc|hay|và)\s+$/iu.test(left)||
+      /^\s+(?:chỉ|là|để|thì|mới)(?!\p{L})/iu.test(text.slice(s+m[0].length))&&
+        /(?:bằng|trình độ|tiếng|chứng chỉ)/iu.test(left)
+      ? letters[m[1].toUpperCase()]+' '+digits[+m[2]] : null;
+  });
+  scan(/(?<![\p{L}\p{N}_./-])([hH])([1-6])(?![\p{L}\p{N}_/-])/gu,'LANGUAGE_CODE',(m,s)=>
+    /(?:tiếng trung|hán ngữ|hsk)/iu.test(text.slice(Math.max(0,s-180),s))
+      ? 'hát '+digits[+m[2]] : null);
   scan(/(?<![\p{L}\p{N}/.,-])(?:\d{1,2}(?:D|[A-Z]{2,5})|[A-Z]{2,5}\d{1,4})(?![\p{L}\p{N}]|[.,/-]\d)/gu, 'ALPHANUMERIC_IDENTIFIER', (m) => {
     if (/^\d+(?:KG|MG|KM|CM|MM|ML|KW|MW|GB|MB|TB|KB|DB|HZ|MS|NS|PS|HR|MIN|RPM|VND|USD|EUR|AM|PM)$/u.test(m[0])) return null;
     return [...m[0]].map(char => letters[char] ?? digits[Number(char)]).join(' ');

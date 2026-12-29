@@ -698,7 +698,7 @@ it('checkpoints a single grouped pronunciation request per candidate even after 
   const row:any={};
   const batch:any={results:[row],dispatch:{aiRequestLimit:3}};
   const current:any={items:[{selected:true,id:'item',sourceReference:{entityId:'s'},
-    originalText:'Cần vs thêm.',spokenText:'Cần vs thêm.'}]};
+    originalText:'Tôi là hs cấp ba.',spokenText:'Tôi là hs cấp ba.'}]};
   await (service as any).resolveDraftPronunciation(batch,row,current);
   await (service as any).resolveDraftPronunciation(batch,row,current);
   expect(calls).toHaveBeenCalledTimes(1);

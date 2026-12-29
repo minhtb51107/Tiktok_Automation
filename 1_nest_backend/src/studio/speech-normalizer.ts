@@ -431,6 +431,14 @@ function core(
   const candidates: Edit[] = contextual.edits.filter(edit=>!Object.keys(overrides).some(term=>
     src.slice(edit.start,edit.end).includes(term)));
   if (mode === 'TTS') {
+    for (const match of src.matchAll(/(?<![\p{L}\p{N}_@#])([A-DF])\+(?![\p{L}\p{N}_+])/gu)) {
+      const left=src.slice(Math.max(0,match.index-65),match.index);
+      if (/(?:điểm|học phần|xếp loại|làm bài|thi môn)/iu.test(left) &&
+          !/(?:nhóm máu|lập trình|mã|vitamin|truyền máu)/iu.test(left)) {
+        candidates.push({start:match.index,end:match.index+2,after:vietnameseLetterNames[match[1]]+' cộng',
+          ruleId:'TTS-LETTER-GRADE',stage:'PHRASE',category:'TTS_PHONETIC'});
+      }
+    }
     for (const match of src.matchAll(/(?<![\p{L}\p{N}_@#])R&D(?![\p{L}\p{N}_])/gu)) {
       candidates.push({start:match.index,end:match.index+match[0].length,after:'a rờ en đê',
         ruleId:'TTS-R-AND-D',stage:'PHRASE',category:'TTS_PHONETIC'});
