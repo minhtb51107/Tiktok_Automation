@@ -54,10 +54,10 @@ it.each([false,true])('reuses a warm worker through an advisory and still stops 
   const worker=Object.assign(new EventEmitter(),{stdout,stdin,pid:123,exitCode:null,signalCode:null,kill:jest.fn()});
   const cleanup=jest.fn(async()=>undefined);
   const measure=jest.fn(async(phase:'WARM',automatic:boolean)=>ttsAdmission(
-    Array.from({length:5},(_,i)=>({atMs:i*500,availableMiB:483.88,systemCommitAvailableMiB:6713.83})),phase,automatic));
+    Array.from({length:5},(_,i)=>({atMs:i*500,availableMiB:900,systemCommitAvailableMiB:6713.83})),phase,automatic));
   Object.assign(runtime,{resourceAdmission:measure,closeAndWait:cleanup,worker,workerKey:JSON.stringify(runtime.cfg())+'version',
     deadline:ttsDeadlines(Date.now(),undefined,Date.now()+2000)});
-  await expect(runtime.productionAdmission()).resolves.toMatchObject({allowed:true,warnings:['LOW_MEMORY_WARNING']});
+  await expect(runtime.productionAdmission()).resolves.toMatchObject({allowed:true,warnings:[]});
   expect(cleanup).not.toHaveBeenCalled();
   const running=runtime.synthesize('text','voice','output','version','base');
   const expected=emergency?expect(running).rejects.toMatchObject({category:'RESOURCE_GUARD_STOP'}):
@@ -74,3 +74,15 @@ it.each([false,true])('reuses a warm worker through an advisory and still stops 
   expect(cleanup).toHaveBeenCalledTimes(emergency?1:0);
   clearTimeout(runtime.idle);
 });
+
+it.each([['COLD',344.17],['WARM',677.54],['COLD',531.75]] as const)(
+  'defers a low headroom %s production probe (%s MiB) before worker startup',async(phase,availableMiB)=>{
+    const runtime:any=new KokoroRuntime();
+    const probe=jest.fn(async()=>ttsAdmission(Array.from({length:5},(_,i)=>({
+      atMs:1000+i*500,availableMiB,systemCommitAvailableMiB:9300})),phase,true));
+    Object.assign(runtime,{resourceAdmission:probe});
+    await expect(runtime.requireAdmission(phase,true)).rejects.toMatchObject({category:'ADMISSION_DENIED'});
+    expect(probe).toHaveBeenCalledTimes(2);
+    expect(runtime.lastAdmission.denialReason).toBe('SYNTHESIS_HEADROOM');
+    expect(runtime.worker).toBeUndefined();
+  });

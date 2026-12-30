@@ -6,7 +6,7 @@ import * as path from 'path';
 import type { VoiceRuntime } from './voice.types';
 import { atempoFilter } from './voice-settings';
 import {freemem} from 'os';
-import {TTS_RESOURCE_POLICY,ttsAdmission,ttsResourceBlock,ttsResourceWarnings,SynthesisMetrics,LocalTtsExecution,validateLocalExecution,TtsExecutionError,ttsDeadlines,ttsRemainingSynthesis} from './tts-resource-policy';
+import {TTS_RESOURCE_POLICY,synthesisHeadroom,ttsAdmission,ttsResourceBlock,ttsResourceWarnings,SynthesisMetrics,LocalTtsExecution,validateLocalExecution,TtsExecutionError,ttsDeadlines,ttsRemainingSynthesis} from './tts-resource-policy';
 import {assertNoLocalProbe} from './local-probe-lease';
 export const textHash = (text: string) =>
   createHash('sha256').update(text).digest('hex');
@@ -282,12 +282,26 @@ export class KokoroRuntime {
   }
   async productionAdmission() {
     if (this.worker && this.worker.exitCode===null && this.worker.signalCode===null)
-      return this.resourceAdmission('WARM',true);
+      return this.synthesisAdmission('WARM');
     await this.closeAndWait().catch(()=>{throw Error('RESOURCE_CLEANUP_UNVERIFIED');});
-    return this.resourceAdmission('COLD',true);
+    return this.synthesisAdmission('COLD');
+  }
+  private async synthesisAdmission(phase:'COLD'|'WARM'){
+    const limit=synthesisHeadroom(phase);
+    const measured=await this.resourceAdmission(phase,true);
+    if(!measured.allowed)return measured;
+    if(measured.minimumAvailableMiB>=limit)return measured;
+    this.lastAdmission={...measured,allowed:false,denialReason:'SYNTHESIS_HEADROOM',requiredAvailableMiB:limit};
+    return this.lastAdmission;
   }
   private async requireAdmission(phase: 'COLD'|'WARM', automaticProduction: boolean) {
-    const admission=await this.resourceAdmission(phase,automaticProduction);
+    // One bounded remeasurement while holding the worker lease. No model
+    // launch or synthesis until sustained headroom is present. Longer waits
+    // belong to the existing persisted admission probes.
+    let admission=automaticProduction?await this.synthesisAdmission(phase):await this.resourceAdmission(phase);
+    if(automaticProduction&&admission.denialReason==='SYNTHESIS_HEADROOM'){
+      admission=await this.synthesisAdmission(phase);
+    }
     if(!admission.allowed)throw new TtsExecutionError('ADMISSION_DENIED',
       'ADMISSION_DENIED: sustained '+phase+' headroom: '+admission.denialReason,admission);
   }

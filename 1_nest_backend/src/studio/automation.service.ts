@@ -322,6 +322,7 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
         throw new ForbiddenException('AUTHORIZATION_REQUIRED');
       if(action==='START'&&!editorialBatch&&!savedOnly&&policy.discoveryStrategy==='CONTENT_FIRST'&&!this.authorizedContentFeeds().length&&!this.authorizedContentSearch())
         throw new ForbiddenException('CONTENT_FIRST_AUTHORIZED_SOURCE_REQUIRED');
+      let deferredBatch:string|undefined;
       if(action==='START'&&editorialBatch){
         const saved=(await this.pipeline.listAuto()).find(batch=>batch.id===editorialBatch);
         const days=await this.store.list<ProductionDay>('days');
@@ -333,9 +334,18 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
         const recoverySession=mediaSession||speechSession;
         const budget=!!day&&productionUsage(day).newVideos<Math.min(3,policy.dailyVideoLimit)&&
           (await this.videos()).filter(isWaitingInInventory).length<policy.maxPendingVideos;
+        // A scoped manual start may rearm one admission-only wait. The prior
+        // synthesis stop and the single retry remain charged to this row.
+        const wait=saved?.ttsWait;
+        if(retrySession&&wait?.sessionId===retrySession&&wait.status==='BLOCKED'&&
+           wait.blockReason==='ADMISSION_DENIED'&&!wait.retries&&!wait.previousProbes&&
+           saved.results.some(row=>row.sessionId===retrySession&&row.sourceUrl===wait.sourceUrl&&
+             row.status==='TTS_FAILED'&&row.checkpoint==='DRAFT'&&!row.renderJobId&&row.editorialRecovery?.outcome==='FAILED')){
+          deferredBatch=saved.id;
+        }
         const allowed=saved&&day&&(retrySession?
           productionUsage(day).newVideos<Math.min(3,policy.dailyVideoLimit)&&
-          (!!this.pipeline.savedEditorialTtsCandidate(saved)||saved.ttsWait?.sessionId===retrySession&&saved.ttsWait.status==='WAITING'):
+          (!!deferredBatch||!!this.pipeline.savedEditorialTtsCandidate(saved)||saved.ttsWait?.sessionId===retrySession&&saved.ttsWait.status==='WAITING'):
           recoverySession?budget&&saved.results.some(row=>row.sessionId===recoverySession&&
             (row.editorialRecovery?.outcome==='QUEUED'&&(mediaSession?row.editorialRecovery.mediaRecovery:row.editorialRecovery.speechRecovery)||
               (mediaSession?this.pipeline.savedMediaRecoveryCandidate(saved,row):this.pipeline.savedSpeechRecoveryCandidate(saved,row))))&&
@@ -388,6 +398,10 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
           throw new ConflictException('TTS_RECOVERY_RESERVATION_UNVERIFIED');
         if(continuation)await this.pipeline.authorizeTtsAdmissionContinuation(continuation,requestId);
         else await this.pipeline.authorizeTtsTimeoutRecovery(timeout,requestId);
+      }
+      if(deferredBatch){
+        const wait=await this.pipeline.rearmTtsAdmission(deferredBatch);
+        if(wait?.status!=='WAITING')throw new ConflictException('SAVED_EDITORIAL_RECOVERY_INELIGIBLE');
       }
       if(action==='START' && body.retryTtsAdmission===true){
         const batches=await this.pipeline.listAuto();

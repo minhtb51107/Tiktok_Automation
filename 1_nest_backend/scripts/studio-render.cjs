@@ -8,6 +8,10 @@ const {replaceFile}=require('../dist/studio/atomic-file');
 const {planSparseCapture}=require('../dist/video-pipeline/sparse-capture');
 const {inspectImageContainer,MAX_IMAGE_BYTES}=require('../dist/studio/studio-media');
 const {renderSparse,verifyStillImages}=require('./sparse-render.cjs');
+// Scope the bypass to this worker and its children. Keep upstream proxies.
+const bypass = new Set([...(process.env.no_proxy || '').split(','), ...(process.env.NO_PROXY || '').split(','),
+  '127.0.0.1','localhost','::1','[::1]'].map(s=>s.trim()).filter(Boolean));
+process.env.no_proxy=process.env.NO_PROXY=[...bypass].join(',');
 const muxers=new Set();
 const command=(exe,args,cancellable=false,timeout=600000)=>new Promise((resolve,reject)=>{const child=execFile(exe,args,{windowsHide:true,timeout,maxBuffer:2*1024*1024},(e,out)=>{muxers.delete(child);e?reject(e):resolve(out);});if(cancellable)muxers.add(child);});
 let cancelled=false,stopReason;const signal=renderer.makeCancelSignal();

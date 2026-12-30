@@ -36,8 +36,8 @@ import { hash,normalize } from '../data-engine/rules';
 import { DISCOVERY_TOPICS } from '../data-engine/gold-v2';
 import type { AiBudgetScope } from '../data-engine/ai-provider';
 import { draftSpeechEligibility, scopedMachineOverrides, replayGroupedPronunciation,
-  pronunciationChoiceRequest, validatePronunciationChoices, CHOICE_VERSION, CHOICE_PROMPT,
-  groupedPronunciationRequest, validateGroupedPronunciation, GROUPED_PRONUNCIATION_PROMPT, DRAFT_PRONUNCIATION_VERSION, type MachinePronunciationReading } from './draft-pronunciation';
+  contextualOverrides, corroboratedReadings, CHOICE_VERSION, validateGroupedPronunciation,
+  DRAFT_PRONUNCIATION_VERSION, type MachinePronunciationReading } from './draft-pronunciation';
 import { DEEP_CONVERSATION_BUDGET } from '../data-engine/conversation-public';
 
 export type ProductStage =
@@ -141,7 +141,7 @@ export interface AutonomousVideoResult {
     outcome:'QUEUED'|'RENDER_CHECKED'|'REVIEW_REQUIRED'|'REJECTED'|'FAILED';aiBatchLimit:number;reviewId:string|null;humanRequestId?:string;speechRecovery?:true;mediaRecovery?:true};
   priorEditorialRecovery?: AutonomousVideoResult['editorialRecovery'];
   renderMediaRecovery?: {failedJobId:string; audioHashes:Record<string,string>; priorWarnings:string[]};
-  pronunciation?: {policyVersion:string; protocolAttempts?: Array<{
+  pronunciation?: {policyVersion:string; corroborated?:MachinePronunciationReading[]; protocolAttempts?: Array<{
       version:typeof DRAFT_PRONUNCIATION_VERSION|typeof CHOICE_VERSION; inputHash:string;ledgerId?:string;status:'RESERVED'|'VALIDATED'|'PARTIAL'|'EMPTY'|'FAILED';
       model?:string;error?:string;readings?:MachinePronunciationReading[];rejected?:ReturnType<typeof validateGroupedPronunciation>['rejected'];unresolved?:string[] }>;
     advisories?:Array<{itemId:string;term:string}>;
@@ -591,7 +591,7 @@ export function pronunciationAlternative(session: StudioSession, root: DurationS
     if(!item||item.displayText!==source.text||
       (item.sourceReference.entityType==='COMMENT'&&classifyReplyPromotion(item.displayText)==='ADVERTISEMENT'))return false;
     const proposed=offlineNormalize(item).proposedSpokenText;
-    return !!proposed&&draftSpeechEligibility(proposed,item.pronunciationOverrides).eligible;
+    return !!proposed&&draftSpeechEligibility(proposed,contextualOverrides({...item,spokenText:proposed})).eligible;
   };
   if(!clean(root))return null;
   const measured=(source:DurationSource)=>({
@@ -1288,76 +1288,16 @@ export class ProductPipelineService {
     catch(error){return {ledgerId:entry.ledgerId,error:(error as Error).message};}
   }
 
-  private async resolveDraftPronunciation(batch:AutonomousProductBatch,row:AutonomousVideoResult,session:StudioSession,deadlineAt=Date.now()+60_000) {
+  private async resolveDraftPronunciation(batch:AutonomousProductBatch,row:AutonomousVideoResult,session:StudioSession) {
     const items=session.items.filter(item=>item.selected);
-    // Retain the approved v1 -> v2 correction for old saved batches. A new
-    // classifier never grants an additional provider attempt after a restart.
-    const legacy=row.pronunciation?.policyVersion==='draft-pronunciation/1';
-    const {input,targets,omitted}=legacy?groupedPronunciationRequest(items):pronunciationChoiceRequest(items);
-    const version=legacy?DRAFT_PRONUNCIATION_VERSION:CHOICE_VERSION;
     const record=row.pronunciation??={policyVersion:DRAFT_PRONUNCIATION_VERSION};
-    // Limit both request size and attempts. Legacy saved-only recovery uses
-    // its exact cached evidence and preserves the historical budget.
-    const provider=this.ai?.provider, limit=Math.min(batch.dispatch?.aiRequestLimit??0,row.editorialRecovery?.aiBatchLimit??Infinity);
-    const spent=()=>automaticAiLedgerIds(batch).length;
-    const config=targets.length&&provider?provider.config():null;
-    const inputHash=snapshotHash({policy:version,model:config?.model,route:config?.provider,input,
-      ...(!legacy?{refs:targets.map(t=>t.ref),system:CHOICE_PROMPT}:{})});
-    let attempt=record.protocolAttempts?.find(value=>value.version===CHOICE_VERSION||value.version===DRAFT_PRONUNCIATION_VERSION);
-    const correctLegacy=record.policyVersion==='draft-pronunciation/1'&&record.fallback?.status==='FAILED'&&
-      record.fallback.error==='AI_PRONUNCIATION_SCHEMA_INVALID'&&!!row.editorialRecovery;
-    if(row.editorialRecovery?.speechRecovery){
-      record.historicalReplay??=this.savedPronunciationEvidence(row,items);
+    const readings = corroboratedReadings(items);
+    // Prior machine attempts remain audit evidence. Re-evaluate the current
+    // text locally and never treat an old model response as a human decision.
+    if(readings.length){
+      record.corroborated=readings;
       await this.saveAuto(batch);
-    }
-    if(!row.pronunciationAlternative&&!row.editorialRecovery?.speechRecovery&&!row.editorialRecovery?.mediaRecovery&&!attempt&&targets.length&&
-      (!record.fallback||correctLegacy)&&config?.credential==='present'&&spent()<limit&&Date.now()<deadlineAt&&
-      !batch.dispatch?.recovery?.cacheOnly){
-      attempt={version,inputHash,status:'RESERVED',
-        unresolved:[...targets.map(target=>target.occurrenceId),...omitted]};
-      (record.protocolAttempts??=[]).push(attempt);
-      let output:string|undefined;
-      await this.saveAuto(batch);
-      try {
-        const response=await provider.completeJson({
-          productionDayKey:batch.dispatch?.dayKey,
-          invocationKey:inputHash,
-          priorLedgerIds:automaticAiLedgerIds(batch,row.sourceUrl),
-          system:legacy?GROUPED_PRONUNCIATION_PROMPT:CHOICE_PROMPT,
-          input,maxTokens:legacy?1600:320,temperature:0,
-          signal:AbortSignal.timeout(Math.max(1,deadlineAt-Date.now())),
-          beforeInvocation:async ledgerId=>{
-            await this.checkAuto(batch);
-            if(spent()>=limit)throw Error('DAILY_AI_LIMIT_REACHED');
-            attempt.ledgerId=ledgerId;
-            (row.aiLedgerIds??=[]).push(ledgerId);
-            await this.saveAuto(batch);
-          },
-        });
-        attempt.model=response.model;
-        output=response.content;
-        const validation=legacy?validateGroupedPronunciation(output,targets):validatePronunciationChoices(output,targets);
-        attempt.readings=validation.accepted;
-        attempt.rejected=validation.rejected;
-        attempt.unresolved=[...validation.unresolved,...omitted];
-        attempt.status=validation.rejected.length?'PARTIAL':attempt.readings.length?'VALIDATED':'EMPTY';
-        if(validation.rejected.length)
-          provider.recordValidationOutcome?.(response.ledgerId,'VALIDATION_FAILED','AI_PRONUNCIATION_PARTIAL_DECISIONS',output.slice(0,2048));
-        else provider.recordValidationOutcome?.(response.ledgerId,'VALIDATED');
-      } catch(error) {
-        const code=(error as Error).message;
-        if(code==='AUTONOMOUS_CANCELLED') throw error;
-        attempt.status='FAILED';
-        attempt.error=/^(AI_[A-Z0-9_]+|DAILY_AI_LIMIT_REACHED)$/.test(code)?code:'AI_PRONUNCIATION_FAILED';
-        if(attempt.ledgerId&&output!==undefined)
-          provider.recordValidationOutcome?.(attempt.ledgerId,'VALIDATION_FAILED',attempt.error,output.slice(0,2048));
-      }
-      await this.saveAuto(batch);
-    }
-    const readings=record.historicalReplay?.validation?.accepted??
-      (attempt&&['VALIDATED','PARTIAL'].includes(attempt.status)&&
-        (attempt.version!==CHOICE_VERSION||attempt.inputHash===inputHash)?attempt.readings??[]:[]);
-    if(!readings.length)return session;
+    } else return session;
     const patches=items.flatMap(item=>{
       const overrides=scopedMachineOverrides(item,readings);
       return JSON.stringify(overrides)===JSON.stringify(item.pronunciationOverrides??{})?[]:[{id:item.id,pronunciationOverrides:overrides}];
@@ -1418,7 +1358,7 @@ export class ProductPipelineService {
         if(current.items.some(item=>item.selected&&item.metadata?.media?.length))
           current=await this.studio.prepareAutomaticSourceMedia(id,current.revision);
         current=await this.studio.normalizeAutomaticDraft(id,current.revision);
-        const resolved=await this.resolveDraftPronunciation(batch,result,current,deadlineAt);
+        const resolved=await this.resolveDraftPronunciation(batch,result,current);
         if(resolved!==current) current=await this.studio.normalizeAutomaticDraft(id,resolved.revision);
         const selectedReadings=current.items.filter(item=>item.selected).map(item=>({
           itemId:item.id,...draftSpeechEligibility(item.spokenText,item.pronunciationOverrides),
@@ -1519,7 +1459,9 @@ export class ProductPipelineService {
         const pool=result.durationPool.map(row=>({...row,measuredSeconds:measured.get(row.id)?measured.get(row.id)!/1000:undefined}));
         const eligible=pool.slice(1).filter(row=>{
           const item=itemsById.get(row.id);
-          return item&&draftSpeechEligibility(offlineNormalize(item).proposedSpokenText,item.pronunciationOverrides).eligible;
+          if(!item)return false;
+          const proposed=offlineNormalize(item).proposedSpokenText;
+          return !!proposed&&draftSpeechEligibility(proposed,contextualOverrides({...item,spokenText:proposed})).eligible;
         });
         const prior=new Set(result.selectedSourceIds);
         const plan=durationPlans(pool[0],eligible,batch.request.speed).find(choice=>{
@@ -2089,7 +2031,16 @@ export class ProductPipelineService {
         const item=session.items.find(item=>item.selected&&item.id===failure.itemId);
         if(!item||failure.failureCategory!==row.voiceFailure?.failureCategory||
           failure.ttsInputHash!==prepareTtsInput(item.spokenText,item.pronunciationOverrides).ttsInputHash||
-          session.items.some(item=>item.selected&&!draftSpeechEligibility(item.spokenText,item.pronunciationOverrides).eligible))
+          session.items.some(item=>{
+            if(!item.selected)return false;
+            const overrides=contextualOverrides(item);
+            // Bind admission to the original persisted failure and selection.
+            // The corrected projection may invalidate unfinished chunks. Never
+            // admit a correction that would invalidate already measured WAVs.
+            if(currentNarration(session,item)&&prepareTtsInput(item.spokenText,overrides).ttsInputHash!==
+                prepareTtsInput(item.spokenText,item.pronunciationOverrides).ttsInputHash)return true;
+            return !draftSpeechEligibility(item.spokenText,overrides).eligible;
+          }))
           throw Error('TTS_RECOVERY_INPUT_CHANGED');
         await this.studio.withProductionWorker(()=>this.studio.verifyPreviousTtsWorker(failure.resourceDiagnostics?.ownedWorkerPid));
       }
@@ -2143,11 +2094,15 @@ export class ProductPipelineService {
   async rearmTtsAdmission(id: string) {
     return this.serializeAuto(async()=>{
       const batch=await this.getAuto(id),wait=batch.ttsWait;
-      if(wait?.status!=='BLOCKED'||wait.blockReason!=='ADMISSION_DENIED'||wait.retries)return;
+      if(wait?.status!=='BLOCKED'||wait.blockReason!=='ADMISSION_DENIED'||wait.retries||
+        (process.env.STUDIO_AUTOMATION_EDITORIAL_TTS_SESSION&&(wait.previousProbes||
+          wait.sessionId!==process.env.STUDIO_AUTOMATION_EDITORIAL_TTS_SESSION||
+          id!==process.env.STUDIO_AUTOMATION_EDITORIAL_RESUME_BATCH)))return;
       wait.previousProbes=(wait.previousProbes??0)+wait.probes;
       wait.probes=0;wait.status='WAITING';wait.nextProbeAt=Date.now()+60000;
       delete wait.blockReason;
       await this.saveAuto(batch);
+      return wait;
     });
   }
   private async parkTtsResourceFailure(batch:AutonomousProductBatch,row:AutonomousVideoResult,message:string) {

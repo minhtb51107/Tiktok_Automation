@@ -79,6 +79,12 @@ export interface TtsHeadroomSample {
   systemCommitAvailableMiB: number;
 }
 export const TTS_ADMISSION = { coldMiB: 1024, warmMiB: 512, coldCommitMiB: 1792, warmCommitMiB: 1024 };
+// Short-lived allocations occur after the five-sample probe. Reserve
+// a startup/burst margin above the stop floor for unattended inference.
+export const SYNTHESIS_MARGIN = { COLD: 640, WARM: 480 } as const;
+export function synthesisHeadroom(phase:'COLD'|'WARM') {
+  return TTS_RESOURCE_POLICY.stopMiB+SYNTHESIS_MARGIN[phase];
+}
 export function ttsAdmission(samples: Array<TtsHeadroomSample | null>, phase: 'COLD'|'WARM'|'RENDER', automaticProduction=false) {
   const physical = phase==='COLD'?TTS_ADMISSION.coldMiB:phase==='WARM'?TTS_ADMISSION.warmMiB:TTS_RESOURCE_POLICY.stopMiB;
   const advisory = automaticProduction && phase!=='RENDER' ? physical : null;

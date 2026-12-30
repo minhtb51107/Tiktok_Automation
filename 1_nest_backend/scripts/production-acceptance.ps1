@@ -397,6 +397,15 @@ function Get-ValidatedVideo($Outcome,[string]$ExpectedSession=$SessionId,[string
     @{ path=$video; renderJobId=$job; sha256=$sha; artifact=$row.artifact; manifest=(Join-Path $folder 'manifest.json') }
 }
 
+$scopedRecovery = $RetryEditorialTts -or $RecoverDraftMedia -or $RecoverDraftPronunciation
+$priorJob=$null
+if ($scopedRecovery) {
+    if (@($RetryEditorialTts,$RecoverDraftMedia,$RecoverDraftPronunciation | Where-Object { $_ }).Count -ne 1) { throw 'Choose one saved recovery operation.' }
+    $saved=Read-Json (Join-Path $root "product-jobs/autonomous/$ResumeEditorialBatch.json")
+    $match=@($saved.results | Where-Object { $_.sessionId -eq $SessionId })
+    if ($saved.id -ne $ResumeEditorialBatch -or $match.Count -ne 1) { throw 'Saved candidate identity mismatch.' }
+    $priorJob=$match[0].renderJobId
+}
 function Get-PilotArtifacts($Batches,$Inventory,[switch]$Recovered) {
     $discovered = @($Batches | Where-Object { $_.discoveryRunId -and $_.collected.execution -eq 'LIVE' } | ForEach-Object { $_.collected.discoveredSourceIds })
     $roots=[Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
@@ -405,6 +414,7 @@ function Get-PilotArtifacts($Batches,$Inventory,[switch]$Recovered) {
         foreach($row in @($batch.results | Where-Object { $_.status -eq 'COMPLETED' })) {
             $source=$row.selectedSourceIds[0]
             if ($ResumeEditorialBatch) {
+                if ($scopedRecovery -and ($row.sessionId -ne $SessionId -or $row.renderJobId -eq $priorJob)) { continue }
                 if ($batch.id -ne $ResumeEditorialBatch -or $row.editorialRecovery.outcome -ne 'RENDER_CHECKED') { continue }
             } elseif ($Recovered) {
                 if (!$batch.dispatch.recovery -or $batch.dispatch.recovery.sourceUrl -cne $row.sourceUrl) { continue }
@@ -744,6 +754,10 @@ try {
                 throw
             }
         }
+        if ($scopedRecovery) {
+            $final.sessionId=$SessionId
+            $final.batchId=$ResumeEditorialBatch
+        }
         $final.startedProductionAt=(Get-Date).ToString('o')
         $deadline=(Get-Date).AddMinutes($MaxRunMinutes)
         do {
@@ -912,6 +926,18 @@ try {
                         $batches=@($batches | Where-Object { $_.dispatch.dayKey -eq $budgetDay })
                     } else { $batches=@() }
                     $final.batches=$batches
+                    if ($scopedRecovery) {
+                        $targets=@($batches | ForEach-Object { $_.results } | Where-Object { $_.sessionId -eq $SessionId })
+                        if ($targets.Count -ne 1) { throw 'Scoped recovery requires exactly one matching result.' }
+                        $final.sourceId=$targets[0].selectedSourceIds[0]
+                        $final.candidateStatus=$targets[0].status
+                        $final.candidateWarnings=$targets[0].warnings
+                        $admission=$batches[0].ttsWait
+                        if ($admission.sessionId -eq $SessionId -and $admission.status -eq 'BLOCKED') {
+                            $final.resourceBlocker=$admission.blockReason
+                            $final.candidateAdmission=$admission.admission
+                        }
+                    }
                     $final.videos=@(Get-PilotArtifacts $batches $final.inventory)
                     if (!$ResumeEditorialBatch) { $final.recoveredVideos=@(Get-PilotArtifacts $batches $final.inventory -Recovered) }
                     $final.inference=$final.applicationReport.inference
@@ -943,6 +969,7 @@ try {
                             else{'CHECKPOINTS_SETTLED'}
                     }
                     elseif ($final.stopReason -eq 'SAVED_EDITORIAL_RECOVERY_INELIGIBLE') { $final.result='RECOVERY_INELIGIBLE' }
+                    elseif ($scopedRecovery -and $final.resourceBlocker -and !$final.error) { $final.result='TTS_RESOURCE_BLOCKED' }
                     elseif ($ResumeEditorialBatch -and $final.videos.Count) { $final.result='SAVED_DRAFTS_VALIDATED' }
                     elseif ($final.videos.Count -ge 3) { $final.result='PASS' }
                     elseif ($final.videos.Count -or $final.recoveredVideos.Count) { $final.result='PARTIAL' }

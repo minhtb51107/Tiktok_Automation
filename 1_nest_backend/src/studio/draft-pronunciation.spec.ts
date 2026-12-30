@@ -5,9 +5,9 @@ import { verbatimNarration } from './production-contract';
 const item=(id:string,text:string)=>({id,sourceReference:{entityType:'COMMENT' as const,entityId:id},spokenText:text,originalText:text});
 const envelope=(resolutions:unknown[])=>JSON.stringify({schemaVersion:DRAFT_PRONUNCIATION_VERSION,resolutions});
 
-it('keeps register advisories and retains material ambiguity',()=>{
+it('parks register ambiguity without spelling single letters',()=>{
   const result=draftPronunciation('Tối qua t đã hỏi. Cần vs thêm.');
-  expect(result.advisory.map(row=>row.term)).toEqual(['t']);
+  expect(result.material.map(row=>row.term)).toContain('t');
   expect(result.material.map(row=>row.term)).toContain('vs');
 });
 
@@ -57,7 +57,7 @@ it('prepares harmless draft identifiers and preserves material number and word w
   expect(result.input.spokenText).toContain('ba đê');
   expect(draftSpeechEligibility('Chọn giá 5,6.').eligible).toBe(false);
   expect(draftSpeechEligibility('Cần vs thêm.').eligible).toBe(false);
-  expect(draftSpeechEligibility('Nộp cv qua cổng.').eligible).toBe(true);
+  expect(draftSpeechEligibility('Nộp CV qua cổng.').eligible).toBe(true);
 });
 
 it('reports letter reading as a draft advisory without resolving competing meanings',()=>{
@@ -72,7 +72,7 @@ it('reports letter reading as a draft advisory without resolving competing meani
 });
 
 it('sends each context once and reserves model coverage for material occurrences',()=>{
-  const source=item('a',('Cần vs thêm. '.repeat(9)+'T đã đọc bản CV rồi. '+'Đây là lời chia sẻ. '.repeat(80)).trim());
+  const source=item('a',('Cần vs thêm. '.repeat(9)+'Tôi đã đọc bản CV rồi. '+'Đây là lời chia sẻ. '.repeat(80)).trim());
   const {input,targets,omitted}=groupedPronunciationRequest([source]);
   expect(omitted).toEqual([]);
   expect(input.contexts).toHaveLength(1);

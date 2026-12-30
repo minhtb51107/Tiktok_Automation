@@ -686,49 +686,16 @@ it('requires source access for discovery while allowing scoped saved-draft valid
   }
 });
 
-it('checkpoints a single grouped pronunciation request per candidate even after a validation failure',async()=>{
-  const calls=jest.fn(async(request:any)=>{
-    await request.beforeInvocation('pronunciation-ledger');
-    return {content:'invalid JSON',ledgerId:'pronunciation-ledger',model:'configured-model'};
-  });
-  const validated=jest.fn();
-  const service=new ProductPipelineService({} as any,null,{provider:{config:()=>({credential:'present',model:'configured-model'}),
-    completeJson:calls,recordValidationOutcome:validated}} as any,null);
-  Object.assign(service,{saveAuto:async()=>undefined,checkAuto:async()=>undefined});
-  const row:any={};
-  const batch:any={results:[row],dispatch:{aiRequestLimit:3}};
-  const current:any={items:[{selected:true,id:'item',sourceReference:{entityId:'s'},
-    originalText:'Tôi là hs cấp ba.',spokenText:'Tôi là hs cấp ba.'}]};
-  await (service as any).resolveDraftPronunciation(batch,row,current);
-  await (service as any).resolveDraftPronunciation(batch,row,current);
-  expect(calls).toHaveBeenCalledTimes(1);
-  expect(row.aiLedgerIds).toEqual(['pronunciation-ledger']);
-  expect(row.pronunciation.protocolAttempts[0]).toMatchObject({status:'FAILED',error:'AI_PRONUNCIATION_MALFORMED_JSON'});
-  expect(validated).toHaveBeenCalledWith('pronunciation-ledger','VALIDATION_FAILED','AI_PRONUNCIATION_MALFORMED_JSON','invalid JSON');
-});
-
-it('permits one corrected protocol attempt only on authorized editorial recovery and retains the old attempt',async()=>{
-  const calls=jest.fn(async(request:any)=>{
-    await request.beforeInvocation('new-attempt');
-    return {content:'{"schemaVersion":"pronunciation-resolution/2","resolutions":[]}',ledgerId:'new-attempt',model:'configured'};
-  });
-  const service=new ProductPipelineService({} as any,null,{provider:{config:()=>({credential:'present',model:'configured'}),
-    completeJson:calls}} as any,null);
-  Object.assign(service,{saveAuto:async()=>undefined,checkAuto:async()=>undefined});
-  const historical={status:'FAILED',error:'AI_PRONUNCIATION_SCHEMA_INVALID',ledgerId:'old-attempt'};
-  const row:any={aiLedgerIds:['old-attempt'],pronunciation:{policyVersion:'draft-pronunciation/1',fallback:historical}};
-  const batch:any={results:[row],dispatch:{aiRequestLimit:2}};
-  const current:any={items:[{selected:true,id:'item',sourceReference:{entityId:'s'},
-    originalText:'Cần vs thêm.',spokenText:'Cần vs thêm.'}]};
-  await (service as any).resolveDraftPronunciation(batch,row,current);
-  expect(calls).not.toHaveBeenCalled();
-  row.editorialRecovery={aiBatchLimit:2};
-  await (service as any).resolveDraftPronunciation(batch,row,current);
-  await (service as any).resolveDraftPronunciation(batch,row,current);
-  expect(calls).toHaveBeenCalledTimes(1);
-  expect(row.pronunciation.fallback).toEqual(historical);
-  expect(row.pronunciation.protocolAttempts).toMatchObject([{status:'EMPTY',ledgerId:'new-attempt'}]);
-  expect(row.aiLedgerIds).toEqual(['old-attempt','new-attempt']);
+it('retains historical protocol failures without spending another request on editorial recovery',async()=>{
+  const provider={completeJson:jest.fn()};
+  const service=new ProductPipelineService({} as any,null,{provider} as any,null);
+  const history={policyVersion:'draft-pronunciation/1',fallback:{status:'FAILED',error:'AI_PRONUNCIATION_SCHEMA_INVALID'}};
+  const row:any={aiLedgerIds:['old'],pronunciation:structuredClone(history),editorialRecovery:{aiBatchLimit:2}};
+  const session={items:[{selected:true,id:'a',spokenText:'Cần vs thêm.'}]};
+  await (service as any).resolveDraftPronunciation({results:[row]},row,session);
+  expect(row.pronunciation).toEqual(history);
+  expect(row.aiLedgerIds).toEqual(['old']);
+  expect(provider.completeJson).not.toHaveBeenCalled();
 });
 
 it('limits saved editorial TTS recovery to the expressly scoped session and original attempt',()=>{
@@ -895,4 +862,27 @@ it('keeps historical render keys and creates valid distinct retry keys for Threa
   expect(automaticRenderRequestId(batch,'ROOT_POST')).toBe(key);
   expect(key).not.toBe(automaticRenderRequestId(batch,'ROOT-POST'));
   expect(key).not.toBe(automaticRenderRequestId('other-batch','ROOT_POST'));
+});
+
+it('allows one admission-only recheck for the exact saved editorial candidate',async()=>{
+  const prior={...process.env};
+  try{
+    process.env.STUDIO_AUTOMATION_EDITORIAL_RESUME_BATCH='saved';
+    process.env.STUDIO_AUTOMATION_EDITORIAL_TTS_SESSION='chosen';
+    const batch:any={ttsWait:{status:'BLOCKED',blockReason:'ADMISSION_DENIED',sessionId:'sibling',retries:0,probes:3}};
+    const service=new ProductPipelineService(null,null,null,null);
+    Object.assign(service,{getAuto:async()=>batch,saveAuto:async()=>{}});
+    await service.rearmTtsAdmission('saved');
+    expect(batch.ttsWait.status).toBe('BLOCKED');
+    batch.ttsWait.sessionId='chosen';
+    await service.rearmTtsAdmission('saved');
+    expect(batch.ttsWait).toMatchObject({status:'WAITING',previousProbes:3,retries:0});
+    Object.assign(batch.ttsWait,{status:'BLOCKED',probes:3,blockReason:'ADMISSION_DENIED'});
+    await service.rearmTtsAdmission('saved');
+    expect(batch.ttsWait).toMatchObject({status:'BLOCKED',previousProbes:3,probes:3});
+  }finally{
+    for(const key of ['STUDIO_AUTOMATION_EDITORIAL_RESUME_BATCH','STUDIO_AUTOMATION_EDITORIAL_TTS_SESSION']){
+      if(prior[key]===undefined)delete process.env[key];else process.env[key]=prior[key];
+    }
+  }
 });
