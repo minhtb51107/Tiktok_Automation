@@ -416,6 +416,34 @@ const vietnameseLetterNames: Record<string,string> = {
   W:'vê kép', X:'ích', Y:'i dài', Z:'dét', Đ:'đê có gạch',
 };
 
+// Case is typography, not evidence for expanding a word. Keep a conservative
+// orthographic test here: neither a single vowel nor a successful G2P call
+// alone licenses an unknown code. Definitions and reviewed readings win first.
+function looksLexical(term:string,left:string) {
+  if (/(?:^|[^\p{L}])(?:mã(?: số| định danh| sản phẩm| đơn hàng| code)?|viết tắt|ký hiệu|kí hiệu|biến|chuỗi|model|viết gọn|viết tắt là|viết tắt của|từ viết tắt|code)\s*[:=]?\s*$/iu.test(left))return false;
+  const base=term.normalize('NFD').replace(/\p{M}/gu,'').replace(/Đ/g,'D');
+  // Vietnamese onset, medial/nucleus and valid terminal. Short stop codas
+  // without a written tone are especially easy to confuse with letter codes.
+  if(/^(?:NGH|NG|NH|CH|GH|GI|KH|PH|QU|TH|TR|[BCDGHKLMNPQRSTVX])?(?:[AEIOUY]|AI|AO|AU|AY|EO|EU|IA|IE|IU|OA|OE|OI|OO|UA|UE|UI|UO|UU|UY|YA|YE|IEU|OAI|OAO|OAY|UAI|UAU|UOI|UOU|UYA|UYE)(?:NG|NH|[MN])?$/u.test(base)&&
+      !/^Q(?!U)/u.test(base)&&!/^GI$/u.test(base)&&
+      !(/^[AEIOUY]+$/u.test(base)&&term===base)&&!/^[B-DF-HJ-NP-TV-XZ]Y$/u.test(base))return true;
+  if(/[^A-Z]/u.test(term))return term.normalize('NFD')!==term&&
+    /^(?:NGH|NG|NH|CH|GH|GI|KH|PH|QU|TH|TR|[BCDGHKLMNPQRSTVX])?[AEIOUY]{1,3}(?:NG|NH|CH|[CMNPT])?$/u.test(base);
+  // For Latin loans and names require an English-like onset and a complete
+  // rhyme on each syllable. Short vowel-bearing codes still need evidence.
+  if(term.length<4||/Q(?!U)|[AEIOUY]{4}|[BCDFGHJKLMNPQRSTVWXZ]{4}/u.test(term))return false;
+  const syllable=/(?:[BCDFGHJKLMNPRSTVWXYZ]|CH|SH|TH|PH|WH|RH|KN|WR|QU|[BCDFGPT][LR]|S[CHKLMNPWTR]|STR|SCR|SPR|SCH)?[AEIOUY]{1,2}(?:[BCDFGHKLMNPRSTVX]|LL|SS|CK|GN|LK|SK|FT|RK|RN|ND|NT|RD|RT|ST|LD|NG|NK|SH|TH|GH|CH|GHT|NCH|RTH)?/u;
+  return new RegExp('^(?:'+syllable.source+'){1,5}$','u').test(term);
+}
+
+function hasAcademicEvidence(src:string,start:number,end:number){
+  const left=src.slice(Math.max(0,start-72),start).split(/[.!?;\n]/u).pop()!;
+  const right=src.slice(end,end+42).split(/[.!?;\n]/u)[0];
+  if(/(?<!\p{L})(?:máu|lập trình|mã|biến|hệ số|vitamin|thẻ|gói|phiên bản|phần mềm|dương tính|ký hiệu|hạng xe|dòng máy|voucher|phần thưởng|huy hiệu|danh hiệu)(?!\p{L})/iu.test(left+' '+right))return false;
+  if(!/^(?:$|[\s,:"”'’)]|…)/u.test(right))return false;
+  return /(?:^|[^\p{L}])(?:điểm(?:\s+(?:môn|chữ|số))?|xếp loại|học phần|làm bài|thi môn|thi.{0,40}được|(?:đạt|được|nhận|lấy)(?:\s+(?:điểm|loại))?)\s*[:=]?\s*$/iu.test(left);
+}
+
 function core(
   src: string,
   mode: SpeechMode,
@@ -440,10 +468,8 @@ function core(
       candidates.push({start:m.index,end:m.index+code.length,after:code==='F&B'?'ép en bi':code==='a/c'?'anh chị':'yêu cầu',
         ruleId:'TTS-COMPOUND',stage:'PHRASE',category:'TTS_PHONETIC'});
     }
-    for (const match of src.matchAll(/(?<![\p{L}\p{N}_@#])([A-DF])\+(?![\p{L}\p{N}_+])/gu)) {
-      const left=src.slice(Math.max(0,match.index-65),match.index);
-      if (/(?:điểm|học phần|xếp loại|làm bài|thi môn|thi.{0,40}được)/iu.test(left) &&
-          !/(?:nhóm máu|lập trình|mã|vitamin|truyền máu)/iu.test(left)) {
+    for (const match of src.matchAll(/(?<![\p{L}\p{N}_@#])([A-DF])[+＋](?![\p{L}\p{N}_+＋])/gu)) {
+      if (hasAcademicEvidence(src,match.index,match.index+2)) {
         candidates.push({start:match.index,end:match.index+2,after:vietnameseLetterNames[match[1]]+' cộng',
           ruleId:'TTS-LETTER-GRADE',stage:'PHRASE',category:'TTS_PHONETIC'});
       }
@@ -490,6 +516,9 @@ function core(
   );
   st.tokens.forEach((token, i) => {
     if (inside(spans, token.start, token.end)) return;
+    // The analyser stores only the letter. Keep an unresolved suffix bound
+    // to it so a pronoun, unit, phrase or single-letter override cannot win.
+    if(mode==='TTS'&&/^[A-Z]$/u.test(token.text)&&/^[+＋]/u.test(src.slice(token.end)))return;
     const phrase = phrases.find((ph) =>
       ph.words.every(
         (w, k) =>
@@ -605,6 +634,13 @@ function core(
   // 6. Unresolved ambiguous tokens are kept verbatim and reported.
   const ambiguous: AmbiguousTerm[] = [];
   st.tokens.forEach((token, i) => {
+    if(mode==='TTS'&&/^[A-Z]$/u.test(token.text)&&/^[+＋]/u.test(src.slice(token.end))&&
+        !inside(spans,token.start,token.end)){
+      const end=token.end+1;
+      if(!accepted.some(c=>c.start<=token.start&&c.end>=end&&c.after!==src.slice(c.start,c.end)))
+        ambiguous.push({term:src.slice(token.start,end),start:token.start,end,reason:'Unverified letter-plus notation'});
+      return;
+    }
     if (
       inside(spans, token.start, token.end) ||
       accepted.some((e) => token.start < e.end && token.end > e.start)
@@ -618,8 +654,8 @@ function core(
          (token.text==='VS'&&ctx.nextSameClause?.lower==='code'))return;
       if(PRESERVED_STYLE_TERMS.has(key))return;
     }
-    const unknownInitialism=mode==='TTS'&&/^[A-ZĐ]{2,8}$/u.test(token.text)&&
-      /[ĐB-DF-HJ-NP-TV-XZ]/u.test(token.text);
+    const unknownInitialism=mode==='TTS'&&/^\p{Lu}{2,}$/u.test(token.text)&&
+      !looksLexical(token.text,src.slice(Math.max(0,token.start-48),token.start));
     const unfamiliar = mode==='TTS'&&/^[b-df-hj-np-tv-xzđ]{2,6}$/iu.test(token.text);
     const unlicensedAddress=mode==='TTS'&&/^[atceb]$/iu.test(token.text)&&
       !/(?:chữ|hạng|mã|vitamin|biến|câu|nhóm|lớp|đáp án|điểm|khu|loại|hệ|khối|học phần|nốt|phương án|cổng|phần|bảng|bằng|cấp|đội|căn|bên|tòa|đề|đường|phím)\s+$/iu.test(src.slice(0,token.start))&&
@@ -628,6 +664,7 @@ function core(
       (!ctx.prevSameClause||!!ctx.nextSameClause||token.text===key);
     const reason = contextual.conflicts.has(token.text)
       ? 'Conflicting explicit definitions in this source'
+      : key==='cbi'?'Unverified preparation shorthand'
       : unlicensedAddress?'Unresolved single-letter address':unknownInitialism?'Unregistered initialism':AMBIGUOUS_REASONS[key]??(unfamiliar?'Unfamiliar consonant abbreviation':null);
     if (!reason) return;
     if(token.text.length===1&&!unlicensedAddress&&PRONOUN_LETTERS.has(key)&&

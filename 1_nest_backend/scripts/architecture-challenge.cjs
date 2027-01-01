@@ -2,7 +2,38 @@
 // are engineering judgements. Not annotated by the original authors or listeners.
 const {draftSpeechEligibility,contextualOverrides}=require('../dist/studio/draft-pronunciation');
 const {offlineNormalize}=require('../dist/studio/offline-normalization');
-const cases=[
+// Additional cases locked separately; preserve the first challenge labels, including item 9.
+const releaseCases=[
+ ['GỬI THƯ MỜI CHO KHÁCH.', 'gửi thư mời cho khách'],
+ ['CƠM TRƯA NGON QUÁ.', 'cơm trưa ngon quá'],
+ ['Mời bạn vào NHÀ SÁCH.', 'nhà sách'],
+ ['Tụi mình đang bàn kế hoạch cho WORKSHOP.', 'workshop'],
+ ['Họ đang làm PODCAST cuối tuần.', 'podcast'],
+ ['Tôi đọc sách của WILLIAM.', 'william'],
+ ['Xin chào DANIEL!', 'daniel'],
+ ['Tôi vừa gặp PHƯƠNG ở đây.', 'phương'],
+ ['Tối nay mình cbi đồ cho chuyến bay.', 'chuẩn bị đồ'],
+ ['Chị ấy đang cbi hồ sơ xin việc.', 'chuẩn bị hồ sơ'],
+ ['Các em nhớ cbi trước nhé.', 'chuẩn bị trước'],
+ ['Môn này đạt A+ rồi.', 'a cộng'],
+ ['Học phần cuối em được C+.', 'xê cộng'],
+ ['Xếp loại D+.', 'đê cộng'],
+ ['Mình gặp tổ chức CBI tại hội thảo.',null],
+ ['Chỉ số cbi hôm nay.',null],
+ ['Cụm cbi này nghĩa là gì?',null],
+ ['Thử gọi KQXR trước.',null],
+ ['Văn bản của ĐHXD.',null],
+ ['Danh mục XYZQ chưa được xác minh.',null],
+ ['Mã HANOI chưa có hướng dẫn.',null],
+ ['Mã TEAM đang được thử.',null],
+ ['Mã định danh FOKL chưa rõ.',null],
+ ['Điểm truy cập A+.',null],
+ ['Bộ lọc C+ hoạt động thế nào?',null],
+ ['Mục tiêu A+.',null],
+ ['Phản ứng khi nhóm máu A+?',null],
+ ['Kết quả xét nghiệm D+.',null],
+];
+const cases=process.argv.includes('--release')?releaseCases:[
  ['T đã nghỉ làm từ tháng trước.','tôi đã nghỉ làm'],
  ['Hôm nay e cũng thấy vui.', 'em cũng thấy vui'],
  ['B ơi, mình còn chỗ không?', 'bạn ơi'],

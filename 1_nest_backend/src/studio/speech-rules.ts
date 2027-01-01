@@ -1689,6 +1689,13 @@ export function socialReading(text:string, token:RuleToken) {
   const next=right.match(/^[ \t]+(\p{L}+)/u)?.[1]?.toLocaleLowerCase('vi')??'';
   if(/[-/&@#=+]$/u.test(left)||/^[-/&@#=+]/u.test(right)||
     /(?:^|\s)(?:mã|ký hiệu|viết tắt|biến|hạng|nhóm máu|vitamin|loại|khu|phòng|điểm|đáp án|chữ|câu|lớp|thẻ|đề|bảng|phương án|cổng|giải|hệ|nốt|phím|đường|tòa|khối|chọn|học phần)\s*$/iu.test(left))return;
+  if(key==='cbi'&&
+    !/(?:tên|tổ chức|cơ quan|viện|trung tâm|tập đoàn|công ty|logo|chữ|từ|gọi là|nhãn|mã số)\s*$/iu.test(left)&&
+    (/^(?:kĩ|kỹ|sẵn|trước|sửa|tinh|quần|đồ|hành|thức|tiền|bài|giấy|hồ|tài|thuyết|phỏng|lên|thi|đi|xong)$/u.test(next)||
+     /^(?:nên|phải|cần|đang|chưa|sẽ|đã|nhớ|lo|hãy|vừa|giúp|định|cứ)$/u.test(prev)&&
+       /^(?:để|cho|vào|ra|tới|làm|xử|gặp|nộp|bắt|kết|qua|đón|thêm|tốt|chưa|rồi|xong)$/u.test(next))){
+    return {reading:'chuẩn bị',id:'TTS-PREPARATION-CONTEXT'};
+  }
   if(/^[tebca]$/iu.test(term)){
     if(/^[A-Z]$/u.test(term)&&!/(?:^|[.!?…:(\n]\s*)$/u.test(left))return;
     const subject=/^(?:đi|ở|đang|đã|cũng|có|chưa|cần|vẫn|thì|thấy|từng|nghĩ|nói|làm|vừa|tìm|hỏi|mới|phải|không|định|thích|muốn|lại|sẽ|lướt|mê|chọn|biết|đọc|còn|bị|thực|ấn|tuyển|ứng|xin|tính|được|nhớ|học|nên|đủ|kiếm|thử|mất|hiểu|cố|giật|giựt|nộp|vào|chỉ|sợ|gặp|hết|thật|về|bắt|ra|nghe|chạy|chán|khởi|đúng|kinh|nhận|chả|tự)$/u.test(next);
