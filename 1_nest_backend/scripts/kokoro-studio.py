@@ -14,7 +14,8 @@ def config():
     return json.loads(os.environ.get('STUDIO_TTS_CONFIG', '{}'))
 
 def preflight(cfg,verify_imports=True):
-    modules={name:importlib.util.find_spec(name) is not None for name in ['soundfile','kokoro_vietnamese','numpy','torch','vig2p']}
+    ort=cfg.get('backend')=='onnx'
+    modules={name:importlib.util.find_spec(name) is not None for name in ['soundfile','kokoro_vietnamese','numpy','onnxruntime' if ort else 'torch','vig2p']}
     spec=importlib.util.find_spec('kokoro_vietnamese')
     core=(pathlib.Path(spec.origin).parent/'core.py') if spec and spec.origin else pathlib.Path(cfg.get('source',''))/'src/kokoro_vietnamese/core.py'
     voices={}
@@ -29,12 +30,24 @@ def preflight(cfg,verify_imports=True):
     if not model.is_file(): blockers.append('Local Kokoro model not configured or missing')
     if not conf.is_file(): blockers.append('Local Kokoro config.json not configured or missing')
     available=[v for v in declared if (voice_dir/(v['id']+'.pt')).is_file()]
+    if ort:
+        folder=pathlib.Path(cfg.get('onnxDir',''))
+        available=[v for v in available if (folder/(v['id']+'.npy')).is_file()]
+        if not all((folder/n).is_file() for n in ('voice.onnx','weights.bin','identity.json')):
+            blockers.append('Local ONNX export missing; select pytorch before a new job')
+        if cfg.get('device')!='cpu': blockers.append('ONNX requires CPU')
     if not available: blockers.append('No local voicepack available')
     gpu=None
     if not blockers and verify_imports:
         try:
-            import soundfile, numpy, kokoro_vietnamese, torch, vig2p
-            gpu=torch.cuda.is_available()
+            import soundfile, numpy, vig2p
+            if ort:
+                import onnxruntime
+                if 'torch' in sys.modules or 'transformers' in sys.modules: raise ImportError('ORT_IMPORT_ISOLATION_FAILED')
+                gpu=False
+            else:
+                import kokoro_vietnamese, torch
+                gpu=torch.cuda.is_available()
         except Exception as e: blockers.append('Runtime import check failed: '+type(e).__name__)
     warnings=[] if verify_imports else ['IMPORTS_UNVERIFIED: static inspection only; no Torch/model loaded']
     version=None
@@ -182,7 +195,7 @@ def low_memory_chunks(text, max_chars=145):
                 result.append(value)
                 continue
             # If slightly over max_chars and splitting would leave a tiny orphan tail, keep whole.
-            if len(value)<=180:
+            if len(value)<=180 and max_chars==145:
                 words=value.split()
                 if len(words)<=28:
                     # Check if any clause punctuation exists with a balanced tail (>= 24 chars)
@@ -246,17 +259,19 @@ def _trim_chunk_edges(audio, np, sr=24000, thresh_db=-45.0, pre_ms=35, post_ms=4
 
 def _chunk_word_alignment(chunk, phonemes, pred_dur, audio, g2p, vocab, np, sr=24000):
     """Map KModel predicted token durations and acoustic RMS dB back to each input word."""
-    from vig2p.core import WORD_RE
+    from vig2p.core import WORD_RE, TEXT_TOKEN_RE
     if pred_dur is None:
         return []
-    durs=[int(x) for x in pred_dur.detach().cpu().view(-1).tolist()]
+    durs=[int(x) for x in pred_dur.reshape(-1).tolist()]
     # KModel prepends and appends special bos/eos token durations (len(durs) == len(input_ids) + 2)
     inner_durs=durs[1:-1] if len(durs)>=2 else durs
     total_frames=max(1,sum(durs))
     total_samples=len(audio)
     words=[]
     cursor=0
-    for m in WORD_RE.finditer(chunk):
+    for m in TEXT_TOKEN_RE.finditer(chunk):
+        if not WORD_RE.fullmatch(m.group(0)):
+            continue
         w=m.group(0)
         wp=g2p(w)
         ids=[vocab.get(ch) for ch in wp if vocab.get(ch) is not None]
@@ -283,9 +298,9 @@ def _chunk_word_alignment(chunk, phonemes, pred_dur, audio, g2p, vocab, np, sr=2
 
 def synthesize_streaming(tts, text, output, identity):
     """Commit each complete part before proceeding. Assembly only reads validated PCM."""
-    import soundfile as sf, numpy as np, torch
+    import soundfile as sf, numpy as np
     from vig2p import VietnameseG2P
-    chunks=low_memory_chunks(text)
+    chunks=low_memory_chunks(text,chunk_limit(config()))
     if not chunks:
         raise RuntimeError('EMPTY_TEXT_CHUNKS')
     g2p=getattr(tts,'_studio_g2p',None)
@@ -312,12 +327,16 @@ def synthesize_streaming(tts, text, output, identity):
                 raise RuntimeError('EMPTY_PHONEME_CHUNK')
             ref_s=tts.voicepack[min(len(phonemes)-1,len(tts.voicepack)-1)]
             pred_dur=None
-            with torch.no_grad():
-                out=tts.model(phonemes,ref_s,speed=1.0,return_output=True)
+            if identity["backend"]=="onnx":
+                audio,pred_dur=tts.infer(phonemes,ref_s)
+            else:
+                import torch
+                with torch.no_grad():
+                    out=tts.model(phonemes,ref_s,speed=1.0,return_output=True)
                 audio=out.audio.squeeze().cpu().numpy().astype(np.float32)
                 pred_dur=out.pred_dur
                 del out
-            if len(audio)==0:
+            if not audio.size or not np.isfinite(audio).all() or np.max(np.abs(audio))<1e-6:
                 raise RuntimeError('EMPTY_AUDIO_CHUNK')
             word_diag=_chunk_word_alignment(chunk,phonemes,pred_dur,audio,g2p,tts.model.vocab,np)
             trimmed,lead_ms,tail_ms=_trim_chunk_edges(audio,np,sr=24000)
@@ -357,17 +376,39 @@ def fingerprint(file):
         fingerprints[file]=(stamp,file_digest(file))
     return fingerprints[file][1]
 
+def chunk_limit(cfg):
+    size=int(cfg.get('chunkLimit',145))
+    if size not in (110,145):
+        raise ValueError('INVALID_CHUNK_LIMIT')
+    return size
+
+def configure_threads(torch,cfg):
+    count=int(cfg.get('threads',1))
+    if count not in (1,3,6):
+        raise ValueError('INVALID_THREAD_COUNT')
+    torch.set_num_threads(count)
+    if torch.get_num_interop_threads()!=1:
+        torch.set_num_interop_threads(1)
+
 def artifact_identity(cfg,req):
     voice=pathlib.Path(cfg['voiceDir'])/(req['voice']+'.pt')
+    backend=cfg.get('backend','pytorch')
+    extra={}
+    if backend=='onnx':
+        if cfg.get('device','cpu')!='cpu': raise ValueError('ONNX_CPU_REQUIRED')
+        from kokoro_onnx import assets
+        extra={'onnx':assets(cfg,req['voice'],fingerprint),'cpuArena':cfg.get('arena',False),
+               'engineFingerprint':fingerprint(pathlib.Path(__file__).with_name('kokoro_onnx.py'))}
+    elif backend!='pytorch': raise ValueError('UNSUPPORTED_KOKORO_BACKEND')
     return {
         'inputHash':digest(req['text']), 'cacheIdentity':req['baseKey'],
         'modelFingerprint':fingerprint(cfg['model']), 'configFingerprint':fingerprint(cfg['config']),
         'voiceFingerprint':fingerprint(voice), 'voice':req['voice'],
-        'chunkingVersion':'clauses-145/1',
+        'chunkingVersion':f'clauses-{chunk_limit(cfg)}/1', 'backend':backend, 'threads':cfg.get('threads',1),**extra,
         'processingVersion':digest(fingerprint(__file__)+fingerprint(pathlib.Path(__file__).with_name('kokoro_chunks.py'))),
         'device':cfg.get('device','cpu'),'sampleRate':24000,
         'runtimeVersions':{'python':sys.version.split()[0], **{name:importlib.metadata.version(name)
-                           for name in ('kokoro-vietnamese','torch','soundfile','vig2p','numpy')}},
+                           for name in ('kokoro-vietnamese','onnxruntime' if backend=='onnx' else 'torch','soundfile','vig2p','numpy')}},
         'synthesisSpeed':1.0,'threadSettings':{name:os.environ.get(name) for name in
                                               ('OMP_NUM_THREADS','MKL_NUM_THREADS','OPENBLAS_NUM_THREADS')},
     }
@@ -377,21 +418,30 @@ for line in sys.stdin:
         req=json.loads(line);cfg=config();active=True;measurements=[];started=time.monotonic();before=None;after=None;runtime_before=None;runtime_after=None
         with contextlib.redirect_stdout(sys.stderr):
             identity=artifact_identity(cfg,req)
-            key=(identity['modelFingerprint'],identity['configFingerprint'],identity['device'])
+            key=(identity['modelFingerprint'],identity['configFingerprint'],identity['device'],identity['backend'],identity.get('onnx',{}).get('model'))
             voice_key=(req['voice'],identity['voiceFingerprint'])
             if current!=key:
                 stage('Importing runtime');runtime_before=memory_sample()
-                import torch, soundfile
                 tts=None
-                from kokoro_vietnamese import KokoroVietnamese
-                runtime_after=memory_sample();stage('Loading model');before=memory_sample()
-                with low_memory_torch_loading(torch):
-                    tts=KokoroVietnamese(model_path=cfg['model'],config_path=cfg['config'],voicepack_path=str(pathlib.Path(cfg['voiceDir'])/(req['voice']+'.pt')),voice=req['voice'],device=cfg.get('device','cpu'))
+                if identity['backend']=='onnx':
+                    from kokoro_onnx import CpuVoice
+                    runtime_after=memory_sample()
+                    stage('Loading model')
+                    before=memory_sample()
+                    tts=CpuVoice(cfg,identity['onnx'])
+                else:
+                    import torch, soundfile
+                    configure_threads(torch,cfg)
+                    from kokoro_vietnamese import KokoroVietnamese
+                    runtime_after=memory_sample();stage('Loading model');before=memory_sample()
+                    with low_memory_torch_loading(torch):
+                        tts=KokoroVietnamese(model_path=cfg['model'],config_path=cfg['config'],voicepack_path=str(pathlib.Path(cfg['voiceDir'])/(req['voice']+'.pt')),voice=req['voice'],device=cfg.get('device','cpu'))
                 current=key
                 current_voice=voice_key
                 after=memory_sample()
                 stage('Model loaded')
             elif current_voice != voice_key:
+                if identity['backend']=='onnx': raise ValueError('ONNX_VOICE_CHANGED')
                 # The installed Kokoro implementation uses voicepack[len(phonemes)-1].
                 # Swap only the small tensor, retaining the single shared model.
                 import torch
@@ -407,8 +457,8 @@ for line in sys.stdin:
         final=memory_sample()
         if final: measurements.append(final)
         active=False
-        metrics={'inputCharacters':len(req['text']),'sentenceChunks':len(chunks),'maxSentenceCharacters':max(map(len,chunks),default=0),'elapsedMs':round((time.monotonic()-started)*1000),'peakRssMiB':max((m['peakRssMiB'] for m in measurements),default=None),'peakPrivateMiB':max((m['privateMiB'] for m in measurements),default=None),'minimumAvailableMiB':min((m['availableMiB'] for m in measurements),default=None),'modelBefore':before,'modelAfter':after,'modelLoadStrategy':'MMAP_ASSIGN','chunkSamples':chunk_samples,'synthesizedChunks':synthesized,'reusedChunks':reused,'modelLoads':int(before is not None)}
-        metrics.update({'runtimeBefore':runtime_before,'runtimeAfter':runtime_after,'inferenceBefore':inference_before,'inferenceAfter':inference_after})
+        metrics={'inputCharacters':len(req['text']),'sentenceChunks':len(chunks),'maxSentenceCharacters':max(map(len,chunks),default=0),'elapsedMs':round((time.monotonic()-started)*1000),'peakRssMiB':max((m['peakRssMiB'] for m in measurements),default=None),'peakPrivateMiB':max((m['privateMiB'] for m in measurements),default=None),'minimumAvailableMiB':min((m['availableMiB'] for m in measurements),default=None),'modelBefore':before,'modelAfter':after,'modelLoadStrategy':'ORT_EXTERNAL' if identity['backend']=='onnx' else 'MMAP_ASSIGN','chunkSamples':chunk_samples,'synthesizedChunks':synthesized,'reusedChunks':reused,'modelLoads':int(before is not None)}
+        metrics.update({'backend':identity['backend'],'threads':identity['threads'],'interop':1,'torchImported':'torch' in sys.modules,'transformersImported':'transformers' in sys.modules,'runtimeBefore':runtime_before,'runtimeAfter':runtime_after,'inferenceBefore':inference_before,'inferenceAfter':inference_after})
         emit({'ok':True,'metrics':metrics})
     except Exception as e:
         active=False

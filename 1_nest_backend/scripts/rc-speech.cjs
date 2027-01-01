@@ -18,28 +18,34 @@ const rows=jobs.flatMap(j=>j.results);
 const historical=read(lab+'/score.json').rows;
 // Ablation only. Evaluate the pinned, pre-hardening speech gate with the
 // model confirmation removed. Never install this gate in a production runtime.
+const architecture=process.argv.includes('--architecture');
+const historicalGate={};
+if(!architecture){
 const prior='849310d999cc8e8e91d223d5067f2993ae6c7e7b';
 const {execFileSync}=require('node:child_process');
 const ts=require('typescript');
 const oldSource=execFileSync('git',['show',prior+':1_nest_backend/src/studio/draft-pronunciation.ts'],{encoding:'utf8'});
-const historicalGate={};
 const compiled=ts.transpileModule(oldSource+'\nexport { corroborated };',{
   compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}
 }).outputText;
 const localRequire=require('node:module').createRequire(require.resolve('../dist/studio/draft-pronunciation'));
 require('node:vm').runInThisContext('(function(exports,require){'+compiled+'\n})')(historicalGate,localRequire);
+}
 function project(item){
+  let previous;
+  if(!architecture){
   const former=historicalGate.groupedPronunciationTargets([item]).filter(t=>t.material).flatMap(t=>{
     const reading=historicalGate.corroborated(t);
     return reading?[{...t,reading,decision:'EXPAND',policyVersion:historicalGate.DRAFT_PRONUNCIATION_VERSION}]:[];
   });
-  const legacy=historicalGate.draftSpeechEligibility(item.spokenText,historicalGate.scopedMachineOverrides(item,former));
+  previous=historicalGate.draftSpeechEligibility(item.spokenText,historicalGate.scopedMachineOverrides(item,former));
+  }
   const decisions=speech.corroboratedReadings([item]);
   const overrides=speech.scopedMachineOverrides(item,decisions);
   const before=speech.draftSpeechEligibility(item.spokenText,item.pronunciationOverrides);
   const result=speech.draftSpeechEligibility(item.spokenText,overrides);
   assert.equal(result.literal.length,0);
-  return {before:before.eligible,legacy:legacy.eligible,gate:result.eligible,readings:decisions.map(d=>d.reading),held:result.material.map(x=>x.term),warnings:result.input.warnings};
+  return {before:before.eligible,legacy:previous?.eligible,gate:result.eligible,readings:decisions.map(d=>d.reading),held:result.material.map(x=>x.term),warnings:result.input.warnings};
 }
 const drafts=scope.map(d=>{
   const i=d.index;
@@ -73,8 +79,8 @@ const groups=examples.map((group,i)=>{
   return {i,before:projected.every(t=>t.before),legacy:projected.every(t=>t.legacy),ready:projected.every(t=>t.gate)};
 });
 let count=0,changes=0,passes=0,blocks=0,unresolved=0;
-const terms={};
-for(const id of Object.values(manifest.groups).flat()){
+const terms={},strata={};
+for(const [group,ids] of Object.entries(manifest.groups))for(const id of ids){
   const p='data-engine/thread-collections/'+id+'.json';
   const file=fs.readFileSync(stage+'/corpus/'+p);
   assert.equal(sha(file),manifest.files[p]);
@@ -82,6 +88,11 @@ for(const id of Object.values(manifest.groups).flat()){
   for(const x of [c.root,...c.replies]){
     const item=normalize({id:x.id,spokenText:x.originalText,originalText:x.originalText,revision:0});
     const g=project(item);
+    const stratum=strata[group]??={items:0,passed:0,held:0,nonIdempotent:0};
+    stratum.items++;
+    stratum.passed+=Number(g.gate);
+    stratum.held+=g.held.length;
+    stratum.nonIdempotent+=Number(normalize(item).spokenText!==item.spokenText);
     count++;
     if(g.gate)passes++;
     if(g.held.length)blocks++;
@@ -90,4 +101,4 @@ for(const id of Object.values(manifest.groups).flat()){
     for(const s of g.readings)terms[s]=(terms[s]??0)+1;
   }
 }
-console.log(JSON.stringify({count,changes,passes,blocks,unresolved,terms,groups,drafts}));
+console.log(JSON.stringify({count,changes,passes,blocks,unresolved,terms,groups,drafts,strata}));

@@ -35,6 +35,7 @@ import { AiInferenceLedger, isAiAvailabilityFailure } from '../data-engine/ai-pr
 import { hash,normalize } from '../data-engine/rules';
 import { DISCOVERY_TOPICS } from '../data-engine/gold-v2';
 import type { AiBudgetScope } from '../data-engine/ai-provider';
+import { matchesHistoricalSpelling } from './speech-normalizer';
 import { draftSpeechEligibility, scopedMachineOverrides, replayGroupedPronunciation,
   contextualOverrides, corroboratedReadings, CHOICE_VERSION, validateGroupedPronunciation,
   DRAFT_PRONUNCIATION_VERSION, type MachinePronunciationReading } from './draft-pronunciation';
@@ -174,17 +175,23 @@ export interface TtsTimeoutRequest {
   failedAt:string;
 }
 
+// Deadlines are stored on the batch. Never restart the clock on boot.
+const ADMISSION_DELAYS_SECONDS = [60,120,300,300,600,600] as const;
 export interface TtsResourceWait {
   status: 'WAITING' | 'RETRYING' | 'BLOCKED' | 'RESOLVED';
   sourceUrl: string;
   sessionId: string;
   inputHash: string;
   nextProbeAt: number;
+  projectedFrom?: {inputHash:string; checkedAt:number; priorBlock?:'CLEANUP_OR_IDENTITY'};
+  finalAdmissionCheck?: {itemId:string; requestedAt:number; previousProbes:number};
   probes: number;
   retries: number;
   previousFailure: string;
   blockReason?: 'ADMISSION_DENIED'|'CLEANUP_OR_IDENTITY'|'RETRY_EXHAUSTED';
   previousProbes?: number;
+  checkpointResume?: {reference:string; completed:number; previousProbes:number;
+    previousFailure:string; stoppedFailure:string; authorizedAt:number};
   admission?: Awaited<ReturnType<StudioService['productionTtsAdmission']>>;
 }
 
@@ -214,6 +221,7 @@ export interface AutonomousProductBatch {
     discoveredSourceIds?:string[]; collectedSourceIds?:string[]; attemptedRootIds?:string[]; execution?:'LIVE'|'SYNTHETIC' };
   inference?: import('../data-engine/ai-provider').AiRequestSummary;
   ttsWait?: TtsResourceWait;
+  priorTtsWaits?: TtsResourceWait[];
   ttsTimeoutRecovery?: TtsResourceWait & { requestId:string; failedAt:string; itemId:string; checkpointReference:string };
   ttsAdmissionContinuation?: TtsResourceWait & {
     requestId:string; failedAt:string; itemId:string; reusedAssetIds:string[];
@@ -582,6 +590,25 @@ export function productStageSnapshot(
 
 export function activeTtsRecovery(batch: AutonomousProductBatch) {
   return batch.ttsAdmissionContinuation??batch.ttsTimeoutRecovery??batch.ttsWait;
+}
+
+export function matchesInterruptedReading(item:StudioSession['items'][number],expected:string){
+  if(prepareTtsInput(item.spokenText,item.pronunciationOverrides).ttsInputHash===expected)return true;
+  const previous=item.automaticNormalization;
+  if(!previous?.normalizationVersion?.includes(' / vi-social-speech/3.4 / ')||
+    previous.ttsInputHash!==expected||previous.outputHash!==createHash('sha256').update(item.spokenText).digest('hex')||
+    Object.keys(item.pronunciationOverrides??{}).length)return false;
+  // Reproduce the old, rejected spelling solely for proof. Only a grounded
+  // occurrence whose projected narration is clear may replace a failed input.
+  const readings=corroboratedReadings([item]);
+  if(!readings.length||!draftSpeechEligibility(item.spokenText,contextualOverrides(item)).eligible)return false;
+  return matchesHistoricalSpelling(item.spokenText,readings,expected);
+}
+
+export function speechReady(text:string){
+  const projected=offlineNormalize({id:'preview',revision:0,spokenText:text,originalText:text}).proposedSpokenText;
+  const item={id:'preview',spokenText:projected,originalText:text,sourceReference:{entityId:'preview',entityType:'POST' as const}};
+  return !!projected&&draftSpeechEligibility(projected,contextualOverrides(item)).eligible;
 }
 
 export function pronunciationAlternative(session: StudioSession, root: DurationSource, replies: DurationSource[], speed: number) {
@@ -1380,7 +1407,7 @@ export class ProductPipelineService {
         }
         if(ambiguous.length||unsafe.length){
           if(!continuation&&!result.audioExecution?.length&&!result.pronunciationAlternative&&!result.durationCorrection&&!result.reviewedChoice&&
-            !result.editorialRecovery&&result.collectionId&&result.assessmentId&&result.durationPool?.length){
+            (!result.editorialRecovery||result.editorialRecovery.speechRecovery)&&result.collectionId&&result.assessmentId&&result.durationPool?.length){
             const {collection}=await this.conversations.engine.collection(result.collectionId);
             const assessment=await this.ai.evaluator.get(result.assessmentId);
             const cascade=cascadeConversation(collection,new Date().toISOString(),(batch.dispatch?.feedUrl||batch.dispatch?.contentFirst)?[]:[batch.request.topic],{durationPoolLimit:MAX_DURATION_CANDIDATES});
@@ -1402,6 +1429,13 @@ export class ProductPipelineService {
           result.status='WAITING_HUMAN';result.warnings=['PRONUNCIATION_REVIEW_REQUIRED',...new Set([...ambiguous,...unsafe])];return false;
         }
         result.warnings=(result.pronunciation.advisories.length||result.pronunciation.literalFallbacks.length)?['DRAFT_PRONUNCIATION_ADVISORY']:[];
+        // Admission was pinned before the automatic occurrence overrides were
+        // committed. Bind subsequent probes to the exact, verified projection.
+        const wait=activeTtsRecovery(batch);
+        if(wait?.status==='RETRYING'&&wait.sessionId===id&&result.editorialRecovery){
+          const {session,inputHash}=await this.exactTtsSession(batch,result);
+          if(inputHash!==wait.inputHash)this.bindContextualProjection(batch,result,session,inputHash);
+        }
         batch.stage='GENERATING_VOICE';await this.saveAuto(batch);
         const selected=current.items.filter(row=>row.selected).sort((a,b)=>a.order-b.order);
         if(continuation && !result.audioExecution?.length){
@@ -1769,7 +1803,13 @@ export class ProductPipelineService {
     result.assessmentId=assessment.id;result.checkpoint='ASSESSED';persistRoutes();
     const chosenIds=result.reviewedChoice?.type==='SELECT_REPLIES'?result.reviewedChoice.selectedSourceIds:null;
     if(chosenIds?.some(id=>!diagnosticPool.some(row=>row.id===id)))throw Error('REVIEW_CANNOT_BYPASS_BLOCKER');
-    const chosen=durationPlans(cascade.root,diagnosticPool,batch.request.speed,true)
+    // Order feasible, assessed options without changing editorial scores or
+    // widening the assessed pool. Never substitute a reviewed selection.
+    const preferReady=!chosenIds&&speechReady(cascade.root.text);
+    const clean=new Set(preferReady?diagnosticPool.filter(reply=>speechReady(reply.text)).map(r=>r.id):[]);
+    const choices=durationPlans(cascade.root,diagnosticPool,batch.request.speed,true);
+    const chosen=(preferReady&&
+      choices.find(plan=>plan.ids.every(id=>clean.has(id))))||choices
       .find(plan=>!chosenIds||plan.ids.length===chosenIds.length&&plan.ids.every(id=>chosenIds.includes(id)));
     if(!chosen){
       result.status='NOT_ENOUGH_CONTENT';result.failureCode='CONTENT_NOT_ENOUGH';
@@ -1904,10 +1944,31 @@ export class ProductPipelineService {
     const ids=selected.map(item=>canonicalPost(item.sourceUrl)?.id);
     if(!row.selectedSourceIds.length || JSON.stringify(ids.slice().sort())!==JSON.stringify(row.selectedSourceIds.slice().sort()))
       throw Error('TTS_RECOVERY_SELECTION_CHANGED');
-    const inputHash=snapshotHash({voice:batch.request.voice,speed:batch.request.speed,source:row.sourceUrl,
+    return {session,inputHash:this.ttsSessionHash(batch,row,selected)};
+  }
+  private ttsSessionHash(batch:AutonomousProductBatch,row:AutonomousVideoResult,selected:StudioSession['items']){
+    return snapshotHash({voice:batch.request.voice,speed:batch.request.speed,source:row.sourceUrl,
       items:selected.map(item=>({id:item.id,source:item.sourceUrl,text:item.spokenText,
         overrides:item.pronunciationOverrides,normalized:prepareTtsInput(item.spokenText,item.pronunciationOverrides).ttsInputHash}))});
-    return {session,inputHash};
+  }
+  private bindContextualProjection(batch:AutonomousProductBatch,row:AutonomousVideoResult,session:StudioSession,inputHash:string){
+    const wait=batch.ttsWait;
+    if(!wait||wait.projectedFrom||activeTtsRecovery(batch)!==wait||row.sessionId!==wait.sessionId)
+      throw Error('TTS_RECOVERY_INPUT_CHANGED');
+    // Reproduce the old fingerprint by reversing only automatic, occurrence-
+    // scoped overrides. Changes to source, text, voice or selection fail closed.
+    const previous=session.items.filter(i=>i.selected).map(item=>{
+      if(!Object.keys(item.pronunciationOverrides??{}).length)return item;
+      const original={...item,pronunciationOverrides:undefined};
+      if(snapshotHash(contextualOverrides(original))!==snapshotHash(item.pronunciationOverrides)||
+         !draftSpeechEligibility(item.spokenText,item.pronunciationOverrides).eligible)
+        throw Error('TTS_RECOVERY_INPUT_CHANGED');
+      return original;
+    });
+    if(this.ttsSessionHash(batch,row,previous)!==wait.inputHash)throw Error('TTS_RECOVERY_INPUT_CHANGED');
+    wait.projectedFrom={inputHash:wait.inputHash,checkedAt:Date.now(),
+      ...(wait.blockReason==='CLEANUP_OR_IDENTITY'?{priorBlock:wait.blockReason}:{})};
+    wait.inputHash=inputHash;
   }
   private voiceFailure(job: NonNullable<StudioSession['voiceJobs']>[number]): TtsFailureEvidence {
     const last=job.resourceDiagnostics?.chunkProgress?.slice(-1)[0];
@@ -2016,7 +2077,7 @@ export class ProductPipelineService {
     return this.serializeAuto(async()=>{
       const batch=await this.getAuto(id);
       const editorial=this.savedEditorialTtsCandidate(batch);
-      if(batch.ttsWait || (!editorial&&(!batch.dispatch?.recovery?.cacheOnly||batch.status!=='FAILED')))return batch.ttsWait;
+      if(batch.ttsWait&&!editorial || (!editorial&&(!batch.dispatch?.recovery?.cacheOnly||batch.status!=='FAILED')))return batch.ttsWait;
       const row=editorial??batch.results.find(result=>result.status==='TTS_FAILED'&&result.sessionId&&result.assessmentId&&
         result.collectionId&&!result.renderJobId&&result.checkpoint==='DRAFT');
       if(!row)return undefined;
@@ -2030,7 +2091,7 @@ export class ProductPipelineService {
       if(editorial){
         const item=session.items.find(item=>item.selected&&item.id===failure.itemId);
         if(!item||failure.failureCategory!==row.voiceFailure?.failureCategory||
-          failure.ttsInputHash!==prepareTtsInput(item.spokenText,item.pronunciationOverrides).ttsInputHash||
+          !matchesInterruptedReading(item,failure.ttsInputHash)||
           session.items.some(item=>{
             if(!item.selected)return false;
             const overrides=contextualOverrides(item);
@@ -2042,16 +2103,73 @@ export class ProductPipelineService {
             return !draftSpeechEligibility(item.spokenText,overrides).eligible;
           }))
           throw Error('TTS_RECOVERY_INPUT_CHANGED');
-        await this.studio.withProductionWorker(()=>this.studio.verifyPreviousTtsWorker(failure.resourceDiagnostics?.ownedWorkerPid));
+        await this.studio.withProductionWorker(async()=>{
+          await this.studio.verifyPreviousTtsWorker(failure.resourceDiagnostics?.ownedWorkerPid);
+          for(const target of session.items.filter(i=>i.selected)){
+            const wav=currentNarration(session,target);
+            if(wav)await this.studio.verifyProductionAudio(session.id,wav);
+          }
+        });
       }
+      if(batch.ttsWait)(batch.priorTtsWaits??=[]).push(batch.ttsWait);
       batch.ttsWait={status:'WAITING',sessionId:row.sessionId,sourceUrl:row.sourceUrl,inputHash,
         previousFailure:failure.error,nextProbeAt:Date.parse(failure.completedAt)+60000,probes:0,retries:0};
       await this.saveAuto(batch);
       return batch.ttsWait;
     });
   }
+  // Only a new, explicitly scoped invocation can resume verified progress
+  // after the existing synthesis retry. It must never be armed by a tick.
+  interruptedEditorialCheckpoint(batch:AutonomousProductBatch,session:string) {
+    const prior=batch.ttsWait;
+    if(!session||batch.status!=='PARTIAL'||batch.cancelRequested||batch.ttsTimeoutRecovery||
+       batch.ttsAdmissionContinuation||prior?.checkpointResume||prior?.status!=='BLOCKED'||
+       prior.blockReason!=='RETRY_EXHAUSTED'||prior.retries!==1||prior.sessionId!==session||
+       process.env.STUDIO_AUTOMATION_EDITORIAL_RESUME_BATCH!==batch.id||
+       process.env.STUDIO_AUTOMATION_EDITORIAL_TTS_SESSION!==session)return;
+    return batch.results.find(row=>row.sessionId===session&&row.sourceUrl===prior.sourceUrl&&
+      row.status==='RESOURCE_STOPPED'&&row.checkpoint==='DRAFT'&&row.editorialRecovery?.outcome==='FAILED'&&
+      row.assessmentId&&row.collectionId&&!row.renderJobId&&row.voiceFailure?.failureCategory==='RESOURCE_GUARD_STOP'&&
+      (row.voiceFailure.completedChunks??0)>0&&(row.voiceFailure.completedChunks??0)<(row.voiceFailure.totalChunks??0));
+  }
+  async resumeEditorialCheckpoint(id:string,sessionId:string){
+    return this.serializeAuto(async()=>{
+      const batch=await this.getAuto(id);
+      const row=this.interruptedEditorialCheckpoint(batch,sessionId),wait=batch.ttsWait;
+      if(!row?.voiceFailure||!wait||this.studio.hasHeavyWorker()||this.hasActiveAuto())return;
+      const {session,inputHash}=await this.exactTtsSession(batch,row);
+      const job=session.voiceJobs?.slice(-1)[0];
+      if(wait.inputHash!==inputHash||job?.status!=='ERROR'||job.itemId!==row.voiceFailure.itemId||
+         job.error!==row.voiceFailure.error||job.failureCategory!=='RESOURCE_GUARD_STOP'||
+         !job.checkpointReference||job.checkpointReference!==row.voiceFailure.checkpointReference||
+         !job.resourceDiagnostics?.ownedWorkerPid)throw Error('TTS_RECOVERY_INPUT_CHANGED');
+      const item=session.items.find(x=>x.selected&&x.id===job.itemId);
+      if(!item||job.ttsInputHash!==prepareTtsInput(item.spokenText,item.pronunciationOverrides).ttsInputHash)
+        throw Error('TTS_RECOVERY_INPUT_CHANGED');
+      const proof=await this.studio.withProductionWorker(async()=>{
+        const actual=await this.studio.verifyTtsTimeoutRecovery(session,job.itemId,batch.request.voice,batch.request.speed,
+          job.resourceDiagnostics.ownedWorkerPid);
+        for(const asset of session.voiceAssets??[]){
+          const target=session.items.find(i=>i.id===asset.itemId&&i.selected);
+          if(target&&currentNarration(session,target)?.id===asset.id)await this.studio.verifyProductionAudio(session.id,asset);
+        }
+        return actual;
+      });
+      if(!proof.completedChunks||proof.completedChunks>=proof.totalChunks||proof.checkpointReference!==job.checkpointReference||
+        proof.completedChunks!==row.voiceFailure.completedChunks||proof.totalChunks!==row.voiceFailure.totalChunks)
+        throw Error('TTS_CHECKPOINT_PROGRESS_CHANGED');
+      wait.checkpointResume={reference:proof.checkpointReference,completed:proof.completedChunks,
+        previousProbes:wait.probes,previousFailure:wait.previousFailure,stoppedFailure:job.error,authorizedAt:Date.now()};
+      wait.previousProbes=(wait.previousProbes??0)+wait.probes;
+      wait.probes=0;wait.status='WAITING';wait.nextProbeAt=Date.now()+60000;
+      delete wait.blockReason;
+      await this.saveAuto(batch);
+      return wait;
+    });
+  }
   savedEditorialTtsCandidate(batch:AutonomousProductBatch) {
-    if(process.env.STUDIO_AUTOMATION_EDITORIAL_RESUME_BATCH!==batch.id||batch.ttsWait||batch.cancelRequested||
+    if(process.env.STUDIO_AUTOMATION_EDITORIAL_RESUME_BATCH!==batch.id||batch.cancelRequested||
+      (batch.ttsWait&&(batch.ttsWait.status!=='RESOLVED'||batch.ttsWait.sessionId===process.env.STUDIO_AUTOMATION_EDITORIAL_TTS_SESSION))||
       batch.status!=='PARTIAL')return undefined;
     const session=process.env.STUDIO_AUTOMATION_EDITORIAL_TTS_SESSION;
     if(!session)return undefined;
@@ -2071,7 +2189,10 @@ export class ProductPipelineService {
       }
       if(wait.status!=='WAITING'||now<wait.nextProbeAt)return wait;
       wait.probes++;
-      wait.nextProbeAt=now+15000;
+      // A single persisted wait spans process restarts. Reserve no synthesis
+      // attempt until actual inference; a healthy probe can race with allocation.
+      const delays=ADMISSION_DELAYS_SECONDS;
+      wait.nextProbeAt=now+1000*delays[Math.min(wait.probes,delays.length-1)];
       await this.saveAuto(batch);
       const row=batch.results.find(result=>result.sessionId===wait.sessionId&&result.sourceUrl===wait.sourceUrl);
       try{
@@ -2086,14 +2207,69 @@ export class ProductPipelineService {
           return wait;
         }
       }catch{wait.status='BLOCKED';wait.blockReason='CLEANUP_OR_IDENTITY';}
-      if(wait.status==='WAITING'&&wait.probes>=3){wait.status='BLOCKED';wait.blockReason='ADMISSION_DENIED';}
+      if(wait.status==='WAITING'&&wait.probes>=delays.length){wait.status='BLOCKED';wait.blockReason='ADMISSION_DENIED';}
       await this.saveAuto(batch);
       return wait;
     });
   }
+  // Explicitly scoped only. An interrupted projection must prove its old
+  // fingerprint. A later cold denial after real WAV progress may receive one
+  // last operator-requested probe past its deadline, with no counter reset.
+  interruptedAdmission(batch:AutonomousProductBatch,session:string){
+    const w=batch.ttsWait;
+    if(!session||batch.cancelRequested||batch.status!=='PARTIAL'||!w||activeTtsRecovery(batch)!==w||
+      w.status!=='BLOCKED'||w.sessionId!==session||w.finalAdmissionCheck||
+      process.env.STUDIO_AUTOMATION_EDITORIAL_RESUME_BATCH!==batch.id||
+      process.env.STUDIO_AUTOMATION_EDITORIAL_TTS_SESSION!==session)return;
+    const projection=w.blockReason==='CLEANUP_OR_IDENTITY'&&!w.projectedFrom&&
+      w.probes>0&&w.probes<ADMISSION_DELAYS_SECONDS.length;
+    const deferred=w.blockReason==='ADMISSION_DENIED'&&w.probes===ADMISSION_DELAYS_SECONDS.length&&
+      w.retries===1&&w.previousProbes===undefined&&Date.now()>=w.nextProbeAt&&
+      w.admission?.phase==='COLD'&&!w.admission.allowed&&w.admission.denialReason==='SYNTHESIS_HEADROOM';
+    if(!projection&&!deferred)return;
+    return batch.results.find(r=>r.sourceUrl===w.sourceUrl&&r.sessionId===session&&r.checkpoint==='DRAFT'&&
+      r.status==='RESOURCE_STOPPED'&&r.editorialRecovery?.outcome==='FAILED'&&!r.renderJobId&&
+      r.voiceFailure?.failureCategory==='ADMISSION_DENIED'&&r.voiceFailure.inferenceStarted===false&&
+      r.voiceFailure.admission?.phase==='WARM'&&!r.voiceFailure.admission.allowed);
+  }
   async rearmTtsAdmission(id: string) {
     return this.serializeAuto(async()=>{
       const batch=await this.getAuto(id),wait=batch.ttsWait;
+      const row=wait&&this.interruptedAdmission(batch,wait.sessionId);
+      if(row&&wait&&!this.studio.hasHeavyWorker()&&!this.hasActiveAuto()){
+        const {session,inputHash}=await this.exactTtsSession(batch,row);
+        const job=session.voiceJobs?.slice(-1)[0];
+        const target=session.items.find(i=>i.selected&&i.id===job?.itemId);
+        if(!job||!target||job.status!=='ERROR'||job.itemId!==row.voiceFailure?.itemId||
+          job.error!==row.voiceFailure.error||job.failureCategory!=='ADMISSION_DENIED'||
+          job.resourceDiagnostics?.inferenceStarted!==false||!job.resourceDiagnostics.ownedWorkerPid||
+          job.ttsInputHash!==prepareTtsInput(target.spokenText,target.pronunciationOverrides).ttsInputHash)
+          throw Error('TTS_RECOVERY_INPUT_CHANGED');
+        const owned=job.resourceDiagnostics.ownedWorkerPid;
+        const generated=row.audioExecution?.filter(a=>a.outcome==='GENERATED')??[];
+        if(!generated.length)throw Error('TTS_RECOVERY_AUDIO_MISSING');
+        await this.studio.withProductionWorker(async()=>{
+          await this.studio.verifyPreviousTtsWorker(owned);
+          for(const wav of row.audioExecution){
+            const item=session.items.find(i=>i.id===wav.itemId&&i.selected);
+            const asset=item&&currentNarration(session,item);
+            if(!asset||asset.id!==wav.assetId)throw Error('TTS_RECOVERY_AUDIO_MISSING');
+            await this.studio.verifyProductionAudio(session.id,asset);
+          }
+        });
+        if(wait.blockReason==='CLEANUP_OR_IDENTITY'){
+          this.bindContextualProjection(batch,row,session,inputHash);
+          wait.nextProbeAt=Date.now()+60000;
+        }else{
+          if(inputHash!==wait.inputHash||currentNarration(session,target))
+            throw Error('TTS_RECOVERY_INPUT_CHANGED');
+          wait.finalAdmissionCheck={itemId:target.id,requestedAt:Date.now(),previousProbes:wait.probes};
+        }
+        wait.status='WAITING';
+        delete wait.blockReason;
+        await this.saveAuto(batch);
+        return wait;
+      }
       if(wait?.status!=='BLOCKED'||wait.blockReason!=='ADMISSION_DENIED'||wait.retries||
         (process.env.STUDIO_AUTOMATION_EDITORIAL_TTS_SESSION&&(wait.previousProbes||
           wait.sessionId!==process.env.STUDIO_AUTOMATION_EDITORIAL_TTS_SESSION||
@@ -2150,9 +2326,15 @@ export class ProductPipelineService {
             const denied=row.voiceFailure?.failureCategory==='ADMISSION_DENIED';
             const resource=denied||/RESOURCE_|CLEANUP_UNVERIFIED/.test(message);
             if(resource){
-              wait.status='BLOCKED';wait.blockReason=denied?'ADMISSION_DENIED':
+              if(denied&&!row.voiceFailure?.inferenceStarted&&wait.probes<ADMISSION_DELAYS_SECONDS.length){
+                wait.status='WAITING';
+                wait.admission=row.voiceFailure?.admission;
+                wait.nextProbeAt=Math.max(wait.nextProbeAt,Date.now()+60000);
+              }else{
+                wait.status='BLOCKED';wait.blockReason=denied?'ADMISSION_DENIED':
                 /CLEANUP_UNVERIFIED/.test(message)?'CLEANUP_OR_IDENTITY':'RETRY_EXHAUSTED';
-              job.status='BLOCKED';row.status='RESOURCE_STOPPED';row.warnings=[message];
+              }
+              job.status=wait.status==='WAITING'?'PARTIAL':'BLOCKED';row.status='RESOURCE_STOPPED';row.warnings=[message];
             }
             else {wait.status='RESOLVED';job.status='FAILED';row.status=row.renderJobId?'RENDER_FAILED':'TTS_FAILED';row.warnings=[message];}
           }

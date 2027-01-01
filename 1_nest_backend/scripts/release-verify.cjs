@@ -9,7 +9,6 @@ const sha=file=>crypto.createHash('sha256').update(fs.readFileSync(file)).digest
 const runner=(bin,args)=>execFileSync(bin,['-v','error',...args],{stdio:['ignore','pipe','pipe'],maxBuffer:1024*1024*15,windowsHide:true});
 const rate=8000;
 const samples=f=>((buf)=>new Int16Array(buf.buffer,buf.byteOffset,buf.length/2))(runner('ffmpeg',['-threads','1','-i',f,'-vn','-ac','1','-ar',String(rate),'-f','s16le','-']));
-const [original,resume,...others]=process.argv.slice(2).map(d=>path.resolve(d));
 function inventory(root){
   const dir=path.join(root,'renders');
   if(!fs.existsSync(dir))return [];
@@ -82,8 +81,12 @@ function cohort(root){
       completed:row.audioExecution?.map(t=>t.outcome),checkpoint:last.checkpointReference};
   });
 }
-const prior=others.flatMap(root=>inventory(root).map(r=>({...r,root:path.basename(root)})));
-const completed=cohort(original).filter(c=>c.status==='COMPLETED');
-const output=completed.map(x=>qa(original,x.session,x.job));
-for(const c of cohort(resume).filter(c=>c.status==='COMPLETED'&&!completed.some(x=>x.job===c.job)))output.push(qa(resume,c.session,c.job));
-console.log(JSON.stringify({prior,initial:cohort(original),recovery:cohort(resume),output},null,2));
+if(require.main===module){
+  const [original,resume,...others]=process.argv.slice(2).map(d=>path.resolve(d));
+  const prior=others.flatMap(root=>inventory(root).map(r=>({...r,root:path.basename(root)})));
+  const completed=cohort(original).filter(c=>c.status==='COMPLETED');
+  const output=completed.map(x=>qa(original,x.session,x.job));
+  for(const c of cohort(resume).filter(c=>c.status==='COMPLETED'&&!completed.some(x=>x.job===c.job)))output.push(qa(resume,c.session,c.job));
+  console.log(JSON.stringify({prior,initial:cohort(original),recovery:cohort(resume),output},null,2));
+}
+module.exports={qa,inventory};

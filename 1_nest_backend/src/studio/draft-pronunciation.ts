@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { evidenceSegments, parseAiJson } from '../data-engine/ai-evidence';
 import { canonicalPost } from '../data-engine/conversation-identity';
-import { occurrenceOverrideKey, prepareTtsInput } from './speech-normalizer';
+import { protectedSpans, occurrenceOverrideKey, prepareTtsInput } from './speech-normalizer';
 import { SPEECH_DICTIONARY_VERSION } from './speech-rules';
 import { NUMBER_READING_VERSION } from './spoken-numbers';
 import type { StudioItem } from './studio.contracts';
@@ -12,35 +12,14 @@ const MAX_TARGETS = 24;
 export function draftPronunciation(text:string, overrides?:Record<string,string>) {
   const input=prepareTtsInput(text,overrides);
   const advisory:typeof input.ambiguousTerms = [];
+  const protectedTokens=protectedSpans(input.inputText);
   const explicitUnknown=Array.from(input.inputText.matchAll(
     /(?<![\p{L}\p{N}_@#])([A-Z]{2,8})(?=[ \t]*,?[ \t]*(?:nghĩa là|tức là|ý mình là|là viết tắt của)(?:\s|$))/gu,
-  )).filter(match=>!overrides?.[occurrenceOverrideKey(input.inputText,match.index)]&&
+  )).filter(match=>!protectedTokens.some(([a,b])=>a<=match.index&&match.index<b)&&!overrides?.[occurrenceOverrideKey(input.inputText,match.index)]&&
       !input.changes.some(change=>change.start<=match.index&&change.end>=match.index+match[1].length))
     .filter(match=>!input.ambiguousTerms.some(term=>term.start===match.index))
     .map(match=>({term:match[1],start:match.index,end:match.index+match[1].length,reason:'EXPLICIT_DEFINITION_REQUIRES_EVIDENCE'}));
-  // The normalizer may propose spelling a token. Only explicit codes and
-  // registered initialisms may use that proposal in an automatic draft.
-  const spelled=input.changes.filter(c=>c.ruleId==='TTS-READ-LETTERS'&&
-    !input.ambiguousTerms.some(term=>term.start===c.start))
-    .map(({before,start,end})=>({term:before,start,end,reason:'Abbreviation read letter by letter'}));
-  const registered=/^(?:CV|MV|JD|IT|HR|PR|PDF|TV|VTV|HTV|VND|TTS|BST|KDQT)$/u;
-  const safe=(term:typeof spelled[number])=>registered.test(term.term)||
-    /^[A-Z]{2,6}$/u.test(term.term)&&/(?:^|\s)(?:mã|ký hiệu|viết tắt là)\s+$/iu.test(input.inputText.slice(0,term.start));
-  const shortRegister = Array.from(input.inputText.matchAll(/(?<![\p{L}\p{N}_@#])([atceb])(?=[ \t]+(?:lướt|khởi|giật|giựt|đi|đã|đang|ơi+|à|thì|là|cũng|vẫn|chưa|biết|thấy|không|phải|có|vừa|muốn|nghĩ|làm|đến|chỉ|còn|sẽ|lại|nói|nhớ|mới|mê)(?!\p{L}))/giu))
-    .filter(m=>!input.ambiguousTerms.some(t=>t.start===m.index)&&
-      !input.changes.some(c=>c.start<=m.index&&c.end>m.index)&&
-      !/(?:điểm|chữ|hạng|mã|vitamin|biến|câu|nhóm|lớp|đáp án)\s+$/iu.test(input.inputText.slice(0,m.index))&&
-      !/(?:https?:\/\/|@|#)\S*$/iu.test(input.inputText.slice(0,m.index)))
-    .map(m=>({term:m[1],start:m.index,end:m.index+1,reason:'Unresolved address or pronoun'}));
-  const socialClusters=Array.from(input.inputText.matchAll(/(?<![\p{L}\p{N}_@#])[b-df-hj-np-tv-xzđ]{2,5}(?![\p{L}\p{N}_])/giu))
-    .filter(m=>!input.ambiguousTerms.some(t=>t.start===m.index)&&!spelled.some(t=>t.start===m.index)&&
-      !input.changes.some(c=>c.start<=m.index&&c.end>m.index)&&
-      !/(?:https?:\/\/|@|#)\S*$/iu.test(input.inputText.slice(0,m.index))&&
-      !registered.test(m[0])&&!(m[0]==='VS'&&/^\s+Code(?!\p{L})/u.test(input.inputText.slice(m.index+2))))
-    .map(m=>({term:m[0],start:m.index,end:m.index+m[0].length,reason:'Unresolved shorthand'}));
-  const pending=[...input.ambiguousTerms,...spelled,...shortRegister,...socialClusters];
-  advisory.push(...pending.filter(term=>safe(term)&&input.changes.some(c=>c.start===term.start&&c.ruleId==='TTS-READ-LETTERS')&&
-    !/conflict|definition/iu.test(term.reason)));
+  const pending=input.ambiguousTerms;
   return {input,advisory,material:[...pending.filter(t=>!advisory.includes(t)),...explicitUnknown]};
 }
 

@@ -66,7 +66,11 @@ export interface SynthesisMetrics {
  modelBefore?:unknown; modelAfter?:unknown;
  runtimeBefore?:unknown;runtimeAfter?:unknown;inferenceBefore?:unknown;inferenceAfter?:unknown;
   chunkSamples?:Array<{index:number;characters:number;before:unknown;after:unknown}>;
-  modelLoadStrategy?:'MMAP_ASSIGN';
+  modelLoadStrategy?:'MMAP_ASSIGN'|'ORT_EXTERNAL';
+  backend?:'pytorch'|'onnx';
+  threads?:number;
+  torchImported?:boolean;
+  transformersImported?:boolean;
  admission?:ReturnType<typeof ttsAdmission>;
  deadline?:ReturnType<typeof ttsDeadlines>;
  phaseMs?:{modelLoad:number|null;synthesis:number|null;assembly:number|null};
@@ -82,7 +86,12 @@ export const TTS_ADMISSION = { coldMiB: 1024, warmMiB: 512, coldCommitMiB: 1792,
 // Short-lived allocations occur after the five-sample probe. Reserve
 // a startup/burst margin above the stop floor for unattended inference.
 export const SYNTHESIS_MARGIN = { COLD: 640, WARM: 480 } as const;
-export function synthesisHeadroom(phase:'COLD'|'WARM') {
+export function synthesisHeadroom(phase:'COLD'|'WARM', backend='pytorch') {
+  // This local FP32 CPU profile has no torch imports or CPU heap arena.
+  // Reclaimable mapped tensor pages still affect available physical memory.
+  // Two Windows incidents lost over 467 MiB during warm inference despite
+  // <165 MiB private worker memory. Reserve for file-backed pages + host jitter.
+  if(backend==='onnx')return TTS_RESOURCE_POLICY.stopMiB+(phase==='COLD'?544:512);
   return TTS_RESOURCE_POLICY.stopMiB+SYNTHESIS_MARGIN[phase];
 }
 export function ttsAdmission(samples: Array<TtsHeadroomSample | null>, phase: 'COLD'|'WARM'|'RENDER', automaticProduction=false) {

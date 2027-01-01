@@ -598,7 +598,7 @@ try {
     if (!(Test-Path -LiteralPath $build -PathType Leaf)) { throw 'The current backend build is missing.' }
     if (!$RuntimeConfig) { $RuntimeConfig = Join-Path $backend '.studio-data/runtime.local.json' }
     $config = Read-Json $RuntimeConfig
-    $allowed = @('STUDIO_PYTHON','STUDIO_KOKORO_SOURCE','STUDIO_KOKORO_MODEL','STUDIO_KOKORO_CONFIG','STUDIO_KOKORO_VOICE_DIR','STUDIO_TTS_DEVICE')
+    $allowed = @('STUDIO_PYTHON','STUDIO_KOKORO_SOURCE','STUDIO_KOKORO_MODEL','STUDIO_KOKORO_CONFIG','STUDIO_KOKORO_VOICE_DIR','STUDIO_TTS_DEVICE','STUDIO_KOKORO_BACKEND','STUDIO_KOKORO_ONNX_DIR','STUDIO_KOKORO_CHUNK_LIMIT','STUDIO_KOKORO_THREADS')
     $settings = @{}
     foreach ($property in $config.PSObject.Properties) {
         if ($property.Name -cnotin $allowed -or $property.Value -isnot [string]) { throw 'Invalid local runtime configuration field.' }
@@ -637,12 +637,15 @@ try {
             [Environment]::SetEnvironmentVariable($key, $settings[$key], 'Process')
         }
         if ($reattach) { $productionMayBeRunning=$true }
+        # Fail before spawning an untracked child when an inherited module path
+        # prevents Windows PowerShell from loading its security module.
+        $protectedToken=ConvertTo-SecureString $token -AsPlainText -Force | ConvertFrom-SecureString
         $worker = Start-Process -FilePath (Get-Command node.exe -ErrorAction Stop).Source -ArgumentList 'dist/main.js' -WorkingDirectory $backend -WindowStyle Hidden -RedirectStandardOutput (Join-Path $run 'backend.stdout.log') -RedirectStandardError (Join-Path $run 'backend.stderr.log') -PassThru
     } finally {
         foreach ($key in $savedEnv.Keys) { [Environment]::SetEnvironmentVariable($key, $savedEnv[$key], 'Process') }
     }
     $state = @{ root=$root; port=$Port; pid=$worker.Id; started=$worker.StartTime.ToUniversalTime().Ticks.ToString(); logDirectory=$run
-        credential=(ConvertTo-SecureString $token -AsPlainText -Force | ConvertFrom-SecureString) }
+        credential=$protectedToken }
     Write-Json $statePath $state
     $final.logDirectory=$run
     $current=$null
@@ -753,6 +756,18 @@ try {
                 }
                 throw
             }
+        }
+        # After measuring scheduler startup overhead, release our own idle
+        # launcher pages once. No system policy or worker working set is touched.
+        if ($scopedRecovery -and $settings.STUDIO_KOKORO_BACKEND -eq 'onnx' -and
+            $env:OS -eq 'Windows_NT') {
+            try {
+                if (!('OwnedAcceptanceMemory' -as [type])) {
+                    Add-Type 'using System;using System.Runtime.InteropServices;public static class OwnedAcceptanceMemory{[DllImport("psapi.dll")]public static extern bool EmptyWorkingSet(IntPtr handle);}'
+                }
+                [GC]::Collect()
+                $final.launcherReleased=[OwnedAcceptanceMemory]::EmptyWorkingSet([Diagnostics.Process]::GetCurrentProcess().Handle)
+            } catch { $final.launcherReleased=$false }
         }
         if ($scopedRecovery) {
             $final.sessionId=$SessionId

@@ -6,7 +6,7 @@
  * safe dictionary. Context rules never fire without evidence; otherwise the token is
  * kept verbatim and recorded as an ambiguous term.
  */
-export const SPEECH_DICTIONARY_VERSION = 'vi-social-speech/3.4';
+export const SPEECH_DICTIONARY_VERSION = 'vi-social-speech/3.5';
 export const SPEECH_POLICY_VERSION = 'vi-speech-policy/3.1';
 export const SPEECH_NORMALIZER_VERSION = 'vi-speech-norm/3';
 
@@ -1675,3 +1675,66 @@ export const AMBIGUOUS_REASONS: Record<string, string> = {
 };
 /** Single-letter pronoun-like terms are only reported when they act as pronouns. */
 export const PRONOUN_LETTERS = new Set(['t', 'b', 'c', 'e']);
+
+// The model receives these ASCII forms unchanged. Re-probe the registry with
+// vig2p before adding a term. Ambiguous codes must be resolved at the occurrence.
+export const VERBATIM_ASCII_INITIALISMS=new Set(
+  'CV JD HR GPT TXT QS CS CFA GPA KPI PM QC CRM CEO ATSH EXSH FB RV MV PR PDF TV VTV HTV VND TTS'.split(' '));
+
+export function socialReading(text:string, token:RuleToken) {
+  const {start,end,lower:key,text:term}=token;
+  const left=text.slice(Math.max(0,start-68),start);
+  const right=text.slice(end,end+65);
+  const prev=left.trimEnd().split(/\s+/u).pop()?.toLocaleLowerCase('vi')??'';
+  const next=right.match(/^[ \t]+(\p{L}+)/u)?.[1]?.toLocaleLowerCase('vi')??'';
+  if(/[-/&@#=+]$/u.test(left)||/^[-/&@#=+]/u.test(right)||
+    /(?:^|\s)(?:mã|ký hiệu|viết tắt|biến|hạng|nhóm máu|vitamin|loại|khu|phòng|điểm|đáp án|chữ|câu|lớp|thẻ|đề|bảng|phương án|cổng|giải|hệ|nốt|phím|đường|tòa|khối|chọn|học phần)\s*$/iu.test(left))return;
+  if(/^[tebca]$/iu.test(term)){
+    if(/^[A-Z]$/u.test(term)&&!/(?:^|[.!?…:(\n]\s*)$/u.test(left))return;
+    const subject=/^(?:đi|ở|đang|đã|cũng|có|chưa|cần|vẫn|thì|thấy|từng|nghĩ|nói|làm|vừa|tìm|hỏi|mới|phải|không|định|thích|muốn|lại|sẽ|lướt|mê|chọn|biết|đọc|còn|bị|thực|ấn|tuyển|ứng|xin|tính|được|nhớ|học|nên|đủ|kiếm|thử|mất|hiểu|cố|giật|giựt|nộp|vào|chỉ|sợ|gặp|hết|thật|về|bắt|ra|nghe|chạy|chán|khởi|đúng|kinh|nhận|chả|tự)$/u.test(next);
+    const object=/^(?:cho|giúp|bảo|hỏi|của|với|về|theo|kêu|làm|bên|ty|trường|nhà|lớp|bàn|ngành|nói|tặng|thầy|cô|như|mà|là|lúc|tại|vì|nếu|còn|khi|do|nên|để|chỗ|gặp|và|đợt|hồi|gọi|chúng|nhưng|thì|cùng|khuyên)$/u.test(prev);
+    const address=/^(?:ơi+|nè|ạ|à|nhỉ|á|nha|nhé|mà|này|thôi|coi)$/u.test(next);
+    const vocative=/^(?:nha|nhé|nhỉ|nè|thôi|nghe|vậy|đó|nhá|chúc)$/u.test(prev)&&/^\s*(?:$|[.!?…])/u.test(right);
+    if(!subject&&!object&&!address&&!vocative)return;
+    if(key==='a'&&(!next||!/(?:^|\s)(?:em|chị|anh|tôi|mình|chú|bạn)(?!\p{L})/iu.test(text)))return;
+    if(/^(?:anh|chị|em|ông|bà|bạn|chú|cô|bác|anh trai|tên)\s*$/iu.test(prev)&&/^[A-Z]$/u.test(term))return;
+    if(/^(?:thèm|bổ sung|uống|thiếu|nhóm|phần|bằng|hàm|giàu|bậc|cấp|đội|bài|mục|số|gói|dãy|bảng|học|loại)$/u.test(prev))return;
+    if(/^(?:mazor|major|minor|trưởng|thứ|cộng|trừ|bình|mũ|vuông|bằng|nhân|chia)$/u.test(next))return;
+    return {reading:({a:'anh',b:'bạn',c:'chị',e:'em',t:'tôi'} as Record<string,string>)[key],id:'DRAFT_PRONOUN_SYNTAX'};
+  }
+  const clause=left.split(/[.!?;\n]/u).pop()+' '+right.split(/[.!?;\n]/u)[0];
+  const role=/(?:đi làm|hồ sơ|thực tập|ứng tuyển|tuyển|kinh nghiệm|việc làm|công ty|nhân sự|đi học|nhận|chuyên ngành)/iu.test(clause);
+  const school=/(?:học|dạy|sinh viên|trường|giáo dục|thi|lớp|thầy|cô giáo)/iu.test(clause);
+  // Never interpret a bare programme code outside an education context.
+  if(/(?:chuyên ngành|ngành|theo học|tốt nghiệp|bằng đại học|văn bằng|bằng cử nhân|với bằng|bằng ngành)\s+$/iu.test(left)){
+    const reading=new Map([['KDQT','kinh doanh quốc tế'],['QTKD','quản trị kinh doanh'],
+      ['TMĐT','thương mại điện tử'],['CNTT','công nghệ thông tin'],['KHMT','khoa học máy tính'],
+      ['QHQT','quan hệ quốc tế']]).get(term);
+    if(reading)return {reading,id:'TTS-PROGRAMME'};
+  }
+  // vig2p reads uppercase IT like the English pronoun. Only expand
+  // the industry sense when there is direct occupational evidence.
+  if(term==='IT'&&/(?:^|\s)(?:mảng|ngành|nghề|làm|dân|nhân viên|người học|phòng|bộ phận|học)\s+$/iu.test(left))
+    return {reading:'công nghệ thông tin',id:'TTS-OCCUPATION'};
+  const senses: Record<string,[string,boolean]>={
+    hcns:['hành chính nhân sự',role||/(?:chứng chỉ|mảng|ngành|bộ phận|phòng)/iu.test(clause)],
+    hc:['hành chính',/^\s*-\s*NS(?!\p{L})/u.test(right)],
+    ns:['nhân sự',/HC\s*-\s*$/u.test(left)],
+    ctv:['cộng tác viên',role],tts:['thực tập sinh',term==='tts'&&role],
+    gs:['gia sư',term==='gs'&&(school||/^\s*\/\s*gv/u.test(right))],
+    gv:['giáo viên',school||/gs\s*\/\s*$/u.test(left)],
+    hb:['học bổng',school&&/^(?:xin|cày|săn|nhận|đạt|xét|giành)$/u.test(prev)],
+    kn:['kinh nghiệm',/^\s+(?:làm việc|thực tế|đi làm|trong ngành)(?!\p{L})/iu.test(right)],
+    tg:['thời gian',/(?:mất|tốn|dành|tiết kiệm|lãng phí)\s+$/iu.test(left)],
+    th:['thôi',/^(?:vậy|yếu|thế|lên|lắm|ít|này|đó|đấy)$/u.test(prev)&&/^\s*(?:$|[.!?…])/u.test(right)],
+    lm:['làm',/^(?:bài|việc|thêm|sao)$/u.test(next)],
+    cv:['CV',term==='cv'&&/(?:nộp|gửi|viết|rải|sửa|lọc|sàng lọc|đọc)\s+(?:(?:bản|cái)\s+)?$/iu.test(left)],
+    jd:['JD',role&&/(?:trong|ghi|đọc|gửi|xem)\s+$/iu.test(left)],
+    đk:['đúng không',/^\s*(?:[?]|[.,]?\s*ạ\b)/u.test(right)&&!/(?:đăng ký|điều kiện)/iu.test(clause)],
+    dx:['được',/^\s+(?:không|chưa|chứ)(?!\p{L})/u.test(right)],
+
+  };
+  if(key==='ns'&&term==='ns'&&/^\s+(?:với|rằng|bên|là|chuyện)(?!\p{L})/u.test(right)&&/^(?:nên|muốn|phải|đã|đừng|không)$/u.test(prev))return {id:'TTS-CONTEXT',reading:'nói'};
+  if(!senses[key]?.[1])return;
+  return {id:'TTS-CONTEXT',reading:senses[key][0]};
+}

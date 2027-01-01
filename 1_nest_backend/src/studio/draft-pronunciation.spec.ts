@@ -5,9 +5,9 @@ import { verbatimNarration } from './production-contract';
 const item=(id:string,text:string)=>({id,sourceReference:{entityType:'COMMENT' as const,entityId:id},spokenText:text,originalText:text});
 const envelope=(resolutions:unknown[])=>JSON.stringify({schemaVersion:DRAFT_PRONUNCIATION_VERSION,resolutions});
 
-it('parks register ambiguity without spelling single letters',()=>{
+it('resolves a syntactic subject but parks ambiguous shorthand',()=>{
   const result=draftPronunciation('Tối qua t đã hỏi. Cần vs thêm.');
-  expect(result.material.map(row=>row.term)).toContain('t');
+  expect(result.input.spokenText).toContain('Tối qua tôi đã hỏi.');
   expect(result.material.map(row=>row.term)).toContain('vs');
 });
 
@@ -60,11 +60,11 @@ it('prepares harmless draft identifiers and preserves material number and word w
   expect(draftSpeechEligibility('Nộp CV qua cổng.').eligible).toBe(true);
 });
 
-it('reports letter reading as a draft advisory without resolving competing meanings',()=>{
+it('holds unregistered initialisms instead of inventing letter readings',()=>{
   const letters=draftSpeechEligibility('Mã KHTC gửi hồ sơ qua mạng.');
-  expect(letters.eligible).toBe(true);
-  expect(letters.input.spokenText).toContain('ca hát tê xê');
-  expect(letters.advisory).toEqual(expect.arrayContaining([
+  expect(letters.eligible).toBe(false);
+  expect(letters.input.spokenText).toContain('Mã KHTC');
+  expect(letters.material).toEqual(expect.arrayContaining([
     expect.objectContaining({term:'KHTC',start:3,end:7}),
   ]));
   expect(draftSpeechEligibility('Kế hoạch tài chính (KHTC) và kết hợp tổ chức (KHTC) là hai cách hiểu.').eligible)
@@ -107,11 +107,12 @@ it('keeps a saved verbatim projection current while changing only the TTS transp
   const source={...item('a',text),displayText:text,revision:1};
   expect(verbatimNarration(source as Parameters<typeof verbatimNarration>[0])).toBe(true);
   expect(draftSpeechEligibility(source.spokenText).input.spokenText)
-    .toBe('Mình gặp đúng người này rồi. T biết t đã hỏi.');
+    .toBe(text);
+  expect(draftSpeechEligibility(source.spokenText).eligible).toBe(false);
 });
 
 it('replays exact historical references and rejects an ambiguous expansion with matching initials',()=>{
-  const source=item('a','Căn cứ trên năng lực và KN làm việc. Cần vs thêm.');
+  const source=item('a','Căn cứ trên năng lực và KN. Cần vs thêm.');
   const targets=groupedPronunciationTargets([source],true);
   const decisions=targets.map(target=>({ref:target.ref,term:target.term,decision:'EXPAND',
     reading:target.term==='KN'?'kỹ năng':'với',

@@ -29,7 +29,7 @@ it('keeps local senses separate across clauses',()=>{
   const resolved=draftSpeechEligibility(row.spokenText,contextualOverrides(row));
   expect(resolved.input.spokenText).toEqual('Hỏi gì bạn ơi, giá bao nhiêu?');
 });
-it.each(['Đọc đb thôi.', 'Hỏi KN trước.', 'Hôm qua ns thế.', 'Xem RV ngay.', 't đi làm','c cũng thấy','e đang học','Giá 5,6','Đi cùng ck.', 'Tôi ck tiền.'])(
+it.each(['Đọc đb thôi.', 'Hỏi KN trước.', 'Hôm qua ns thế.', 'Xem HGT ngay.', 'Giá 5,6','Đi cùng ck.', 'Tôi ck tiền.'])(
   'holds unresolved narration in %s',text=>expect(draftSpeechEligibility(text,contextualOverrides(source(text))).eligible).toBe(false));
 it('distinguishes a spouse from financial shorthand',()=>{
   const item=source('Về quê cùng ck nuôi con.');

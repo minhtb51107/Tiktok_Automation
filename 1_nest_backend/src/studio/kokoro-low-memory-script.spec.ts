@@ -19,7 +19,7 @@ describe('low-memory Kokoro execution adapter', () => {
     expect(worker).toContain('checkpoint.complete(index-1');
     expect(worker).toContain('checkpoint.assemble(output_path)');
     expect(worker).toContain('gc.collect()');
-    expect(worker).toContain("modelLoadStrategy':'MMAP_ASSIGN'");
+    expect(worker).toContain("modelLoadStrategy':'ORT_EXTERNAL' if identity['backend']=='onnx' else 'MMAP_ASSIGN'");
   });
 
   it('uses StudioService scene actions so every completed WAV persists', () => {

@@ -19,5 +19,7 @@ describe('Shared SERIOUS voice/speed contract (OFFLINE)', () => {
   it('detects t/clm/cmn independently of old proposal status without matching word substrings', () => {
     expect(spokenAmbiguities('t nói clm cmn đcđ')).toEqual(['t', 'clm', 'cmn', 'đcđ']);
     expect(spokenAmbiguities('tốt công ty')).toEqual([]);
+    expect(spokenAmbiguities('Tự xem https://example.org/clm và @cmn.')).toEqual([]);
+    expect(spokenAmbiguities('t hỏi vậy.',{t:'tôi'})).toEqual([]);
   });
 });

@@ -449,17 +449,17 @@ it('resumes the same saved TTS batch only after a sustained probe and does not r
   expect(send).not.toHaveBeenCalled();
   allowed=true;
   expect((await pipeline.probeTtsResourceWait(job.id,75_000))?.retries).toBe(0);
-  await pipeline.probeTtsResourceWait(job.id,90_000);
+  await pipeline.probeTtsResourceWait(job.id,180_000);
   expect(send).toHaveBeenCalledTimes(1);
   expect(send).toHaveBeenCalledWith('existing-batch');
   expect(job.results[0].aiLedgerIds).toEqual(['old']);
   expect(job.results[0].assessmentId).toBe('existing-assessment');
   running=false;
-  expect((await pipeline.probeTtsResourceWait(job.id,100_000))?.blockReason).toBe('RETRY_EXHAUSTED');
+  expect((await pipeline.probeTtsResourceWait(job.id,200_000))?.blockReason).toBe('RETRY_EXHAUSTED');
   expect(send).toHaveBeenCalledTimes(1);
 });
 
-it('exhausts three denied TTS probes without launching any worker',async()=>{
+it('exhausts six persisted TTS probes without launching any worker',async()=>{
   const wait:any={status:'WAITING',sessionId:'draft',sourceUrl:'source',inputHash:'exact',
     nextProbeAt:0,retries:0,probes:0,previousFailure:'RESOURCE_GUARD_STOP'};
   const job:any={id:'job',ttsWait:wait,results:[{sessionId:'draft',sourceUrl:'source'}]};
@@ -469,8 +469,8 @@ it('exhausts three denied TTS probes without launching any worker',async()=>{
   const send=jest.fn();
   Object.assign(pipeline,{getAuto:async()=>job,saveAuto:async()=>undefined,exactTtsSession:async()=>({inputHash:'exact'}),
     scheduleAuto:send});
-  for(const now of [0,15000,30000,45000])await pipeline.probeTtsResourceWait(job.id,now);
-  expect(measure).toHaveBeenCalledTimes(3);
+  for(const now of [0,120000,420000,720000,1320000,1920000,2520000])await pipeline.probeTtsResourceWait(job.id,now);
+  expect(measure).toHaveBeenCalledTimes(6);
   expect(send).not.toHaveBeenCalled();
   expect(wait).toMatchObject({status:'BLOCKED',blockReason:'ADMISSION_DENIED',retries:0});
 });
@@ -862,6 +862,95 @@ it('keeps historical render keys and creates valid distinct retry keys for Threa
   expect(automaticRenderRequestId(batch,'ROOT_POST')).toBe(key);
   expect(key).not.toBe(automaticRenderRequestId(batch,'ROOT-POST'));
   expect(key).not.toBe(automaticRenderRequestId('other-batch','ROOT_POST'));
+});
+
+it('only binds a contextual projection to its exact prior text, source and voice',()=>{
+  const text='Về quê cùng ck nuôi con.';
+  const source={id:'a',selected:true,spokenText:text,originalText:text,sourceUrl:'url',
+    sourceReference:{entityId:'reply',entityType:'COMMENT' as const}};
+  const {contextualOverrides}=require('./draft-pronunciation');
+  const projected={...source,pronunciationOverrides:contextualOverrides(source)};
+  expect(Object.values(projected.pronunciationOverrides)).toContain('chồng');
+  const pipeline:any=new ProductPipelineService(null,null,null,null);
+  const row={sessionId:'one',sourceUrl:'url'};
+  const batch:any={request:{voice:'v',speed:1},ttsWait:{sessionId:'one'}};
+  batch.ttsWait.inputHash=pipeline.ttsSessionHash(batch,row,[source]);
+  const pin=batch.ttsWait.inputHash;
+  const next=pipeline.ttsSessionHash(batch,row,[projected]);
+  expect(next).not.toBe(pin);
+  for(const changed of [{spokenText:text+'!'}, {sourceUrl:'other'}, {pronunciationOverrides:{e:'chị'}}]){
+    expect(()=>pipeline.bindContextualProjection(batch,row,{items:[{...projected,...changed}]},next))
+      .toThrow('TTS_RECOVERY_INPUT_CHANGED');
+    expect(batch.ttsWait.inputHash).toBe(pin);
+  }
+  pipeline.bindContextualProjection(batch,row,{items:[projected]},next);
+  expect(batch.ttsWait).toMatchObject({inputHash:next,projectedFrom:{inputHash:pin}});
+  expect(()=>pipeline.bindContextualProjection(batch,row,{items:[projected]},next))
+    .toThrow('TTS_RECOVERY_INPUT_CHANGED');
+});
+
+it('limits a post-progress warm denial to one scoped final headroom check after the deadline',()=>{
+  const service=new ProductPipelineService(null,null,null,null);
+  const wait:any={sessionId:'draft',sourceUrl:'root',status:'BLOCKED',blockReason:'ADMISSION_DENIED',
+    probes:6,retries:1,nextProbeAt:Date.now()+60000,admission:{allowed:false,phase:'COLD',denialReason:'SYNTHESIS_HEADROOM'}};
+  const row={sourceUrl:'root',sessionId:'draft',checkpoint:'DRAFT',status:'RESOURCE_STOPPED',
+    editorialRecovery:{outcome:'FAILED'},voiceFailure:{failureCategory:'ADMISSION_DENIED',
+      inferenceStarted:false,admission:{phase:'WARM',allowed:false}}};
+  const batch:any={id:'saved',status:'PARTIAL',ttsWait:wait,results:[row]};
+  const prior={...process.env};
+  try{
+    process.env.STUDIO_AUTOMATION_EDITORIAL_RESUME_BATCH='saved';
+    process.env.STUDIO_AUTOMATION_EDITORIAL_TTS_SESSION='draft';
+    const eligible=()=>service.interruptedAdmission(batch,'draft');
+    expect(eligible()).toBeUndefined();
+    wait.nextProbeAt=0;
+    expect(eligible()).toBe(row);
+    row.voiceFailure.inferenceStarted=true;
+    expect(eligible()).toBeUndefined();
+    row.voiceFailure.inferenceStarted=false;
+    wait.finalAdmissionCheck={itemId:'item',previousProbes:6};
+    expect(eligible()).toBeUndefined();
+    expect(wait).toMatchObject({retries:1,probes:6});
+  }finally{process.env=prior;}
+});
+
+it('resumes a verified interrupted partial only once, retaining the charged retry across a restart',async()=>{
+  const prior={...process.env};
+  try{
+    process.env.STUDIO_AUTOMATION_EDITORIAL_RESUME_BATCH='saved';
+    process.env.STUDIO_AUTOMATION_EDITORIAL_TTS_SESSION='draft';
+    const text='Anh đi làm rồi.';
+    const voiceFailure={failureCategory:'RESOURCE_GUARD_STOP',itemId:'item',completedChunks:2,totalChunks:5,
+      error:'RESOURCE_GUARD_STOP: interrupted',checkpointReference:'manifest'};
+    const job={...voiceFailure,status:'ERROR',resourceDiagnostics:{ownedWorkerPid:42},
+      ttsInputHash:prepareTtsInput(text).ttsInputHash};
+    const draft={items:[{selected:true,id:'item',spokenText:text}],voiceJobs:[job]};
+    const batch:any={id:'saved',status:'PARTIAL',request:{voice:'voice',speed:1},
+      ttsWait:{status:'BLOCKED',blockReason:'RETRY_EXHAUSTED',retries:1,inputHash:'same',probes:2,
+        previousFailure:'original stop',sessionId:'draft',sourceUrl:'root'},
+      results:[{sessionId:'draft',sourceUrl:'root',checkpoint:'DRAFT',assessmentId:'a',collectionId:'c',
+        status:'RESOURCE_STOPPED',voiceFailure,editorialRecovery:{outcome:'FAILED'}}]};
+    const verify=jest.fn(async()=>({completedChunks:1,totalChunks:5,checkpointReference:'manifest'}));
+    const make=()=>{
+      const service=new ProductPipelineService({hasHeavyWorker:()=>false,verifyTtsTimeoutRecovery:verify,
+        withProductionWorker:async (work:()=>Promise<unknown>)=>work()} as any,null,null,null);
+      Object.assign(service,{getAuto:async()=>batch,saveAuto:async()=>undefined,
+        hasActiveAuto:()=>false,exactTtsSession:async()=>({session:draft,inputHash:'same'})});
+      return service;
+    };
+    expect(make().interruptedEditorialCheckpoint(batch,'other')).toBeUndefined();
+    await expect(make().resumeEditorialCheckpoint('saved','draft')).rejects.toThrow('TTS_CHECKPOINT_PROGRESS_CHANGED');
+    expect(batch.ttsWait.status).toBe('BLOCKED');
+    verify.mockResolvedValue({completedChunks:2,totalChunks:5,checkpointReference:'manifest'});
+    await make().resumeEditorialCheckpoint('saved','draft');
+    expect(batch.ttsWait).toMatchObject({status:'WAITING',retries:1,previousProbes:2,
+      checkpointResume:{reference:'manifest',completed:2,previousFailure:'original stop',stoppedFailure:voiceFailure.error}});
+    Object.assign(batch.ttsWait,{status:'BLOCKED',blockReason:'RETRY_EXHAUSTED'});
+    await expect(make().resumeEditorialCheckpoint('saved','draft')).resolves.toBeUndefined();
+    expect(verify).toHaveBeenCalledTimes(2);
+  }finally{
+    process.env=prior;
+  }
 });
 
 it('allows one admission-only recheck for the exact saved editorial candidate',async()=>{

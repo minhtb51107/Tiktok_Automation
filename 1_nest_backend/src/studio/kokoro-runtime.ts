@@ -73,6 +73,10 @@ export class KokoroRuntime {
       source:
         process.env.STUDIO_KOKORO_SOURCE ||
         path.resolve('../../tep_chua_python/Kokoro-Vietnamese'),
+      backend: process.env.STUDIO_KOKORO_BACKEND || 'pytorch',
+      onnxDir: process.env.STUDIO_KOKORO_ONNX_DIR || '',
+      chunkLimit: Number(process.env.STUDIO_KOKORO_CHUNK_LIMIT || 145),
+      threads: Number(process.env.STUDIO_KOKORO_THREADS||(process.env.STUDIO_KOKORO_BACKEND==='onnx'?1:6)),
       model: process.env.STUDIO_KOKORO_MODEL || '',
       config: process.env.STUDIO_KOKORO_CONFIG || '',
       voiceDir: process.env.STUDIO_KOKORO_VOICE_DIR || '',
@@ -142,8 +146,11 @@ export class KokoroRuntime {
     // Repeated scenes must not start another Torch-importing process beside the worker.
     const cfg = this.cfg();
     const stamps: string[] = [];
-    for (const file of [cfg.model, cfg.config, ...(await fs.readdir(cfg.voiceDir).catch(() => []))
-      .filter(n => n.endsWith('.pt')).sort().map(n => path.join(cfg.voiceDir, n))]) {
+    const graph=cfg.backend==='onnx';
+    const engineFiles=[...['kokoro-studio.py','kokoro_chunks.py'].map(name=>path.resolve('scripts',name)),
+      ...(graph?[path.resolve('scripts','kokoro_onnx.py'),...['identity.json','voice.onnx','weights.bin'].map(name=>path.join(cfg.onnxDir,name))]:[])];
+    for (const file of [...engineFiles,cfg.model, cfg.config, ...(await fs.readdir(cfg.voiceDir).catch(() => []))
+      .filter(n => n.endsWith('.pt')||(graph&&n.endsWith('.npy'))).sort().map(n => path.join(cfg.voiceDir, n))]) {
       const stat = await fs.stat(file).catch(() => null);
       stamps.push(file + ':' + stat?.size + ':' + stat?.mtimeMs);
     }
@@ -177,6 +184,10 @@ export class KokoroRuntime {
       if(deadlineAt!==undefined&&error instanceof TtsExecutionError&&error.category==='TIMEOUT')throw error;
     }
     const blockers = [...(data.blockers || [])];
+    if(!['onnx','pytorch'].includes(cfg.backend)||![110,145].includes(cfg.chunkLimit)||![1,3,6].includes(cfg.threads))blockers.push('INVALID_KOKORO_CONFIGURATION');
+    const hashes:string[]=[];
+    for(const file of engineFiles)hashes.push(await fileSha256(file).catch(()=>'missing'));
+    if(hashes.includes('missing'))blockers.push('KOKORO_ENGINE_NOT_INSTALLED');
     if (!ffmpeg) blockers.push('FFmpeg unavailable');
     if (!ffprobe) blockers.push('FFprobe unavailable');
     const result: VoiceRuntime = {
@@ -187,7 +198,7 @@ export class KokoroRuntime {
       voices: data.voices || [],
       declaredVoices: data.declaredVoices || [],
       model: data.model || null,
-      modelVersion: data.modelVersion || 'missing',
+      modelVersion: textHash(JSON.stringify([data.modelVersion,cfg.backend,cfg.chunkLimit,cfg.threads,hashes,data.imports])),
       device: data.device || 'cpu',
       gpuAvailable: data.gpuAvailable ?? null,
       ffmpeg,
@@ -234,10 +245,29 @@ export class KokoroRuntime {
       fileSha256(cfg.model),fileSha256(cfg.config),fileSha256(path.join(cfg.voiceDir,voice+'.pt')),
       fileSha256(path.join(scripts,'kokoro-studio.py')),fileSha256(path.join(scripts,'kokoro_chunks.py')),
     ]);
+    const graph=cfg.backend==='onnx';
+    // Recheck externally stored FP32 tensors and the selected numpy style.
+    // The Python worker separately recomputes the identity before loading PCM.
+    const graphHashes:Record<string,string>={};
+    if(graph){
+      const expected=JSON.parse(await fs.readFile(path.join(cfg.onnxDir,'identity.json'),'utf8'));
+      if(expected.voice!==voice||expected.sampleRate!==24000||expected.source!==model||
+         expected.config!==config||expected.pack!==voicePack)throw Error('TTS_CHECKPOINT_VOICE_CHANGED');
+      for(const [key,name] of Object.entries({model:'voice.onnx',weights:'weights.bin',array:voice+'.npy'})){
+        graphHashes[key]=await fileSha256(path.join(cfg.onnxDir,name));
+        if(graphHashes[key]!==expected[key])throw Error('TTS_CHECKPOINT_GRAPH_CHANGED');
+      }
+      graphHashes.adapter=await fileSha256(path.join(scripts,'kokoro_onnx.py'));
+    }
     const matches=(await this.checkpointManifests(sessionId,textHash(text),baseKey)).filter(({m})=>
       m.modelFingerprint===model&&m.configFingerprint===config&&m.voiceFingerprint===voicePack&&
       m.processingVersion===textHash(worker+checkpoints)&&m.device===cfg.device&&m.voice===voice&&
-      m.chunkingVersion==='clauses-145/1'&&m.sampleRate===24000&&m.synthesisSpeed===1&&
+      m.backend===cfg.backend&&m.threads===cfg.threads&&
+      (!graph||(m.onnx?.source===model&&m.onnx.config===config&&m.onnx.pack===voicePack&&
+        m.onnx.voice===voice&&m.onnx.sampleRate===24000&&m.onnx.array===graphHashes.array&&
+        m.onnx.model===graphHashes.model&&m.onnx.weights===graphHashes.weights&&
+        m.engineFingerprint===graphHashes.adapter&&m.cpuArena===false))&&
+      m.chunkingVersion==='clauses-'+cfg.chunkLimit+'/1'&&m.sampleRate===24000&&m.synthesisSpeed===1&&
       m.runtimeVersions?.python===runtime.python&&m.runtimeVersions?.['kokoro-vietnamese']===runtime.packageVersion&&
       ['OMP_NUM_THREADS','MKL_NUM_THREADS','OPENBLAS_NUM_THREADS'].every(key=>m.threadSettings?.[key]==='1'));
     if(matches.length!==1)throw Error('TTS_CHECKPOINT_IDENTITY_UNVERIFIED');
@@ -249,7 +279,7 @@ export class KokoroRuntime {
     const key=textHash(canonical({identity,plan}).replace('"synthesisSpeed":1,','"synthesisSpeed":1.0,'));
     if(key!==synthesisKey)throw Error('TTS_CHECKPOINT_PLAN_INTEGRITY');
     const runtimeVersions=JSON.parse(await this.run(this.python(),['-B','-c',
-      "import importlib.metadata as m,json; print(json.dumps({n:m.version(n) for n in ('torch','soundfile','vig2p','numpy')}))"]));
+      `import importlib.metadata as m,json; print(json.dumps({n:m.version(n) for n in ('${cfg.backend==='onnx'?'onnxruntime':'torch'}','soundfile','vig2p','numpy')}))`]));
     if(Object.entries(runtimeVersions).some(([name,version])=>m.runtimeVersions[name]!==version))
       throw Error('TTS_CHECKPOINT_RUNTIME_CHANGED');
     let completedChunks=0;
@@ -281,16 +311,19 @@ export class KokoroRuntime {
     return this.lastAdmission;
   }
   async productionAdmission() {
-    if (this.worker && this.worker.exitCode===null && this.worker.signalCode===null)
+    if (this.worker && this.worker.exitCode===null && this.worker.signalCode===null&&this.workerKey.startsWith(JSON.stringify(this.cfg())))
       return this.synthesisAdmission('WARM');
     await this.closeAndWait().catch(()=>{throw Error('RESOURCE_CLEANUP_UNVERIFIED');});
     return this.synthesisAdmission('COLD');
   }
   private async synthesisAdmission(phase:'COLD'|'WARM'){
-    const limit=synthesisHeadroom(phase);
+    const limit=synthesisHeadroom(phase,this.cfg().backend);
     const measured=await this.resourceAdmission(phase,true);
     if(!measured.allowed)return measured;
-    if(measured.minimumAvailableMiB>=limit)return measured;
+    if(measured.minimumAvailableMiB>=limit){
+      this.lastAdmission={...measured,requiredAvailableMiB:limit};
+      return this.lastAdmission;
+    }
     this.lastAdmission={...measured,allowed:false,denialReason:'SYNTHESIS_HEADROOM',requiredAvailableMiB:limit};
     return this.lastAdmission;
   }

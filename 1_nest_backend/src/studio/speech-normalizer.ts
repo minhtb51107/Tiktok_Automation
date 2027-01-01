@@ -1,5 +1,7 @@
 import {
   AMBIGUOUS_REASONS,
+  VERBATIM_ASCII_INITIALISMS,
+  socialReading,
   PRONOUN_LETTERS,
   PRESERVED_STYLE_TERMS,
   SPEECH_DICTIONARY_VERSION,
@@ -176,7 +178,7 @@ export const SPEECH_RULE_COUNT = {
   ambiguousTermsTracked: Object.keys(AMBIGUOUS_REASONS).length,
 };
 
-function protectedSpans(text: string): [number, number][] {
+export function protectedSpans(text: string): [number, number][] {
   const spans: [number, number][] = [];
   const add = (re: RegExp) => {
     for (const m of text.matchAll(re)) {
@@ -314,6 +316,7 @@ function symbolEdits(
       if (!inside(spans, s, e)) raw.push({ start: s, end: e, id });
     }
   };
+  collect(/(?<![\p{L}\p{N}])(?:[:=]v+|xD|XD|k{3,})(?![\p{L}\p{N}])/gu, 'SYM-EMOTICON');
   collect(
     /\s*(?<![\p{L}\p{N}])[:;=][-^']?[)(]+(?![\p{L}\p{N}])\s*/gu,
     'SYM-EMOTICON',
@@ -431,9 +434,15 @@ function core(
   const candidates: Edit[] = contextual.edits.filter(edit=>!Object.keys(overrides).some(term=>
     src.slice(edit.start,edit.end).includes(term)));
   if (mode === 'TTS') {
+    for(const m of src.matchAll(/(?<![\p{L}\p{N}_@#])(?:F&B|[ay]\/c)(?![\p{L}\p{N}_])/gu)){
+      const code=m[0];
+      if(code!=='F&B'&&/(?:mã|đường|biến|phép chia|tỉ số)\s*$/iu.test(src.slice(0,m.index)))continue;
+      candidates.push({start:m.index,end:m.index+code.length,after:code==='F&B'?'ép en bi':code==='a/c'?'anh chị':'yêu cầu',
+        ruleId:'TTS-COMPOUND',stage:'PHRASE',category:'TTS_PHONETIC'});
+    }
     for (const match of src.matchAll(/(?<![\p{L}\p{N}_@#])([A-DF])\+(?![\p{L}\p{N}_+])/gu)) {
       const left=src.slice(Math.max(0,match.index-65),match.index);
-      if (/(?:điểm|học phần|xếp loại|làm bài|thi môn)/iu.test(left) &&
+      if (/(?:điểm|học phần|xếp loại|làm bài|thi môn|thi.{0,40}được)/iu.test(left) &&
           !/(?:nhóm máu|lập trình|mã|vitamin|truyền máu)/iu.test(left)) {
         candidates.push({start:match.index,end:match.index+2,after:vietnameseLetterNames[match[1]]+' cộng',
           ruleId:'TTS-LETTER-GRADE',stage:'PHRASE',category:'TTS_PHONETIC'});
@@ -507,7 +516,13 @@ function core(
       ...(rulesByTerm.get(token.text) || []),
       ...(token.text === token.lower ? [] : rulesByTerm.get(token.lower) || []),
     ].filter((r, idx, all) => all.indexOf(r) === idx);
-    if (!rules.length) return;
+    if (mode==='TTS' && !contextual.conflicts.has(token.text) && !VERBATIM_ASCII_INITIALISMS.has(token.text)) {
+      const evidence=socialReading(src,token);
+      if(evidence) candidates.push({start:token.start,end:token.end,
+        after:shapeCase(contextFor(src,st,i),evidence.reading,'TTS_PHONETIC'),ruleId:evidence.id,
+        stage:'CONTEXT',category:'TTS_PHONETIC'});
+    }
+    if (!rules.length||VERBATIM_ASCII_INITIALISMS.has(token.text)) return;
     const ctx = contextFor(src, st, i);
     for (const rule of rules) {
       if (rule.ttsOnly && mode !== 'TTS') continue;
@@ -565,39 +580,7 @@ function core(
       if (!accepted.some((x) => c.start < x.end && c.end > x.start))
         accepted.push(c);
   accepted.sort((a, b) => a.start - b.start);
-  // Letter readings retain abbreviation identity. Keep the ambiguity diagnostics
-  // and a separate edit record so this phonetic fallback cannot approve meaning.
-  const letterEdits: Edit[] = [];
-  if (mode === 'TTS') st.tokens.forEach((token, i) => {
-    if (inside(spans,token.start,token.end) || accepted.some(e=>token.start<e.end&&token.end>e.start)) return;
-    const ctx = contextFor(src,st,i);
-    const uppercase = /^[B-DF-HJ-NP-TV-XZĐ]{2,6}$/u.test(token.text) &&
-      !(token.text==='DC'&&ctx.prevSameClause?.lower==='washington') &&
-      !(token.text==='VS'&&ctx.nextSameClause?.lower==='code');
-    const unfamiliar = /^[b-df-hj-np-tv-xzđ]{2,5}$/u.test(token.text) &&
-      !AMBIGUOUS_REASONS[token.lower] && !PRESERVED_STYLE_TERMS.has(token.lower);
-    // A neighbouring number or social cue may already have a licensed reading.
-    // Observe its adjacent spoken word now, without applying edits twice or shifting offsets.
-    const neighbor = (word:typeof ctx.prevSameClause,left:boolean) => {
-      if(!word)return undefined;
-      const edit=accepted.find(e=>left?e.end===word.end:e.start===word.start);
-      if(!edit)return word.text;
-      const words=edit.after.trim().split(/\s+/u);
-      return words[left?words.length-1:0];
-    };
-    const vietnameseContext = [neighbor(ctx.prevSameClause,true),neighbor(ctx.nextSameClause,false)]
-      .some(word=>word&&/[à-ỹ]/iu.test(word));
-    if ((!uppercase&&!unfamiliar)||!vietnameseContext||
-      contextual.conflicts.has(token.text) ||
-      contextual.edits.some(edit=>src.slice(edit.start,edit.end)===token.text) ||
-      /^(?:giá|mức|tiền|đơn vị)$/u.test(ctx.prevSameClause?.lower??'') ||
-      /^\s*,?\s*(?:nghĩa là|tức là|ý mình là|là viết tắt của|có nhiều nghĩa)(?![\p{L}\p{N}_])/u.test(src.slice(token.end))) return;
-    const letters = [...token.text.toUpperCase()].map(letter=>vietnameseLetterNames[letter]);
-    if (letters.some(letter=>!letter)) return;
-    letterEdits.push({start:token.start,end:token.end,after:letters.join(' '),
-      ruleId:'TTS-READ-LETTERS',stage:'CONTEXT',category:'LITERAL_LETTER_READING'});
-  });
-  const spokenEdits = [...accepted, ...letterEdits].sort((a,b)=>a.start-b.start);
+  const spokenEdits = accepted;
   const changes: SpeechChange[] = spokenEdits
     .filter((e) => e.after !== src.slice(e.start, e.end))
     .map((e) => ({
@@ -629,16 +612,30 @@ function core(
       return;
     const key = token.lower;
     const ctx = contextFor(src, st, i);
-    const unfamiliar = mode==='TTS'&&/^[b-df-hj-np-tv-xzđ]{2,5}$/iu.test(token.text)&&
-      [ctx.prevSameClause?.text,ctx.nextSameClause?.text].some(word=>word&&/[à-ỹ]/iu.test(word));
+    // Resolve and diagnose each token against the same protected occurrence.
+    if(mode==='TTS'&&!contextual.conflicts.has(token.text)){
+      if(VERBATIM_ASCII_INITIALISMS.has(token.text)||
+         (token.text==='VS'&&ctx.nextSameClause?.lower==='code'))return;
+      if(PRESERVED_STYLE_TERMS.has(key))return;
+    }
+    const unknownInitialism=mode==='TTS'&&/^[A-ZĐ]{2,8}$/u.test(token.text)&&
+      /[ĐB-DF-HJ-NP-TV-XZ]/u.test(token.text);
+    const unfamiliar = mode==='TTS'&&/^[b-df-hj-np-tv-xzđ]{2,6}$/iu.test(token.text);
+    const unlicensedAddress=mode==='TTS'&&/^[atceb]$/iu.test(token.text)&&
+      !/(?:chữ|hạng|mã|vitamin|biến|câu|nhóm|lớp|đáp án|điểm|khu|loại|hệ|khối|học phần|nốt|phương án|cổng|phần|bảng|bằng|cấp|đội|căn|bên|tòa|đề|đường|phím)\s+$/iu.test(src.slice(0,token.start))&&
+      !/[+&=\/-]/u.test(src[token.end]??'')&&!/[&=\/-]/u.test(src[token.start-1]??'')&&
+      !/^(?:\s*(?:major|minor|mazor|trưởng|thứ|cộng|trừ|vuông|mũ|bình phương|nhân|chia))(?!\p{L})/iu.test(src.slice(token.end))&&
+      (!ctx.prevSameClause||!!ctx.nextSameClause||token.text===key);
     const reason = contextual.conflicts.has(token.text)
       ? 'Conflicting explicit definitions in this source'
-      : AMBIGUOUS_REASONS[key]??(unfamiliar?'Unfamiliar consonant abbreviation':null);
+      : unlicensedAddress?'Unresolved single-letter address':unknownInitialism?'Unregistered initialism':AMBIGUOUS_REASONS[key]??(unfamiliar?'Unfamiliar consonant abbreviation':null);
     if (!reason) return;
+    if(token.text.length===1&&!unlicensedAddress&&PRONOUN_LETTERS.has(key)&&
+       !contextual.conflicts.has(token.text))return;
     if (key === 'vs' && (token.text === 'VS' || ctx.nextSameClause?.lower === 'code' ||
       (/^\p{Lu}/u.test(ctx.prevSameClause?.text ?? '') && /^\p{Lu}/u.test(ctx.nextSameClause?.text ?? ''))))
       return; // Keep a product name or explicit comparison as written.
-    if (token.text.length === 1) {
+    if (token.text.length === 1&&!unlicensedAddress) {
       const nextWord = ctx.nextSameClause?.text ?? '';
       const pronounLike =
         /^\p{Ll}/u.test(nextWord) ||
@@ -794,4 +791,18 @@ export function buildNormalizationRecord(item: {
     warnings: tts.warnings,
     ttsInputHash: tts.ttsInputHash,
   };
+}
+
+// Read-only compatibility proof for a pre-3.5 TTS failure. No spoken text,
+// audio, approval or overrides leave this function.
+export function matchesHistoricalSpelling(text:string, targets:ReadonlyArray<{term:string;start:number;end:number}>,expected:string){
+  const evidence:Record<string,string>={};
+  for(const {term,start,end} of targets){
+    if(!/^[b-df-hj-np-tv-xzđ]{2,5}$/u.test(term)||text.slice(start,end)!==term)continue;
+    const spelling=Array.from(term.toUpperCase(),c=>vietnameseLetterNames[c]);
+    if(spelling.every(Boolean))evidence[occurrenceOverrideKey(text,start)]=spelling.join(' ');
+  }
+  if(!Object.keys(evidence).length)return false;
+  const legacy=prepareTtsInput(text,evidence);
+  return legacy.valid&&legacy.ttsInputHash===expected;
 }
