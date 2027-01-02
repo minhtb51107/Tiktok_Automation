@@ -777,6 +777,26 @@ it.each(['CONVERSATION_RESOURCE_GUARD_STOP_PHYSICAL','AI_RATE_LIMITED'])(
   },
 );
 
+it('passes archived case-sensitive pilot root IDs and local attempts to browser discovery together',async()=>{
+  const env=jest.replaceProperty(process,'env',{...process.env,
+    STUDIO_AUTOMATION_BATCH_PILOT:'1', STUDIO_AUTOMATION_PILOT_EXCLUDED_ROOTS:'OlderA,OlderA,Oldera,invalid/root',
+    STUDIO_DISCOVERY_PROVIDER:'THREADS_PUBLIC_BROWSER'});
+  try{
+    const job={id:'fresh-pilot',status:'QUEUED',discoveryProvider:'THREADS_PUBLIC_BROWSER',
+      request:{targetVideos:3,maxRunMs:10000},dispatch:{excludedRootIds:['Scheduled']},results:[],errors:[]};
+    const start=jest.fn(async(_request:any)=>({id:'offline',status:'COMPLETED',candidates:[],collections:[],
+      attemptedRootIds:[],errors:[],accessAudits:[]}));
+    const service=new ProductPipelineService({withProductionWorker:async(work)=>work()} as any,null,null,null,{
+      data:{studio:{withControlledCollection:async(work)=>work()}},engine:{providerId:'THREADS_PUBLIC_BROWSER',start},
+    } as any);
+    Object.assign(service,{getAuto:async()=>job,listAuto:async()=>[job,{id:'past',collected:{attemptedRootIds:['Local']}}],
+      checkAuto:async()=>undefined,saveAuto:async()=>undefined});
+    await (service as any).executeAuto(job.id);
+    expect(start).toHaveBeenCalledTimes(1);
+    expect(start.mock.calls[0][0].excludeRootIds).toEqual(['Local','OlderA','Oldera','Scheduled']);
+  }finally{env.restore();}
+});
+
 it('runs the candidate loop to its video target when exception review slots are zero',async()=>{
   const collections=Array.from({length:5},(_,i)=>({root:{url:'https://www.threads.com/@author/post/TEST'+i},replies:[]}));
   const run={id:'run',status:'COMPLETED',candidates:[],collections,errors:[],accessAudits:[],

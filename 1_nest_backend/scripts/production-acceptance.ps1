@@ -11,6 +11,9 @@ param(
     [switch]$RetryTimeout,
     [switch]$ContinueAdmission,
     [switch]$BatchPilot,
+    [switch]$Controlled,
+    [switch]$ConfirmHumanListening,
+    [switch]$ConfirmLiveBudget,
     [switch]$ReprobeBrowser,
     [string]$ResumeCollections,
     [switch]$Daily,
@@ -47,6 +50,49 @@ param(
     [string]$ItemId = '5ffe9fd3-06e0-44a7-bea2-4a9ceebc164f'
 )
 $ErrorActionPreference = 'Stop'
+if (!$Controlled -and $Action -in @('Start','Check','Configure','Produce','RetryAI') -and
+    [IO.Path]::GetFileName([IO.Path]::GetFullPath($DataRoot).TrimEnd([char[]]"\\/")) -eq 'controlled-20270102'){
+    throw 'This dedicated pilot requires the scoped -Controlled entry point.'
+}
+if ($Controlled) {
+    . (Join-Path $PSScriptRoot 'controlled-preflight.ps1')
+    $DataRoot=$controlledRoot
+    $RuntimeConfig=$controlledConfig
+    $BatchPilot=[switch]$true
+    $PSBoundParameters['DataRoot']=$DataRoot
+    $PSBoundParameters['BatchPilot']=$BatchPilot
+    if($Action -notin @('Check','Start','Status','Stop','Monitor','Inventory') -or
+       $Daily -or $ProbeDiscovery -or $ReprobeBrowser -or $ResumeEditorialBatch -or $ResumeCollections -or
+       $RetryEditorialTts -or $RecoverDraftPronunciation -or $RecoverDraftMedia -or $ContinueAdmission -or $RetryTimeout){
+        throw 'Controlled production accepts only a fresh bounded pilot or read-only monitoring and drain.'
+    }
+    if($Action -in @('Start','Check')){
+        if($Action -eq 'Start' -and !($ConfirmHumanListening -and $ConfirmAuthorizedSources -and $ConfirmLiveBudget)){
+            throw 'HOLD: confirm human listening, authorized sources and bounded live spend before Start.'
+        }
+        if(!(Test-Path -LiteralPath (Join-Path $DataRoot '.standalone-batch-pilot-v1') -PathType Leaf)){
+            throw 'Initialize the dedicated empty controlled root and verified local profile first.'
+        }
+        $controlledProfile=[IO.File]::ReadAllText($RuntimeConfig)|ConvertFrom-Json
+        Assert-ControlledEmpty $DataRoot
+        $policyFile=Join-Path $DataRoot 'automation/policy.json'
+        if(Test-Path -LiteralPath $policyFile){
+            $disabled=[IO.File]::ReadAllText($policyFile)|ConvertFrom-Json
+            if($disabled.mode -ne 'DISABLED' -or $disabled.autoPublish -ne $false){throw 'Controlled policy must be disabled before preflight.'}
+        }elseif($Action -eq 'Start'){throw 'Check the controlled root first.'}
+        $control=Get-ControlledArchive $DataRoot
+        if(!$PSBoundParameters.ContainsKey('SourceId')){$SourceId=@($control.ids|Sort-Object -CaseSensitive)[0]}
+        if(!$control.ids.Contains($SourceId)){throw 'Controlled pilot requires an archived exclusion anchor.'}
+        $control.summary.excluded=$control.ids.Count
+        Assert-ControlledAssets $controlledProfile
+        $hostProbe=Test-ControlledHeadroom $controlledProfile
+        if($Action -eq 'Start' -and !$hostProbe.hostReady){throw 'Controlled acceptance requires sustained 1300 MiB RAM and 1792 MiB available commit.'}
+        $VideoTarget=3; $AttemptBudget=15; $DiscoveryBudget=15; $AiRequestBudget=60; $MaxRunMinutes=180
+        $UseSchedule=[switch]$false
+        $Topics=('["kinh nghi\u1ec7m \u0111i l\u00e0m","c\u00f4ng vi\u1ec7c","ph\u1ecfng v\u1ea5n","th\u1ef1c t\u1eadp"]'|ConvertFrom-Json) -join ','
+        $DiscoveryStrategy='TOPIC_FIRST'
+    }
+}
 function Assert-LoopbackPort([int]$Number) {
     # Use the same executable, address and TCP bind as the backend. A Windows
     # excluded port can reject a bind even when there is no listening process.
@@ -192,7 +238,7 @@ if ($BatchPilot) {
         schedule=@{enabled=$UseSchedule.IsPresent;start=$ScheduleStart;end=$ScheduleEnd}
         renderPreset='1080P60'; approvalPolicy='EXCEPTION_ONLY'; dailyRerenderLimit=0
     }
-    if ($PSBoundParameters.ContainsKey('DiscoveryBudget')) { $pilotPolicy.dailyDiscoveryLimit=$DiscoveryBudget }
+    if ($Controlled -or $PSBoundParameters.ContainsKey('DiscoveryBudget')) { $pilotPolicy.dailyDiscoveryLimit=$DiscoveryBudget }
     if (!$pilotPolicy.topics.Count -or $ScheduleStart -eq $ScheduleEnd) { throw 'Invalid pilot topic or schedule.' }
 }
 $root = (Resolve-Path -LiteralPath $DataRoot).Path
@@ -280,6 +326,7 @@ function Set-VerifiedPilotPolicy($Requested,[int]$Revision) {
     Assert-OrdinalTopics $Requested.topics $patched.topics 'PATCH response'
     Assert-OrdinalTopics $Requested.topics $readBack.topics 'GET policy'
     Assert-OrdinalTopics $Requested.topics $saved.topics 'persisted UTF-8 policy'
+    if ($Controlled){Assert-ControlledPolicy $saved}
     if (@($patched.discoveryStrategy,$readBack.discoveryStrategy,$saved.discoveryStrategy,$status.policy.discoveryStrategy |
         Where-Object { $_ -cne $Requested.discoveryStrategy }).Count) { throw 'Persisted discovery strategy mismatch.' }
     if ($Requested.discoveryStrategy -eq 'TOPIC_FIRST') {
@@ -391,6 +438,7 @@ function Get-ValidatedVideo($Outcome,[string]$ExpectedSession=$SessionId,[string
     $sha = (Get-FileHash -LiteralPath $video -Algorithm SHA256).Hash.ToLowerInvariant()
     if ($manifest.status -ne 'COMPLETED' -or $manifest.preset -ne '1080P60' -or
         $manifest.metrics.executionStrategy -ne 'SPARSE_STATIC' -or $row.artifact.preset -ne '1080P60' -or
+        ($Controlled -and ($manifest.publishable -ne $false -or $matching.Count -ne 1 -or $matching[0].reviewStatus -ne 'PENDING')) -or
         $version.Count -ne 1 -or $sha -cne $version[0].sha256 -or $sha -cne $row.artifact.sha256) {
         throw 'The saved MP4 failed standalone acceptance checks.'
     }
@@ -419,6 +467,7 @@ function Get-PilotArtifacts($Batches,$Inventory,[switch]$Recovered) {
             } elseif ($Recovered) {
                 if (!$batch.dispatch.recovery -or $batch.dispatch.recovery.sourceUrl -cne $row.sourceUrl) { continue }
             } elseif ($batch.dispatch.recovery -or $source -ceq $SourceId -or $discovered -cnotcontains $source) { continue }
+            if ($Controlled -and $control.ids.Contains($source)){throw 'Archived source in controlled inventory.'}
             try {
                 $video=Get-ValidatedVideo @{row=$row} $row.sessionId $source $Inventory
                 if ($video -and !$roots.Contains($source) -and $hashes.Add($video.sha256)) {
@@ -625,7 +674,22 @@ try {
         STUDIO_DATA_QUALITY_LIVE_ENABLED=$(if($ProbeDiscovery){'1'}else{$liveEnabled})
         STUDIO_DATA04_LIVE_ENABLED=$liveEnabled
     }
-    if ($Daily) { $settings.STUDIO_DISCOVERY_PROVIDER='THREADS_PUBLIC_BROWSER' }
+    if ($Daily -or ($BatchPilot -and !$ResumeEditorialBatch -and !$ResumeCollections)) {
+        $settings.STUDIO_DISCOVERY_PROVIDER='THREADS_PUBLIC_BROWSER'
+        $final.discoveryProvider=$settings.STUDIO_DISCOVERY_PROVIDER
+    }
+    if ($Controlled) {
+        $settings.STUDIO_AUTOMATION_PILOT_EXCLUDED_ROOTS=$control.ids -join ','
+        if($Action -eq 'Check'){$settings.HUGGINGFACE_API_KEY=' '}
+        $settings.HUGGINGFACE_REQUEST_BUDGET='60'
+        $settings.HUGGINGFACE_TOKEN_BUDGET='122880'
+        $settings.HUGGINGFACE_COST_BUDGET_USD='0.50'
+        $final.archive=$control.summary
+        $final.hostProbe=$hostProbe
+        $final.batchPilot=$settings.STUDIO_AUTOMATION_BATCH_PILOT -eq '1'
+        $final.excludedRootsSent=@($settings.STUDIO_AUTOMATION_PILOT_EXCLUDED_ROOTS.Split(',')).Count
+        if(!$final.batchPilot -or $final.excludedRootsSent -ne $control.ids.Count){throw 'Incomplete controlled exclusion transfer.'}
+    }
     $run = Join-Path $ops ('run-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '-' + [guid]::NewGuid().ToString('N').Substring(0,8))
     $null = New-Item -ItemType Directory -Path $run
     $writeReport = $true
@@ -688,6 +752,9 @@ try {
         $providerStatus=Invoke-JsonApi "http://127.0.0.1:$Port/api/studio/data/ai/status" 'GET' $null 10
         $final.provider=$providerStatus.config
         if (!$final.provider) { throw 'Could not read the configured Hugging Face provider.' }
+        if($Controlled -and ($final.provider.requestBudget -ne 60 -or $final.provider.tokenBudget -ne 122880 -or [decimal]$final.provider.costBudgetUsd -ne 0.5)){
+            throw 'Unexpected effective HF limits'
+        }
         if ($Action -eq 'Start' -and !$ResumeEditorialBatch -and $final.provider.credential -ne 'present') { throw 'Hugging Face credentials are missing from the local backend configuration.' }
     }
     $initialReport = Call-Api report
@@ -700,6 +767,7 @@ try {
         throw 'Native headroom probe did not return five valid samples.'
     }
     $final.preStartMemory=$samples
+    if ($Controlled) { $final.backendProbe=Measure-ControlledHeadroom $samples }
     $ram=($samples | Measure-Object -Property availableMiB -Minimum).Minimum
     $commit=($samples | Measure-Object -Property systemCommitAvailableMiB -Minimum).Minimum
     Write-Host "Backend ready. Probe minimums are $ram MiB RAM and $commit MiB commit reserve."
@@ -709,7 +777,10 @@ try {
     }
     Write-Host "Logs: $run"
     if ($Action -eq 'Check') {
-        if ($BatchPilot) {
+        if ($Controlled) {
+            $final.unicodeRoundtrip=Set-VerifiedPilotPolicy $pilotPolicy $current.policy.revision
+            Assert-ControlledPolicy (Read-Json $policyPath)
+        } elseif ($BatchPilot) {
             $fixtures='["kinh nghi\u1ec7m \u0111i l\u00e0m","c\u00f4ng vi\u1ec7c","h\u1ecdc ti\u1ebfng Anh","l\u1eadp tr\u00ecnh"]' | ConvertFrom-Json
             $checkPolicy=$pilotPolicy.Clone()
             $checkPolicy.topics=@($fixtures)
@@ -737,6 +808,15 @@ try {
             if (!$ResumeCollections -and !$ResumeEditorialBatch -and !$Daily) {
                 $final.unicodeRoundtrip=Set-VerifiedPilotPolicy $pilotPolicy $revision
                 $revision=$final.unicodeRoundtrip.revision
+                if ($Controlled) {
+                    Assert-ControlledPolicy (Read-Json $policyPath)
+                    if ($current.active -or $current.usage.newVideos -or $current.usage.attempts -or $current.usage.aiRequests -or $current.usage.discoveryAttempts -or
+                        $current.heavyWorkerActive -or $current.aiAvailability -or $current.aiRecovery) {
+                        throw 'Controlled run requires an unused local window and healthy provider status.'
+                    }
+                    $headroom=$final.backendProbe
+                    if(!$headroom.hostReady){throw 'Controlled host headroom unavailable after startup.'}
+                }
             }
             $productionMayBeRunning=$true
             try {
@@ -782,6 +862,10 @@ try {
                 $final.stopReason='OPERATOR_STOPPED'
                 $current=$null
                 break
+            }
+            if ($Controlled) {
+                $controlledReason=Get-ControlledStopReason $current
+                if($controlledReason){$final.stopReason=$controlledReason;break}
             }
             if (!$current.active) {
                 if ($current.policy.mode -in @('DISABLED','BLOCKED')) {
@@ -986,7 +1070,10 @@ try {
                     elseif ($final.stopReason -eq 'SAVED_EDITORIAL_RECOVERY_INELIGIBLE') { $final.result='RECOVERY_INELIGIBLE' }
                     elseif ($scopedRecovery -and $final.resourceBlocker -and !$final.error) { $final.result='TTS_RESOURCE_BLOCKED' }
                     elseif ($ResumeEditorialBatch -and $final.videos.Count) { $final.result='SAVED_DRAFTS_VALIDATED' }
-                    elseif ($final.videos.Count -ge 3) { $final.result='PASS' }
+                    elseif ($Controlled -and $final.videos.Count -eq 3 -and !$final.error -and !$final.artifactFailures.Count -and
+                        $final.backendStopped -and $final.stopReason -notmatch '^CONTROLLED_' -and !(Get-ControlledStopReason $final.finalStatus) -and
+                        (Read-Json $policyPath).mode -eq 'DISABLED') { $final.result='CONTROLLED_DRAFTS_VALIDATED' }
+                    elseif (!$Controlled -and $final.videos.Count -ge 3) { $final.result='PASS' }
                     elseif ($final.videos.Count -or $final.recoveredVideos.Count) { $final.result='PARTIAL' }
                     elseif (!$final.error) { $final.result='NO_VALIDATED_VIDEO' }
                 } elseif (!$BatchPilot) { $final.savedOutcome=Read-Outcome }
